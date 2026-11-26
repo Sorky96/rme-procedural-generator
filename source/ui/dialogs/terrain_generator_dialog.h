@@ -53,6 +53,7 @@ public:
 	~TerrainGeneratorDialog() override = default;
 
 private:
+	friend struct TerrainBenchmarkProbe; // Private application-entry probe reads completed preview metrics.
 	struct Request {
 		rme::procedural::GenerationConfig config;
 		rme::procedural::GroundProfile profile;
