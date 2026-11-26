@@ -35,11 +35,12 @@ Criteria: [G8_METRICS.md, R](G8_METRICS.md#r--robustness-tests-roadmap-item-3). 
 4. **Identity: PASS.** G5 `--i47` `G5_GATE_PASS`, 16/16 logs identical to I70 apart from timings.
 5. **Regression: PASS.** `g5_run_suite.py --probes` `SUITE_PASS`, core 27/27, Commit and Surface probes; `--learn --visible` `LEARNING_DIALOG_PASS`. The benchmark probe after the helper refactor gave the I70 fingerprints at 100².
 
+6. **Review (Codex, medium): done, probe strengthened** (commit after `592b3f8`). Every cancel in R1 and the 5th/50th sample in R4 must hit a running Preview (rerun: 5/5, and 50 of 50 attempts with 12 MiB growth). R3 checks that Close itself ends the dialog, that Preview was running at the tab switch, that the new tab is active, and that the second map and its Undo stay unchanged. R9 checks the Undo-limit message. R11 adds a forced client reload (`R11_ASSET_RELOAD_PASS`: asset revision advanced, map revision unchanged, Place refused as stale). A sentinel tile outside the area is compared after every scenario. `waitFor` checks its deadline after the last poll too. Not changed: R5 still checks only the clamped controls (the area guard behind Preview is not reached with 2001); R9 starts with an empty history and retries with a generator Place, not a manual edit; selection contents are not compared; named Preview stages are not observable from the GUI, so R1 cancels by time.
+
 Probe errors found while writing the GUI probe (not generator bugs): a repeated Preview with unchanged settings reuses the series (I65), so each cancel cycle needs a new seed; `IsModal()` stays true after `EndModal`, so a Place is detected by the return code.
 
 Not verified:
-- R9 prepare failure: the preparation budget is a fixed 20 GiB and the series budget counts only candidate images, so no dialog setting reaches a prepare refusal; 16 candidates at 2000² three floors ran over 5 minutes instead. Reaching it would need a test hook in production code.
+- R9 prepare failure in this probe: the preparation budget is a fixed 20 GiB and the series budget counts only candidate images, so no dialog setting reaches a prepare refusal (16 candidates at 2000² three floors ran over 5 minutes). Prepare and apply faults are covered by the G1 allocator-injection probes (`test_procedural_dialog_refusals.cpp`, `test_procedural_preview.cpp`), which were not rerun for G8.
 - R6 for presets (they store brush names, not item IDs) and copy indices (no item IDs).
 - R10 with a real process kill; R10 on Linux/macOS locking.
 - How the new profile refusal reasons (`ProfileOffer::problems`) are shown in the GUI; the dialog only counts unusable profiles today.
-- R11 for a client reload (only a map edit was tested; G1 probes cover asset changes).
