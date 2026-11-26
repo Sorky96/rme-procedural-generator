@@ -410,7 +410,7 @@ Criteria and evidence: [G6_METRICS.md](procedural/G6_METRICS.md), [G6_GATE_STATU
 
 ### PHASE 8 - Optimization and reliability
 
-- [ ] Benchmarks 100x100, 500x500, 1000x1000 at 1 and multiple floors; record results and hardware.
+- [x] Benchmarks 100x100, 500x500, 1000x1000 at 1 and multiple floors; record results and hardware. I70 (2026-11-26, [G8_BENCHMARKS.md](procedural/G8_BENCHMARKS.md)): all thresholds met; 1000x1000 on 3 floors previews in 10.9 s with 521 MiB added.
 - [ ] Chunking, caching, memory optimization and incremental preview.
 - [ ] Crash recovery, cancellation, large-map, odd item ID and missing-brush tests.
 - [ ] CI: build, unit, integration smoke, format/lint, release artifacts.
@@ -513,7 +513,7 @@ Keep the current state in `docs/PROGRESS.md`. The following is a starter templat
 | 5 | CLOSED WITH DEBT | 2026-11-17 (branch `feature/procedural-g5-settlements`, no PR) | [G5_GATE_STATUS.md](procedural/G5_GATE_STATUS.md) | D23 (test in-game), D24 (mountain wall faces, in-game appearance) | G6 |
 | 6 | CLOSED WITH DEBT | 2026-11-23 (PR #7–#9, `2ed3fec`) | [G6_GATE_STATUS.md](procedural/G6_GATE_STATUS.md) | D28, D29 | G7 |
 | 7 | CLOSED WITH DEBT | 2026-11-26 (PR #11 `81db203`, PR #10 `5ac69b0`) | [G7_GATE_STATUS.md](procedural/G7_GATE_STATUS.md) | simplified preview sprites, secondary biome only for grass and vegetation, profile replace untested on Linux/macOS, DPI layout and preview zoom not checked by hand | G8 |
-| 8 | TODO | - | - | - | After G7 |
+| 8 | IN PROGRESS | 2026-11-26 (branch `feature/procedural-g8`) | [G8_GATE_STATUS.md](procedural/G8_GATE_STATUS.md) | - | robustness tests (I71) |
 | 9 | TODO | - | - | - | After G8 |
 
 ---
