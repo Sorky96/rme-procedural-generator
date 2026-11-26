@@ -16,3 +16,30 @@ Production change: one `friend` declaration in `terrain_generator_dialog.h` so t
 Found for O: the generator's memory estimate is about 6 times the measured increase, and at 2000² the longest GUI-thread step is 372–387 ms.
 
 Not verified: memory spikes shorter than ~1 ms; seeds other than 1729, N > 1, other clients; 2000² repeated (1 run each). The script's `--compare` treats extra cases as a mismatch, so B3 was checked on the shared rows by hand.
+
+## I71 — robustness tests (2026-11-26)
+
+Criteria: [G8_METRICS.md, R](G8_METRICS.md#r--robustness-tests-roadmap-item-3). GUI part mine: `6f831f4` (shared probe helpers, refactor), `7659905` (`tests/test_procedural_robustness_gui.cpp`, runner `g8_robustness.py`). Core part by Codex in a worktree, reviewed and cherry-picked: `48daf20`, `1fa3603` (fixes), `f14ccff` (`tests/test_procedural_robustness.cpp`).
+
+1. **GUI scenarios: PASS** (`G8_ROBUSTNESS_PASS`, client 1098).
+   - R1 `R1_CANCEL_STAGES_PASS`: 1000² three floors, Cancel at 5, 25, 50, 75 and 95 % of a full Preview (11.9 s); 5/5 cancels hit a running Preview; map and Undo unchanged; the next Preview gives the same fingerprints. Stages are reached by time, not named.
+   - R3 `R3_CLOSE_PASS`, `R3_TAB_SWITCH_PASS`: closing the dialog during a 1000² Preview applies nothing; a map tab opened during Preview makes Place refuse as stale.
+   - R4 `R4_CANCEL_CYCLES_PASS`: 50 Preview+Cancel cycles at 500², 50/50 cancelled; private bytes grew 40 MiB from cycle 5 to 50 (limit 64; 49 MiB in an earlier run).
+   - R5 `R5_AREA_LIMIT_PASS`: width and height stop at 2000; 2000² three floors finished in I70.
+   - R9 `R9_APPLY_REFUSED_PASS`, `R9_RETRY_ONE_UNDO_PASS`: Place refused by a 1 MiB Undo limit changes nothing; after a new Preview within the limit, Place adds exactly one Undo and Undo restores the map.
+   - R11 `R11_STALE_PASS`: a tile created inside the area after Preview makes Place refuse as stale.
+2. **Core tests: PASS.** `R6_PROFILE_ITEM_IDS_PASS` (0, 65535, an ID missing from the catalog, an ID above the client item count; refusals name the ID, input bytes and folder unchanged), `R7_PROFILE_MISSING_BRUSH_PASS`, `R8_CORRUPT_FILES_PASS` (profile, preset, copy index `/2` and `/3`: truncated at three offsets, empty, seeded random bytes, wrong schema; bytes unchanged), `R10_INTERRUPTED_SAVES_PASS` (profile, preset, copy index).
+3. **Bugs found and fixed.**
+   - `48daf20`: a save interrupted between writing the temporary file and the rename left its lock directory behind, and every later save of that kind reported "busy" forever. Saves now hold an OS file lock that is released when the process ends.
+   - `1fa3603`: profiles with item ID 0, unknown or out-of-range items, missing brushes or a truncated last row were offered; they are now refused with a named reason. Profiles saved by the editor always end with a newline, so existing files still load.
+4. **Identity: PASS.** G5 `--i47` `G5_GATE_PASS`, 16/16 logs identical to I70 apart from timings.
+5. **Regression: PASS.** `g5_run_suite.py --probes` `SUITE_PASS`, core 27/27, Commit and Surface probes; `--learn --visible` `LEARNING_DIALOG_PASS`. The benchmark probe after the helper refactor gave the I70 fingerprints at 100².
+
+Probe errors found while writing the GUI probe (not generator bugs): a repeated Preview with unchanged settings reuses the series (I65), so each cancel cycle needs a new seed; `IsModal()` stays true after `EndModal`, so a Place is detected by the return code.
+
+Not verified:
+- R9 prepare failure: the preparation budget is a fixed 20 GiB and the series budget counts only candidate images, so no dialog setting reaches a prepare refusal; 16 candidates at 2000² three floors ran over 5 minutes instead. Reaching it would need a test hook in production code.
+- R6 for presets (they store brush names, not item IDs) and copy indices (no item IDs).
+- R10 with a real process kill; R10 on Linux/macOS locking.
+- How the new profile refusal reasons (`ProfileOffer::problems`) are shown in the GUI; the dialog only counts unusable profiles today.
+- R11 for a client reload (only a map edit was tested; G1 probes cover asset changes).
