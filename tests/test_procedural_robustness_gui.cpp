@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// G8 I71: GUI robustness scenarios R1, R3, R4, R5, R9 and R11 (docs/procedural/G8_METRICS.md).
+// Private application-entry probe; the scenario name is read from robustness-case.txt.
+#include "app/main.h"
+#include "app/managers/version_manager.h"
+#include "app/settings.h"
+#include "editor/action_queue.h"
+#include "editor/editor.h"
+#include "procedural_gui_probe.h"
+#include "procedural_probe_warnings.h"
+#include "ui/dialogs/terrain_generator_dialog.h"
+#include "ui/gui.h"
+#include "ui/main_frame.h"
+
+#include <wx/choice.h>
+#include <wx/module.h>
+#include <wx/stattext.h>
+#include <wx/textctrl.h>
+
+#include <array>
+#include <cstdlib>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <functional>
+#include <string>
+
+// The dialog declares this name a friend so private probes can read the finished series.
+struct TerrainBenchmarkProbe {
+    static std::string fingerprint(const TerrainGeneratorDialog& dialog) {
+        std::string text;
+        for (const auto value : dialog.candidates_.at(0).fingerprints) text += std::format("{:016x}:", value);
+        return text;
+    }
+};
+
+namespace {
+using namespace procedural_gui_probe;
+
+struct Fixture {
+    Editor* editor = nullptr;
+    size_t tiles = 0;
+    uint64_t revision = 0;
+};
+
+Fixture openMap(int side) {
+    wxString error;
+    std::vector<std::string> warnings;
+    if (!g_version.IsVersionLoaded())
+        check(g_version.LoadVersion("1098-BlackTek", error, warnings), "Load client: " + error.ToStdString());
+    check(g_gui.NewMap(), "Open map");
+    auto* editor = g_gui.GetCurrentEditor();
+    check(editor != nullptr, "Editor missing");
+    editor->map.setWidth(std::max(512, side) + 200);
+    editor->map.setHeight(std::max(512, side) + 200);
+    g_settings.setInteger(Config::UNDO_MEM_SIZE, 8192);
+    g_settings.setInteger(Config::UNDO_SIZE, 400);
+    return {editor, editor->map.getTileCount(), editor->map.getChangeTracker().getGeneration()};
+}
+
+void unchanged(const Fixture& fixture, const char* where) {
+    check(fixture.editor->map.getTileCount() == fixture.tiles && fixture.editor->actionQueue->getSize() == 0 &&
+        fixture.editor->map.getChangeTracker().getGeneration() == fixture.revision, std::format("{}: map or Undo changed", where));
+}
+
+void configure(TerrainGeneratorDialog& dialog, int side, bool several, int candidates = 1) {
+    auto& style = field<wxChoice>(dialog, "terrain-style");
+    style.SetSelection(1);
+    command(style, wxEVT_CHOICE);
+    setSpin(dialog, "terrain-candidate-count", candidates);
+    setSpin(dialog, "terrain-x", 100);
+    setSpin(dialog, "terrain-y", 100);
+    setSpin(dialog, "terrain-width", side);
+    setSpin(dialog, "terrain-height", side);
+    setSpin(dialog, "terrain-plateau-percent", 0);
+    setSpin(dialog, "terrain-path-length", several ? 40 : 0);
+    setSpin(dialog, "terrain-building-density", several ? 30 : 0);
+    setSpin(dialog, "terrain-cave-entrances", several ? 4 : 0);
+    setCheck(dialog, "terrain-walls", several);
+    setCheck(dialog, "terrain-building-storeys", several);
+    setCheck(dialog, "terrain-repair", true);
+    field<wxTextCtrl>(dialog, "terrain-seed").SetValue("1729");
+}
+
+void setSeed(wxWindow& dialog, uint64_t seed) {
+    auto& text = field<wxTextCtrl>(dialog, "terrain-seed");
+    text.SetValue(wxString::FromUTF8(std::to_string(seed)));
+    command(text, wxEVT_TEXT);
+}
+
+std::string status(wxWindow& dialog) { return field<wxStaticText>(dialog, "terrain-status").GetLabel().ToStdString(); }
+bool previewIdle(wxWindow& dialog) { return button(dialog, "terrain-preview").IsEnabled(); }
+// EndModal sets the return code at once; IsModal() stays true until the modal loop returns.
+bool placed(const wxDialog& dialog) { return dialog.GetReturnCode() == wxID_OK; }
+
+double previewMs(wxWindow& dialog) {
+    const auto start = Clock::now();
+    click(dialog, "terrain-preview");
+    waitFor([&] { return previewIdle(dialog); });
+    check(button(dialog, "terrain-place").IsEnabled(), "Preview did not finish placeable: " + status(dialog));
+    return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+void pause(double ms) {
+    const auto until = Clock::now() + std::chrono::duration<double, std::milli>(ms);
+    while (Clock::now() < until) {
+        wxYieldIfNeeded();
+        std::this_thread::sleep_for(1ms);
+    }
+}
+
+// Starts Preview with a new seed (an unchanged series is reused, I65), cancels after `delay` ms. Returns true when the cancel hit a running Preview.
+bool cancelAfter(wxWindow& dialog, double delay, uint64_t seed) {
+    setSeed(dialog, seed);
+    click(dialog, "terrain-preview");
+    pause(delay);
+    const bool running = !previewIdle(dialog);
+    if (running) click(dialog, "terrain-cancel");
+    waitFor([&] { return previewIdle(dialog); });
+    if (running) {
+        check(status(dialog).starts_with("Preview cancelled."), "Cancel status: " + status(dialog));
+        check(!button(dialog, "terrain-place").IsEnabled(), "Place enabled after Cancel");
+    }
+    return running;
+}
+
+size_t privateBytes() {
+    Memory memory;
+    check(sample(memory), "Process memory unavailable");
+    return memory.privateBytes;
+}
+
+// Runs `scenario` inside the modal dialog. The scenario ends the dialog itself when it places.
+void modal(TerrainGeneratorDialog& dialog, std::ostream& report, const std::function<void()>& scenario) {
+    wxTheApp->CallAfter([&] {
+        try {
+            wxYieldIfNeeded();
+            scenario();
+        } catch (const std::exception& failure) {
+            report << "FAILED\t" << failure.what() << '\n';
+        }
+        if (!placed(dialog)) dialog.EndModal(wxID_CANCEL);
+    });
+    dialog.ShowModal();
+}
+
+// R1: cancel a 1000x1000 several-floor Preview at five points of its duration; the next Preview gives the same result.
+void cancelStages(std::ostream& report) {
+    const auto fixture = openMap(1000);
+    TerrainGeneratorDialog dialog(g_gui.root);
+    configure(dialog, 1000, true);
+    modal(dialog, report, [&] {
+        const double full = previewMs(dialog);
+        const auto reference = TerrainBenchmarkProbe::fingerprint(dialog);
+        report << std::format("R1_FULL_MS\t{:.0f}\n", full);
+        int hits = 0;
+        uint64_t seed = 1730;
+        for (const double share : {0.05, 0.25, 0.5, 0.75, 0.95}) {
+            const bool hit = cancelAfter(dialog, full * share, seed++);
+            hits += hit;
+            unchanged(fixture, "R1");
+            report << std::format("R1_CANCEL\t{:.2f}\t{}\n", share, hit ? "cancelled" : "finished-first");
+        }
+        check(hits >= 4, std::format("Only {} of 5 cancels reached a running Preview", hits));
+        setSeed(dialog, 1729);
+        previewMs(dialog);
+        check(TerrainBenchmarkProbe::fingerprint(dialog) == reference, "Preview after Cancel differs");
+        unchanged(fixture, "R1");
+        report << "R1_CANCEL_STAGES_PASS\n";
+    });
+}
+
+// R3: close the dialog during a 1000x1000 Preview, switch the map tab during another; nothing is applied.
+void closeDuring(std::ostream& report) {
+    const auto fixture = openMap(1000);
+    {
+        TerrainGeneratorDialog dialog(g_gui.root);
+        configure(dialog, 1000, true);
+        modal(dialog, report, [&] {
+            click(dialog, "terrain-preview");
+            pause(1500);
+            check(!previewIdle(dialog), "Preview finished before the close");
+            dialog.Close(true);
+        });
+        unchanged(fixture, "R3 close");
+        report << "R3_CLOSE_PASS\n";
+    }
+    TerrainGeneratorDialog dialog(g_gui.root);
+    configure(dialog, 500, false);
+    modal(dialog, report, [&] {
+        click(dialog, "terrain-preview");
+        pause(300);
+        check(g_gui.NewMap(), "Second map");
+        waitFor([&] { return previewIdle(dialog); });
+        click(dialog, "terrain-place");
+        check(!placed(dialog), "Place applied after the tab switch");
+        unchanged(fixture, "R3 tab");
+        report << "R3_TAB_SWITCH_PASS\t" << status(dialog) << '\n';
+    });
+    unchanged(fixture, "R3 tab");
+}
+
+// R4: 50 Preview+Cancel cycles at 500x500; private bytes after cycle 50 within 64 MiB of cycle 5.
+void cancelCycles(std::ostream& report) {
+    const auto fixture = openMap(500);
+    TerrainGeneratorDialog dialog(g_gui.root);
+    configure(dialog, 500, false);
+    modal(dialog, report, [&] {
+        const double full = previewMs(dialog);
+        size_t atFive = 0;
+        int hits = 0;
+        for (int cycle = 1; cycle <= 50; ++cycle) {
+            hits += cancelAfter(dialog, full * 0.5, 2000 + cycle);
+            if (cycle == 5) atFive = privateBytes();
+        }
+        const auto atFifty = privateBytes();
+        unchanged(fixture, "R4");
+        const auto grown = atFifty > atFive ? atFifty - atFive : 0;
+        report << std::format("R4_PRIVATE\t{}\t{}\t{}\tcancelled {}/50\n", atFive, atFifty, grown, hits);
+        check(grown <= 64u << 20, "Private bytes grew more than 64 MiB");
+        check(hits >= 45, "Too few cycles reached a running Preview");
+        report << "R4_CANCEL_CYCLES_PASS\n";
+    });
+}
+
+// R5: the area is limited to 2000 x 2000 (2000x2000 several floors itself is measured by the I70 benchmark).
+void areaLimit(std::ostream& report) {
+    const auto fixture = openMap(100);
+    TerrainGeneratorDialog dialog(g_gui.root);
+    configure(dialog, 100, false);
+    modal(dialog, report, [&] {
+        for (const auto* name : {"terrain-width", "terrain-height"}) {
+            auto& spin = field<wxSpinCtrl>(dialog, name);
+            spin.SetValue(2001);
+            command(spin, wxEVT_TEXT);
+            check(spin.GetValue() == 2000, std::format("{} accepted {}", name, spin.GetValue()));
+        }
+        unchanged(fixture, "R5");
+        report << "R5_AREA_LIMIT_PASS\n";
+    });
+}
+
+// R9: a controlled apply failure. Place refused by the Undo memory limit, then Place within the limit gives one Undo.
+// The preparation budget is a compile-time constant that the dialog's areas cannot exceed, so a prepare failure
+// cannot be reached from the GUI.
+void controlledFailures(std::ostream& report) {
+    const auto fixture = openMap(500);
+    TerrainGeneratorDialog dialog(g_gui.root);
+    configure(dialog, 500, true);
+    modal(dialog, report, [&] {
+        previewMs(dialog);
+        g_settings.setInteger(Config::UNDO_MEM_SIZE, 1);
+        click(dialog, "terrain-place");
+        check(!placed(dialog), "Place passed the 1 MiB Undo limit");
+        unchanged(fixture, "R9 apply");
+        report << "R9_APPLY_REFUSED_PASS\t" << status(dialog) << '\n';
+        g_settings.setInteger(Config::UNDO_MEM_SIZE, 8192);
+        report << std::format("R9_AFTER_REFUSAL\tplace enabled {}\n", button(dialog, "terrain-place").IsEnabled());
+        if (!button(dialog, "terrain-place").IsEnabled()) previewMs(dialog);
+        click(dialog, "terrain-place");
+        if (!placed(dialog)) report << "R9_RETRY_STATUS\t" << status(dialog) << '\n';
+    });
+    check(dialog.GetReturnCode() == wxID_OK, "Place after the refusal failed");
+    check(fixture.editor->actionQueue->getSize() == 1, "Place after the refusal must add exactly one Undo step");
+    check(fixture.editor->actionQueue->undo(), "Undo failed");
+    check(fixture.editor->map.getTileCount() == fixture.tiles, "Undo did not restore the map");
+    report << "R9_RETRY_ONE_UNDO_PASS\n";
+}
+
+// R11: a tile changed inside the area after Preview makes the result stale; Place applies nothing.
+void stale(std::ostream& report) {
+    const auto fixture = openMap(100);
+    TerrainGeneratorDialog dialog(g_gui.root);
+    configure(dialog, 100, false);
+    modal(dialog, report, [&] {
+        previewMs(dialog);
+        auto& map = fixture.editor->map;
+        map.createTile(150, 150, 7);
+        map.getChangeTracker().markTileDirty(150, 150, 7);
+        check(map.getChangeTracker().getGeneration() != fixture.revision, "Tile edit did not change the map revision");
+        const auto tiles = map.getTileCount();
+        click(dialog, "terrain-place");
+        check(!placed(dialog), "Stale Preview was placed");
+        check(map.getTileCount() == tiles && fixture.editor->actionQueue->getSize() == 0, "Stale Place changed the map");
+        report << "R11_STALE_PASS\t" << status(dialog) << '\n';
+    });
+}
+
+void run() {
+    std::ofstream report("robustness-probe.tsv");
+    report << std::unitbuf;
+    try {
+        check(std::filesystem::is_regular_file(".g8-robustness-probe"), "Private robustness marker required");
+        std::string scenario;
+        check(bool(std::ifstream("robustness-case.txt") >> scenario), "Missing robustness case");
+        const std::array<std::pair<const char*, void (*)(std::ostream&)>, 6> scenarios {{
+            {"R1", cancelStages}, {"R3", closeDuring}, {"R4", cancelCycles},
+            {"R5", areaLimit}, {"R9", controlledFailures}, {"R11", stale},
+        }};
+        const auto found = std::ranges::find(scenarios, scenario, [](const auto& entry) { return std::string(entry.first); });
+        check(found != scenarios.end(), "Unknown robustness case " + scenario);
+        found->second(report);
+        if (auto* editor = g_gui.GetCurrentEditor()) editor->map.clearChanges();
+        report << "DONE\n";
+        g_gui.root->Close(true);
+    } catch (const std::exception& error) {
+        report << "FAILED\t" << error.what() << '\n';
+        report.close();
+        std::_Exit(9);
+    }
+}
+
+class RobustnessModule final : public wxModule {
+public:
+    bool OnInit() override { wxTheApp->Bind(wxEVT_IDLE, &RobustnessModule::idle, this); return true; }
+    void OnExit() override {}
+    void idle(wxIdleEvent& event) {
+        event.Skip();
+        if (dismissStartupWarningsDialog()) return;
+        if (!g_gui.root || !wxApp::IsMainLoopRunning() || !g_gui.root->IsEnabled()) return;
+        wxTheApp->Unbind(wxEVT_IDLE, &RobustnessModule::idle, this);
+        wxTheApp->CallAfter([] { run(); });
+    }
+private:
+    wxDECLARE_DYNAMIC_CLASS(RobustnessModule);
+};
+wxIMPLEMENT_DYNAMIC_CLASS(RobustnessModule, wxModule);
+} // namespace
