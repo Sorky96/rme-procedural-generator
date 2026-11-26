@@ -23,7 +23,7 @@ EXPECTED = {
     "R4": ("R4_CANCEL_CYCLES_PASS",),
     "R5": ("R5_AREA_LIMIT_PASS",),
     "R9": ("R9_APPLY_REFUSED_PASS", "R9_RETRY_ONE_UNDO_PASS"),
-    "R11": ("R11_STALE_PASS",),
+    "R11": ("R11_ASSET_RELOAD_PASS", "R11_STALE_PASS"),
 }
 
 
@@ -40,7 +40,7 @@ def run_scenario(output, name):
     with (run / "stdout.log").open("wb") as out, (run / "stderr.log").open("wb") as err:
         try:
             code = subprocess.run([str(output / "rme.exe")], cwd=run, env=env, startupinfo=startup,
-                                  stdout=out, stderr=err, timeout=1800).returncode
+                                  stdout=out, stderr=err, timeout=900).returncode
         except subprocess.TimeoutExpired:
             code = "timeout"
     report = run / "robustness-probe.tsv"

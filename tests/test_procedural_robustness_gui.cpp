@@ -6,6 +6,7 @@
 #include "app/settings.h"
 #include "editor/action_queue.h"
 #include "editor/editor.h"
+#include "procedural/adapter/snapshot_equal.h"
 #include "procedural_gui_probe.h"
 #include "procedural_probe_warnings.h"
 #include "ui/dialogs/terrain_generator_dialog.h"
@@ -23,6 +24,7 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <string>
 
 // The dialog declares this name a friend so private probes can read the finished series.
@@ -37,10 +39,14 @@ struct TerrainBenchmarkProbe {
 namespace {
 using namespace procedural_gui_probe;
 
+// A sentinel tile outside every generated area: its content must survive every scenario.
+constexpr int sentinelX = 40, sentinelY = 40, sentinelZ = 7;
+
 struct Fixture {
     Editor* editor = nullptr;
     size_t tiles = 0;
     uint64_t revision = 0;
+    std::unique_ptr<Tile> sentinel;
 };
 
 Fixture openMap(int side) {
@@ -55,12 +61,19 @@ Fixture openMap(int side) {
     editor->map.setHeight(std::max(512, side) + 200);
     g_settings.setInteger(Config::UNDO_MEM_SIZE, 8192);
     g_settings.setInteger(Config::UNDO_SIZE, 400);
-    return {editor, editor->map.getTileCount(), editor->map.getChangeTracker().getGeneration()};
+    auto sentinel = editor->map.createTile(sentinelX, sentinelY, sentinelZ)->deepCopy();
+    editor->map.clearChanges();
+    return {editor, editor->map.getTileCount(), editor->map.getChangeTracker().getGeneration(), std::move(sentinel)};
+}
+
+bool sentinelKept(const Fixture& fixture) {
+    return rme::procedural::snapshotTilesEqual(fixture.editor->map.getTile(sentinelX, sentinelY, sentinelZ), fixture.sentinel.get());
 }
 
 void unchanged(const Fixture& fixture, const char* where) {
     check(fixture.editor->map.getTileCount() == fixture.tiles && fixture.editor->actionQueue->getSize() == 0 &&
-        fixture.editor->map.getChangeTracker().getGeneration() == fixture.revision, std::format("{}: map or Undo changed", where));
+        fixture.editor->map.getChangeTracker().getGeneration() == fixture.revision && sentinelKept(fixture),
+        std::format("{}: map, sentinel or Undo changed", where));
 }
 
 void configure(TerrainGeneratorDialog& dialog, int side, bool several, int candidates = 1) {
@@ -139,7 +152,7 @@ void modal(TerrainGeneratorDialog& dialog, std::ostream& report, const std::func
         } catch (const std::exception& failure) {
             report << "FAILED\t" << failure.what() << '\n';
         }
-        if (!placed(dialog)) dialog.EndModal(wxID_CANCEL);
+        if (dialog.IsShown() && !placed(dialog)) dialog.EndModal(wxID_CANCEL);
     });
     dialog.ShowModal();
 }
@@ -153,15 +166,13 @@ void cancelStages(std::ostream& report) {
         const double full = previewMs(dialog);
         const auto reference = TerrainBenchmarkProbe::fingerprint(dialog);
         report << std::format("R1_FULL_MS\t{:.0f}\n", full);
-        int hits = 0;
         uint64_t seed = 1730;
         for (const double share : {0.05, 0.25, 0.5, 0.75, 0.95}) {
             const bool hit = cancelAfter(dialog, full * share, seed++);
-            hits += hit;
             unchanged(fixture, "R1");
             report << std::format("R1_CANCEL\t{:.2f}\t{}\n", share, hit ? "cancelled" : "finished-first");
+            check(hit, std::format("The cancel at {:.0f} % did not reach a running Preview", share * 100));
         }
-        check(hits >= 4, std::format("Only {} of 5 cancels reached a running Preview", hits));
         setSeed(dialog, 1729);
         previewMs(dialog);
         check(TerrainBenchmarkProbe::fingerprint(dialog) == reference, "Preview after Cancel differs");
@@ -180,7 +191,8 @@ void closeDuring(std::ostream& report) {
             click(dialog, "terrain-preview");
             pause(1500);
             check(!previewIdle(dialog), "Preview finished before the close");
-            dialog.Close(true);
+            dialog.Close();
+            check(!dialog.IsShown() && dialog.GetReturnCode() == wxID_CANCEL, "Close during Preview did not end the dialog");
         });
         unchanged(fixture, "R3 close");
         report << "R3_CLOSE_PASS\n";
@@ -190,10 +202,15 @@ void closeDuring(std::ostream& report) {
     modal(dialog, report, [&] {
         click(dialog, "terrain-preview");
         pause(300);
+        check(!previewIdle(dialog), "Preview finished before the tab switch");
         check(g_gui.NewMap(), "Second map");
+        auto* second = g_gui.GetCurrentEditor();
+        check(second && second != fixture.editor, "The new map tab is not active");
+        const auto secondTiles = second->map.getTileCount();
         waitFor([&] { return previewIdle(dialog); });
         click(dialog, "terrain-place");
-        check(!placed(dialog), "Place applied after the tab switch");
+        check(!placed(dialog) && !button(dialog, "terrain-place").IsEnabled(), "Place applied after the tab switch");
+        check(second->map.getTileCount() == secondTiles && second->actionQueue->getSize() == 0, "The second map changed");
         unchanged(fixture, "R3 tab");
         report << "R3_TAB_SWITCH_PASS\t" << status(dialog) << '\n';
     });
@@ -207,18 +224,19 @@ void cancelCycles(std::ostream& report) {
     configure(dialog, 500, false);
     modal(dialog, report, [&] {
         const double full = previewMs(dialog);
+        // Samples follow the 5th and the 50th confirmed cancel, so no finished preview is held.
         size_t atFive = 0;
-        int hits = 0;
-        for (int cycle = 1; cycle <= 50; ++cycle) {
-            hits += cancelAfter(dialog, full * 0.5, 2000 + cycle);
-            if (cycle == 5) atFive = privateBytes();
+        int hits = 0, attempts = 0;
+        while (hits < 50) {
+            check(++attempts <= 60, "Too many cycles finished before Cancel");
+            if (!cancelAfter(dialog, full * 0.5, 2000 + attempts)) continue;
+            if (++hits == 5) atFive = privateBytes();
         }
         const auto atFifty = privateBytes();
         unchanged(fixture, "R4");
         const auto grown = atFifty > atFive ? atFifty - atFive : 0;
-        report << std::format("R4_PRIVATE\t{}\t{}\t{}\tcancelled {}/50\n", atFive, atFifty, grown, hits);
+        report << std::format("R4_PRIVATE\t{}\t{}\t{}\tcancelled 50 of {} attempts\n", atFive, atFifty, grown, attempts);
         check(grown <= 64u << 20, "Private bytes grew more than 64 MiB");
-        check(hits >= 45, "Too few cycles reached a running Preview");
         report << "R4_CANCEL_CYCLES_PASS\n";
     });
 }
@@ -241,8 +259,8 @@ void areaLimit(std::ostream& report) {
 }
 
 // R9: a controlled apply failure. Place refused by the Undo memory limit, then Place within the limit gives one Undo.
-// The preparation budget is a compile-time constant that the dialog's areas cannot exceed, so a prepare failure
-// cannot be reached from the GUI.
+// Prepare failures and faults during apply are covered by the G1 allocator-injection probes
+// (test_procedural_dialog_refusals.cpp, test_procedural_preview.cpp).
 void controlledFailures(std::ostream& report) {
     const auto fixture = openMap(500);
     TerrainGeneratorDialog dialog(g_gui.root);
@@ -252,6 +270,7 @@ void controlledFailures(std::ostream& report) {
         g_settings.setInteger(Config::UNDO_MEM_SIZE, 1);
         click(dialog, "terrain-place");
         check(!placed(dialog), "Place passed the 1 MiB Undo limit");
+        check(status(dialog).starts_with("Undo history refused this change."), "Unexpected refusal: " + status(dialog));
         unchanged(fixture, "R9 apply");
         report << "R9_APPLY_REFUSED_PASS\t" << status(dialog) << '\n';
         g_settings.setInteger(Config::UNDO_MEM_SIZE, 8192);
@@ -263,16 +282,28 @@ void controlledFailures(std::ostream& report) {
     check(dialog.GetReturnCode() == wxID_OK, "Place after the refusal failed");
     check(fixture.editor->actionQueue->getSize() == 1, "Place after the refusal must add exactly one Undo step");
     check(fixture.editor->actionQueue->undo(), "Undo failed");
-    check(fixture.editor->map.getTileCount() == fixture.tiles, "Undo did not restore the map");
+    check(fixture.editor->map.getTileCount() == fixture.tiles && sentinelKept(fixture), "Undo did not restore the map");
     report << "R9_RETRY_ONE_UNDO_PASS\n";
 }
 
-// R11: a tile changed inside the area after Preview makes the result stale; Place applies nothing.
+// R11: a client reload after Preview makes the result stale, and so does a tile changed inside the area.
 void stale(std::ostream& report) {
     const auto fixture = openMap(100);
     TerrainGeneratorDialog dialog(g_gui.root);
     configure(dialog, 100, false);
     modal(dialog, report, [&] {
+        previewMs(dialog);
+        const auto assets = g_version.GetAssetRevision();
+        wxString error;
+        std::vector<std::string> warnings;
+        check(g_version.LoadVersion("1098-BlackTek", error, warnings, true), "Reload client: " + error.ToStdString());
+        check(g_version.GetAssetRevision() != assets, "Client reload did not advance the asset revision");
+        check(fixture.editor->map.getChangeTracker().getGeneration() == fixture.revision, "Client reload changed the map revision");
+        click(dialog, "terrain-place");
+        check(!placed(dialog) && !button(dialog, "terrain-place").IsEnabled(), "Preview placed after a client reload");
+        check(status(dialog).starts_with("Map, selection or client data changed."), "Unexpected status: " + status(dialog));
+        unchanged(fixture, "R11 reload");
+        report << "R11_ASSET_RELOAD_PASS\n";
         previewMs(dialog);
         auto& map = fixture.editor->map;
         map.createTile(150, 150, 7);
@@ -280,7 +311,8 @@ void stale(std::ostream& report) {
         check(map.getChangeTracker().getGeneration() != fixture.revision, "Tile edit did not change the map revision");
         const auto tiles = map.getTileCount();
         click(dialog, "terrain-place");
-        check(!placed(dialog), "Stale Preview was placed");
+        check(!placed(dialog) && !button(dialog, "terrain-place").IsEnabled(), "Stale Preview was placed");
+        check(status(dialog).starts_with("Map, selection or client data changed."), "Unexpected status: " + status(dialog));
         check(map.getTileCount() == tiles && fixture.editor->actionQueue->getSize() == 0, "Stale Place changed the map");
         report << "R11_STALE_PASS\t" << status(dialog) << '\n';
     });

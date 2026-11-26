@@ -62,6 +62,7 @@ void waitFor(Predicate done) {
         wxYieldIfNeeded();
         std::this_thread::sleep_for(1ms);
     }
+    check(Clock::now() < deadline, "GUI operation timed out");
 }
 
 struct Memory {
