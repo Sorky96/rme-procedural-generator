@@ -1,6 +1,29 @@
 # G7 — gate status
 
-**G7 open.** Criteria: [G7_METRICS.md](G7_METRICS.md).
+**G7 CLOSED WITH DEBT, 2026-11-26.** Criteria: [G7_METRICS.md](G7_METRICS.md). Merged in PR #11 (`81db203`) and PR #10 (`5ac69b0`).
+
+## Gate summary
+
+**Condition:** "entire workflow possible from GUI, without terminal and without manual script invocation". **Met.** Every step runs from the editor window:
+
+1. Learn a style profile from the open map (**Learn from open map…**, I56), from up to 8 samples of one or several maps (I62), and add the area to a copy index (I57).
+2. Inspect the chosen profile's references and replace it with a re-learned one after confirmation (I69).
+3. Set up the area in **Generate Area** (section 6 tabs, primary and secondary biome, sliders, presets, random seed; I59, I64, I67, I68), with an area protection report and margin (I63).
+4. Preview with Cancel and progress, compare candidates with statistics and warnings, zoom and pan with client sprites (I52, I58, I60, I61, I65, I66).
+5. Place as one Undo, then save with the editor's normal save.
+
+The probes drive this workflow through the GUI (`g1_run_resolver_probe.py --learn --visible`, `LEARNING_DIALOG_PASS`); no step needs a script or terminal.
+
+**Review fixes after I69** (in PR #10): `50e216c` keeps the copy-index refusal before the list reloads, `379a255` picks merged sample dimensions independently of order, `436f3bf` builds preview sprite bitmaps before painting instead of per tile.
+
+**Debt carried to later phases:**
+
+- Preview sprites are simplified: no draw offsets, no overflow beyond the cell, no animation, no creatures.
+- The secondary biome changes only grass and vegetation.
+- Atomic profile replacement is untested on Linux and macOS.
+- Dialog layout at DPI scales other than the test machine's is untested.
+- Preview zoom and sprites have not been inspected by a person; the probes only check that sprite pixels differ from minimap colours.
+
 
 ## I57 — copy index built in the GUI (2026-11-23)
 
