@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "procedural/core/style_learning.h"
+#include "procedural/core/atomic_save_lock.h"
 #include "procedural/core/doodad_class.h"
 #include "procedural/core/grass_patches.h"
 #include <utility>
@@ -1230,9 +1231,8 @@ std::expected<void, std::string> saveLearnedProfile(const std::filesystem::path&
     std::filesystem::create_directories(directory, ec);
     if (ec) return std::unexpected("Cannot create the local profile directory.");
     const auto path = directory / (std::string(name) + ".profile");
-    const auto lock = directory / ".learning-save.lock";
-    if (!std::filesystem::create_directory(lock, ec)) return std::unexpected("Profile folder is busy or unavailable. Retry after the other save finishes.");
-    struct Cleanup { std::filesystem::path path; ~Cleanup() { std::error_code e; std::filesystem::remove_all(path, e); } } cleanup{lock};
+    const AtomicSaveLock lock(directory / ".learning-save.lock");
+    if (!lock) return std::unexpected("Profile folder is busy or unavailable. Retry after the other save finishes.");
     size_t profiles = 0;
     for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
         if (it->path().extension() == ".profile" && it->is_regular_file(ec)) ++profiles;
@@ -1240,7 +1240,7 @@ std::expected<void, std::string> saveLearnedProfile(const std::filesystem::path&
     if (ec) return std::unexpected("Cannot inspect the profile directory.");
     if (profiles >= 64 && (!replace || !std::filesystem::is_regular_file(path, ec)))
         return std::unexpected("The generator reads up to 64 profile files. Archive unused profiles before saving another.");
-    const auto temporary = lock / "pending";
+    const auto& temporary = lock.pending();
 #ifdef _WIN32
     struct File {
         HANDLE handle;
