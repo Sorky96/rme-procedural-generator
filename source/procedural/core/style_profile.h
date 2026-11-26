@@ -57,7 +57,7 @@ struct KeyMapEntry {
 [[nodiscard]] std::vector<KeyMapEntry> proposeKeyMap(std::span<const std::string> keys, std::span<const KeyRule> rules);
 
 enum class ProfileError : uint8_t {
-	BadFormat, UnsupportedSchema, UnknownKind, DuplicateKey, InvalidRange, EmptyField, InvalidKey
+	BadFormat, UnsupportedSchema, UnknownKind, DuplicateKey, InvalidRange, EmptyField, InvalidKey, ZeroItemId
 };
 
 inline constexpr std::string_view keyMapSchema = "g4-keymap/1";

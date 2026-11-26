@@ -346,6 +346,7 @@ std::expected<std::string, ProfileError> serializeProfile(const StyleProfile& p)
 }
 
 std::expected<StyleProfile, ProfileError> parseProfile(std::string_view text) {
+	if (!text.ends_with('\n')) return std::unexpected(ProfileError::BadFormat);
 	StyleProfile p;
 	bool header = false, haveClient = false, haveLevel = false, haveFloors = false, haveOtb = false, haveDat = false, haveTiles = false;
 	std::array<bool, styleKindCount> havePairs {};
@@ -472,7 +473,8 @@ std::expected<StyleProfile, ProfileError> parseProfile(std::string_view text) {
             for (std::string_view rest = f[3]; ;) {
                 const size_t comma = rest.find(',');
                 uint32_t id = 0;
-                if (!parseU32(rest.substr(0, comma), id) || !id || id > UINT16_MAX || stack.items.size() == maxStackItems) return std::unexpected(ProfileError::BadFormat);
+                if (!parseU32(rest.substr(0, comma), id) || id > UINT16_MAX || stack.items.size() == maxStackItems) return std::unexpected(ProfileError::BadFormat);
+                if (!id) return std::unexpected(ProfileError::ZeroItemId);
                 stack.items.push_back(uint16_t(id));
                 if (comma == std::string_view::npos) break;
                 rest.remove_prefix(comma + 1);
@@ -499,7 +501,8 @@ std::expected<StyleProfile, ProfileError> parseProfile(std::string_view text) {
                 if (numbers.size() < 3 || structure.cells.size() == maxStructureCells) return std::unexpected(ProfileError::BadFormat);
                 StyleStructureCell parsed {numbers[0], numbers[1], numbers[2], {}};
                 for (size_t k = 3; k < numbers.size(); ++k) {
-                    if (!numbers[k] || numbers[k] > UINT16_MAX) return std::unexpected(ProfileError::BadFormat);
+                    if (numbers[k] > UINT16_MAX) return std::unexpected(ProfileError::BadFormat);
+                    if (!numbers[k]) return std::unexpected(ProfileError::ZeroItemId);
                     parsed.items.push_back(uint16_t(numbers[k]));
                 }
                 structure.cells.push_back(std::move(parsed));
