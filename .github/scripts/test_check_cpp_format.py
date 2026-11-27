@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from check_cpp_format import changed_cpp_lines
+from check_cpp_format import changed_cpp_lines, violations
 
 
 class ChangedCppFilesTest(unittest.TestCase):
@@ -35,6 +35,23 @@ class ChangedCppFilesTest(unittest.TestCase):
                 {"edit.hpp": [(2, 2), (4, 4)], "new source.cpp": [(1, 2)]},
             )
             self.assertEqual(changed_cpp_lines("HEAD", cwd=repo), {})
+
+
+class ViolationsTest(unittest.TestCase):
+    SOURCE = b"int a;\nint  b;\n\tint c;\n"
+    XML = (
+        b"<replacements>"
+        b"<replacement offset='10' length='2'> </replacement>"
+        b"<replacement offset='14' length='2'>\n  </replacement>"
+        b"</replacements>"
+    )
+
+    def test_counts_replacements_inside_changed_lines(self):
+        self.assertEqual(violations(self.SOURCE, [(2, 2)], self.XML), [2])
+
+    def test_ignores_whitespace_reaching_into_an_unchanged_line(self):
+        self.assertEqual(violations(self.SOURCE, [(1, 1)], self.XML), [])
+        self.assertEqual(violations(self.SOURCE, [(2, 3)], self.XML), [2, 2])
 
 
 if __name__ == "__main__":

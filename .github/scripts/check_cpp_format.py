@@ -4,10 +4,12 @@ Only added or modified lines are checked, so untouched legacy formatting does no
 """
 
 import argparse
+import bisect
 import os
 from pathlib import Path
 import re
 import subprocess
+from xml.etree import ElementTree
 
 
 CPP_SUFFIXES = {".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".ixx"}
@@ -40,6 +42,27 @@ def changed_cpp_lines(base, head="HEAD", cwd=None):
     return ranges
 
 
+def violations(source, ranges, replacements_xml):
+    """Return the 1-based lines of replacements that lie wholly inside the changed ranges.
+
+    A replacement that reaches into an unchanged line (such as the indentation before a legacy line)
+    belongs to that line and is not counted.
+    """
+    changed = {line for first, last in ranges for line in range(first, last + 1)}
+    starts = [0]
+    for index, byte in enumerate(source):
+        if byte == ord("\n"):
+            starts.append(index + 1)
+    found = []
+    for item in ElementTree.fromstring(replacements_xml).iter("replacement"):
+        offset = int(item.get("offset"))
+        first = bisect.bisect_right(starts, offset)
+        last = bisect.bisect_right(starts, offset + int(item.get("length")))
+        if all(line in changed for line in range(first, last + 1)):
+            found.append(first)
+    return found
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base", help="Base commit or tree to compare with HEAD")
@@ -51,11 +74,13 @@ def main():
     failed = 0
     for path, ranges in changed.items():
         lines = [f"--lines={first}:{last}" for first, last in ranges]
-        result = subprocess.run(
-            [args.clang_format, "--style=file", "--dry-run", "--Werror", *lines, f"./{path}"],
-            check=False,
+        xml = subprocess.check_output(
+            [args.clang_format, "--style=file", "--output-replacements-xml", *lines, f"./{path}"]
         )
-        failed += result.returncode != 0
+        bad = violations(Path(path).read_bytes(), ranges, xml)
+        if bad:
+            print(f"{path}: not clang-formatted at lines {', '.join(map(str, sorted(set(bad))))}")
+            failed += 1
     if failed:
         print(f"clang-format failed on changed lines in {failed} of {len(changed)} files")
     return int(failed > 0)
