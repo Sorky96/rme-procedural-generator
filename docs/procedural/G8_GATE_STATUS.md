@@ -84,4 +84,12 @@ Details: [G8_BENCHMARKS.md](G8_BENCHMARKS.md#i74--completing-handler-steps-2026-
 - Preview +2 % to +17 %; O2 FAIL as a recorded deviation.
 - Verification: `ctest` 28/28, G8_ROBUSTNESS_PASS, SUITE_PASS, LEARNING_DIALOG_PASS, G5_GATE_PASS with 16/16 logs identical to I71.
 
+Review (Codex, medium) and fixes (`540c93d`, `e782b5c`, `bbfd809`):
+
+- Cancel, Close and switching to another candidate no longer free a large result in one GUI event: the result goes to the release queue, drained by its own timer when no preview job runs.
+- A release call checks its deadline before every chunk of 1024 tiles, so it overruns the 16 ms target by at most one chunk (not a hard limit).
+- The stepped fingerprint now rechecks the map and client stamps after every resume, like the row compare.
+- Known limit, documented in `terrain_validation.h`: a location edit that does not advance the map revision (adding a waypoint to an existing tile) on a row the stepped validation already compared is not seen by it. Place runs the synchronous validation before mutating, which compares every row again and refuses it, so nothing stale is written; the gallery can show such a candidate as validated until Place.
+- Rerun after the fixes: `ctest` 28/28, G8_ROBUSTNESS_PASS (R4 private growth 47 MiB of 64), SUITE_PASS, LEARNING_DIALOG_PASS, G5_GATE_PASS (16/16 logs identical), benchmark `scratchpad/i74-c` within ±11 % of `i74-b` on every Preview median and ±6 % on the GUI step, fingerprints identical.
+
 Not verified: the remaining 59–80 ms ticks at 100²/500² several and 260 ms at 2000² (not profiled after the change); a map edit during the stepped validation (no probe); manual GUI use.

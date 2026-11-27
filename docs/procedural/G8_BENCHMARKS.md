@@ -148,4 +148,12 @@ Evaluation:
 - **O2 FAIL:** the target (GUI step) improves by 44–85 % from 500² up, but Preview is slower by 2–17 % (more ticks, each waiting for the timer).
 - **O3 PASS:** fingerprints identical; G5 logs identical; SUITE_PASS, LEARNING_DIALOG_PASS, G8_ROBUSTNESS_PASS (all six).
 
+Review (Codex, medium) and fixes (`540c93d`, `e782b5c`, `bbfd809`):
+
+- Cancel, Close and switching to another candidate no longer free a large result in one GUI event: the result goes to the release queue, drained by its own timer when no preview job runs.
+- A release call checks its deadline before every chunk of 1024 tiles, so it overruns the 16 ms target by at most one chunk (not a hard limit).
+- The stepped fingerprint now rechecks the map and client stamps after every resume, like the row compare.
+- Known limit, documented in `terrain_validation.h`: a location edit that does not advance the map revision (adding a waypoint to an existing tile) on a row the stepped validation already compared is not seen by it. Place runs the synchronous validation before mutating, which compares every row again and refuses it, so nothing stale is written; the gallery can show such a candidate as validated until Place.
+- Rerun after the fixes: `ctest` 28/28, G8_ROBUSTNESS_PASS (R4 private growth 47 MiB of 64), SUITE_PASS, LEARNING_DIALOG_PASS, G5_GATE_PASS (16/16 logs identical), benchmark `scratchpad/i74-c` within ±11 % of `i74-b` on every Preview median and ±6 % on the GUI step, fingerprints identical.
+
 Not verified: what remains in the 59–80 ms ticks at 100²/500² several and the 260 ms ticks at 2000² (expected: bitmap build, thumbnail scaling, report and list updates; not profiled after the change); a map edit or tab switch exactly during the stepped validation (covered by the revision recheck in code, not by a probe); manual GUI use.
