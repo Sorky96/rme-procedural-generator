@@ -6,8 +6,11 @@
 #include <wx/checkbox.h>
 #include <wx/spinctrl.h>
 #include <wx/window.h>
-#include <psapi.h>
+
+// <windows.h> must come before <psapi.h>.
 #include <windows.h>
+
+#include <psapi.h>
 #pragma comment(lib, "psapi.lib")
 
 #include <algorithm>
