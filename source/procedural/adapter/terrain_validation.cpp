@@ -237,6 +237,9 @@ PreparedValidationSteps validatePreparedTerrainSteps(
             if (stop.stop_requested()) {
                 co_return fail(PreparedValidationError::Cancelled);
             }
+            if (!snapshotHeaderMatchesMap(map, snapshot, revision)) {
+                co_return fail(PreparedValidationError::StaleMap);
+            }
         }
         if (!prepared.preview.continueFingerprint(*scan, 1024)) {
             co_return fail(PreparedValidationError::InvalidPrepared);

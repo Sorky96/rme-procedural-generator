@@ -47,7 +47,9 @@ std::expected<void, PreparedValidationError> validatePreparedTerrain(
 
 // validatePreparedTerrain() with the source-map and preview scans spread over GUI-thread steps of about 8 ms (I74).
 // Every resume rechecks the map and client revision stamps before reading the map, and the last step checks them
-// again, so a change while suspended fails with StaleMap or StaleAssets. map, prepared, currentProfile and
+// again, so a change while suspended fails with StaleMap or StaleAssets. Limit: a location edit that does not advance
+// the map revision (adding a waypoint to an existing tile) on a row already compared is not seen; the synchronous
+// validation that Place runs before mutating compares every row again and refuses it. map, prepared, currentProfile and
 // currentMask are borrowed until the steps finish or are destroyed; a caller that may lose the map (an editor
 // closing between steps) must check its target before every resume, as validateTerrainTargetSteps() does.
 using PreparedValidationSteps = PreparationSteps<std::expected<void, PreparedValidationError>>;
