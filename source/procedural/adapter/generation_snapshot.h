@@ -66,5 +66,9 @@ std::expected<GenerationSnapshot, SnapshotError> captureGenerationSnapshot(
 [[nodiscard]] bool snapshotMatchesMap(const Map& map, const GenerationSnapshot& snapshot) noexcept;
 // Only for synchronous continuation after a known generator step; still compares every source value.
 [[nodiscard]] bool snapshotMatchesMapAtRevision(const Map& map, const GenerationSnapshot& snapshot, uint64_t revision) noexcept;
+// snapshotMatchesMapAtRevision() in parts: the stamps and context shape, then any range of context rows.
+// The rows check is meaningful only after the header check passed at the same revision.
+[[nodiscard]] bool snapshotHeaderMatchesMap(const Map& map, const GenerationSnapshot& snapshot, uint64_t revision) noexcept;
+[[nodiscard]] bool snapshotRowsMatchMap(const Map& map, const GenerationSnapshot& snapshot, uint32_t firstRow, uint32_t rowCount) noexcept;
 
 } // namespace rme::procedural

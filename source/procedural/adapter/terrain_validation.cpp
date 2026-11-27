@@ -19,11 +19,10 @@ std::unexpected<PreparedValidationError> fail(PreparedValidationError error) noe
 	return std::unexpected(error);
 }
 
-} // namespace
-
-std::expected<void, PreparedValidationError> validatePreparedTerrain(
-	const Map& map, const PreparedTerrain& prepared, const GenerationConfig& currentConfig,
-	const GroundProfile& currentProfile, std::span<const uint8_t> currentMask, std::stop_token stop) {
+// Everything before the source-map and preview scans: thread, client, assets, request, shape, masks and provenance.
+std::expected<void, PreparedValidationError> checkPreparedRequest(
+	const PreparedTerrain& prepared, const GenerationConfig& currentConfig, const GroundProfile& currentProfile,
+	std::span<const uint8_t> currentMask, const std::stop_token& stop) {
 	if (!wxIsMainThread()) return fail(PreparedValidationError::WrongThread);
 	if (stop.stop_requested()) return fail(PreparedValidationError::Cancelled);
 	if (!g_version.IsVersionLoaded() || !g_version.getLoadedVersion()) return fail(PreparedValidationError::NoClient);
@@ -87,6 +86,47 @@ std::expected<void, PreparedValidationError> validatePreparedTerrain(
 	// Provenance: snapshot and plan are the ones this preview was built from.
 	if (stop.stop_requested()) return fail(PreparedValidationError::Cancelled);
 	if (!prepared.preview.matchesSource(snapshot, plan)) return fail(PreparedValidationError::InvalidPrepared);
+	return {};
+}
+
+// The shape of the upper floors before they are validated, or the absence of plateau ramps without them.
+std::expected<void, PreparedValidationError> checkPlateau(const PreparedTerrain& prepared, const GenerationConfig& currentConfig) {
+	const auto& plan = prepared.plan;
+	if (plan.plateauFloor.empty()) {
+		uint32_t levels = 0;
+		for (auto* p = prepared.plateau.get(); p; p = p->plateau.get()) {
+			if (++levels > currentConfig.surface.plateauLevels || levels > 3) {
+				return fail(PreparedValidationError::InvalidPrepared);
+			}
+		}
+	}
+	if (!prepared.plateau) {
+		return plan.plateauRamps.empty() ? std::expected<void, PreparedValidationError> {} : fail(PreparedValidationError::InvalidPrepared);
+	}
+	if (currentConfig.region.z - 1 < 0 || prepared.plateau->cave || prepared.plateau->plan.plateauFloor.empty()) {
+		return fail(PreparedValidationError::InvalidPrepared);
+	}
+	return {};
+}
+
+// The shape of the cave floor before it is validated, or the absence of entrances without it.
+std::expected<void, PreparedValidationError> checkCave(const PreparedTerrain& prepared) {
+	if (!prepared.cave) {
+		return prepared.plan.entrances.empty() ? std::expected<void, PreparedValidationError> {} : fail(PreparedValidationError::InvalidPrepared);
+	}
+	if (prepared.cave->cave || prepared.cave->plan.caveFloor.empty()) return fail(PreparedValidationError::InvalidPrepared);
+	return {};
+}
+
+} // namespace
+
+std::expected<void, PreparedValidationError> validatePreparedTerrain(
+	const Map& map, const PreparedTerrain& prepared, const GenerationConfig& currentConfig,
+	const GroundProfile& currentProfile, std::span<const uint8_t> currentMask, std::stop_token stop) {
+	if (const auto request = checkPreparedRequest(prepared, currentConfig, currentProfile, currentMask, stop); !request) {
+		return request;
+	}
+	const auto& snapshot = prepared.snapshot;
 
 	// Source map: instance, revision, header and every captured tile/location (does not poll stop).
 	if (stop.stop_requested()) return fail(PreparedValidationError::Cancelled);
@@ -99,37 +139,20 @@ std::expected<void, PreparedValidationError> validatePreparedTerrain(
 		return fail(PreparedValidationError::InvalidPrepared);
 	}
 
-    if (plan.plateauFloor.empty()) {
-        uint32_t levels = 0;
-        for (auto* p = prepared.plateau.get(); p; p = p->plateau.get()) {
-            if (++levels > currentConfig.surface.plateauLevels || levels > 3) {
-                return fail(PreparedValidationError::InvalidPrepared);
-            }
-        }
-    }
-    if (prepared.plateau) {
-        auto upperConfig = currentConfig;
-        --upperConfig.region.z;
-        if (upperConfig.region.z < 0) {
-            return fail(PreparedValidationError::InvalidPrepared);
-        }
-        if (prepared.plateau->cave || prepared.plateau->plan.plateauFloor.empty()) {
-            return fail(PreparedValidationError::InvalidPrepared);
-        }
-        const auto upper = validatePreparedTerrain(map, *prepared.plateau, upperConfig, currentProfile, currentMask, stop);
-        if (!upper) {
-            return upper;
-        }
-    } else if (!plan.plateauRamps.empty()) {
-        return fail(PreparedValidationError::InvalidPrepared);
-    }
-    if (prepared.cave) {
+	if (const auto plateau = checkPlateau(prepared, currentConfig); !plateau) return plateau;
+	if (prepared.plateau) {
+		auto upperConfig = currentConfig;
+		--upperConfig.region.z;
+		const auto upper = validatePreparedTerrain(map, *prepared.plateau, upperConfig, currentProfile, currentMask, stop);
+		if (!upper) return upper;
+	}
+	if (const auto cave = checkCave(prepared); !cave) return cave;
+	if (prepared.cave) {
 		auto lowerConfig = currentConfig;
 		++lowerConfig.region.z;
-		if (prepared.cave->cave || prepared.cave->plan.caveFloor.empty()) return fail(PreparedValidationError::InvalidPrepared);
 		const auto lower = validatePreparedTerrain(map, *prepared.cave, lowerConfig, currentProfile, currentMask, stop);
 		if (!lower) return lower;
-	} else if (!plan.entrances.empty()) return fail(PreparedValidationError::InvalidPrepared);
+	}
 	if (stop.stop_requested()) return fail(PreparedValidationError::Cancelled);
 	return {};
 }

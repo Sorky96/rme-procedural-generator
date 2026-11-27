@@ -153,6 +153,10 @@ bool snapshotMatchesMap(const Map& map, const GenerationSnapshot& snapshot) noex
 }
 
 bool snapshotMatchesMapAtRevision(const Map& map, const GenerationSnapshot& snapshot, uint64_t revision) noexcept {
+	return snapshotHeaderMatchesMap(map, snapshot, revision) && snapshotRowsMatchMap(map, snapshot, 0, snapshot.context.height);
+}
+
+bool snapshotHeaderMatchesMap(const Map& map, const GenerationSnapshot& snapshot, uint64_t revision) noexcept {
 	if (!wxIsMainThread() || map.getGeneration() != snapshot.input.mapGeneration ||
 		map.getChangeTracker().getGeneration() != revision ||
 		g_version.GetAssetRevision() != snapshot.input.assetRevision ||
@@ -163,7 +167,14 @@ bool snapshotMatchesMapAtRevision(const Map& map, const GenerationSnapshot& snap
 		uint64_t(context.x) + context.width > uint64_t(MAP_MAX_WIDTH) + 1 ||
 		uint64_t(context.y) + context.height > uint64_t(MAP_MAX_HEIGHT) + 1 ||
 		uint64_t(context.width) * context.height != snapshot.cells.size()) return false;
-	for (uint32_t y = 0; y < context.height; ++y) {
+	return true;
+}
+
+bool snapshotRowsMatchMap(const Map& map, const GenerationSnapshot& snapshot, uint32_t firstRow, uint32_t rowCount) noexcept {
+	const auto& context = snapshot.context;
+	if (!wxIsMainThread() || uint64_t(context.width) * context.height != snapshot.cells.size()) return false;
+	const uint32_t end = firstRow + std::min(rowCount, context.height - std::min(firstRow, context.height));
+	for (uint32_t y = firstRow; y < end; ++y) {
 		for (uint32_t x = 0; x < context.width; ++x) {
 			const Position position(int(context.x + x), int(context.y + y), context.z);
 			const auto* location = map.getTileL(position);
