@@ -46,7 +46,7 @@ Run B (without 2000²) gave Preview medians within 12 % of run A and memory with
 - **B3: PASS.** Runs A and B gave identical fingerprints for all 7 shared cases. The script's `--compare` reported a mismatch only because run A also contained the 2000² cases; the 7 shared rows were compared directly and are identical.
 - **B4: PASS.** Largest Preview max/min 1.43 (limit 1.5).
 - **B5: PASS.** No out-of-memory refusal; 2000² several floors finished.
-- **Table B thresholds: all PASS** on medians. Largest margins used: 1000² 1 floor GUI step 73 ms of 100 ms (one run reached 102 ms), 500² several floors GUI step 36 ms of 50 ms. Several floors / 1 floor ratio at most 1.93 (memory, 500²).
+- **Table B thresholds: all PASS** on medians as measured in I70. **Corrected in I73:** the I70 GUI step was the longest single `advance()`, not the whole timer handler; the handler that finishes Preview (validation, full fingerprint, bitmap) was not timed. Measured whole (I73), the GUI-step threshold fails from 500² up; see I73. Largest margins used: 1000² 1 floor GUI step 73 ms of 100 ms (one run reached 102 ms), 500² several floors GUI step 36 ms of 50 ms. Several floors / 1 floor ratio at most 1.93 (memory, 500²).
 
 ## Observations for O (not yet decisions)
 
@@ -74,33 +74,37 @@ Changes:
 
 1. `575164b` refactor: the fingerprint scan split into `beginFingerprint` / `continueFingerprint` (same hash).
 2. `b3953e3` the fingerprint scan runs in the same 8 ms slices as the rest of the preview.
-3. `9ba3e48` one timer tick runs steps until 16 ms have passed. `gui_step_ms` is now measured per tick (what the GUI sees), not per step, so small sizes show a higher value by construction.
+3. `9ba3e48` one timer tick runs steps until 16 ms have passed.
+4. After review: the tick ends when a step returns within 0.5 ms (a step that only polls a worker thread), so worker waits do not hold the GUI thread; and the benchmark's GUI step is now the longest **whole timer handler** since Preview was pressed (`preview_longest_tick_`), which includes the final handler that validates the preview and builds the bitmap.
 
-| Case | Preview before → after | GUI step before → after | Place before → after |
+Final numbers (`scratchpad/i73-after5`, commits up to the review fixes):
+
+| Case | Preview before → after | GUI step (whole handler) | Place before → after |
 |---|---:|---:|---:|
-| 100², 1 floor | 433 → 199 ms (−54 %) | 24 → 32 ms | 30 → 32 ms |
-| 100², several | 659 → 393 ms (−40 %) | 23 → 36 ms | 57 → 57 ms |
-| 500², 1 floor | 1.78 → 1.60 s (−10 %) | 26 → 40 ms | 185 → 189 ms |
-| 500², several | 3.00 → 2.44 s (−19 %) | 27 → 36 ms | 249 → 254 ms |
-| 1000², 1 floor | 7.25 → 6.44 s (−11 %) | 71 → 63 ms | 692 → 701 ms |
-| 1000², several | 9.56 → 8.89 s (−7 %) | 76 → 69 ms | 850 → 865 ms |
-| 2000², 1 floor (1 run) | 28.9 → 25.1 s (−13 %) | 290 → 255 ms | 2.72 → 2.94 s |
-| 2000², several (1 run) | 41.6 → 36.4 s (−13 %) | 290 → 234 ms | 3.40 → 3.49 s |
-| M06 100², 1 floor | 591 → 215 ms (−64 %) | 22 → 32 ms | 28 → 32 ms |
+| 100², 1 floor | 433 → 346 ms (−20 %) | 31 ms | 30 → 30 ms |
+| 100², several | 659 → 515 ms (−22 %) | 59 ms | 57 → 60 ms |
+| 500², 1 floor | 1.78 → 1.64 s (−8 %) | 82 ms | 185 → 190 ms |
+| 500², several | 3.00 → 2.47 s (−18 %) | 143 ms | 249 → 252 ms |
+| 1000², 1 floor | 7.25 → 6.21 s (−14 %) | 284 ms | 692 → 683 ms |
+| 1000², several | 9.56 → 9.01 s (−6 %) | 438 ms | 850 → 846 ms |
+| 2000², 1 floor (1 run) | 28.9 → 25.0 s (−14 %) | 1134 ms | 2.72 → 2.84 s |
+| 2000², several (1 run) | 41.6 → 35.4 s (−15 %) | 1695 ms | 3.40 → 3.49 s |
+| M06 100², 1 floor | 591 → 417 ms (−29 %) | 29 ms | 28 → 30 ms |
 
-Memory columns changed by at most 0.1 MiB except M06 (2 MiB, +9 %, rounding of a 2 MiB value). Undo/Redo stayed within the per-run range of the baseline.
+The GUI-step column cannot be compared with the baseline: the baseline value was the longest single step. Before the review fix the same build measured per batch gave 32–77 ms up to 1000²; the difference to the table is the final handler, which existed before I73 and was never timed. Memory columns unchanged (≤ 0.1 MiB, M06 rounding of a 2 MiB value). Undo/Redo within the per-run range of the baseline except 2000² Undo +6 % (one run).
 
 Rejected attempts, measured:
 
-- Fingerprint slicing alone: GUI step −14 % to −24 % at 1000²/2000², but Preview +9 % to +16 %, because every extra slice waited for a timer tick.
-- `CallAfter` instead of the timer: Preview −39 % to −75 %, but `wxYield` and idle processing drain the pending-event queue until it is empty, so the whole Preview ran without returning to the message loop. R1, R3 and R4 failed (Cancel never reached a running Preview). Reverted.
-- A 24 ms tick budget: Preview −16 % to −60 %, but the GUI step at 500² several reached 50 ms (limit < 50 ms).
+- Fingerprint slicing alone: Preview +9 % to +16 % at 1000²/2000², because every extra slice waited for a timer tick.
+- `CallAfter` instead of the timer: Preview −39 % to −75 %, but `wxYield` and idle processing drain the pending-event queue until it is empty, so the whole Preview ran without returning to the message loop. R1, R3 and R4 failed. Reverted.
+- A 24 ms tick budget: the per-batch step at 500² several reached 50 ms.
+- Batching without the worker-wait exit: Preview −7 % to −64 %, but it polled worker threads on the GUI thread for up to 16 ms per tick (review finding).
 
 Evaluation (G8_METRICS O):
 
-- **O1/O3 PASS.** Before/after on the same machine; numbers above.
-- **O2 PARTIAL.** Improvement ≥ 15 % on Preview at 100², M06 and 500² several; 7–13 % elsewhere. Columns worse by more than 5 %: GUI step at 100²/500² (by the new per-tick measurement; all under the 50 ms limit), Place at 100² (+2 ms) and at 2000² 1 floor (+8 %, one run). Accepted because every B threshold still holds.
-- **O4 PASS.** Fingerprints identical (B3), G5 logs identical, SUITE_PASS, LEARNING_DIALOG_PASS, G8_ROBUSTNESS_PASS.
-- The 2000² longest step is still 234–255 ms: other unsliced stages remain (level world post-processing after the reachability worker, about 200–250 ms; the stage after the repair worker, about 200 ms). Not changed in I73.
+- **O1/O3 PASS.** Before/after on the same machine; fingerprints identical, G5 logs identical, SUITE_PASS, LEARNING_DIALOG_PASS, G8_ROBUSTNESS_PASS.
+- **O2 FAIL.** ≥ 15 % only at 100², M06, 500² several and 2000² several; 6–14 % elsewhere; Undo at 100² (1→2 ms) and 2000² (+6 %, one run) are worse by more than 5 %. Kept because Preview is faster in every case, the generated output is identical and robustness passes; this is a deviation from O2, not a pass.
+- **O4 NOT VERIFIED / FAIL on the step limit.** Whether the first candidate image appears before an N > 1 series finishes was not observed. The table-B GUI-step limit fails from 500² up once the whole handler is timed.
+- **New debt:** the handler that completes a Preview runs the validation (including another full fingerprint scan) and the bitmap build in one GUI-thread call: 143 ms at 500² several, 438 ms at 1000² several, 1.7 s at 2000². It needs to be split into steps like the preparation; not done in I73.
 
-Not verified: the memory estimate (about 6× the measured increase) was not changed — it caps nothing below `maxSide` 2000 (2000² several floors estimates 12.2 GiB of the 20 GiB budget), so tightening it brings no measurable gain and would weaken a safety bound; 2000² ran once per case; other machines and Windows timer resolutions; manual interaction during Preview.
+Not verified: the memory estimate (about 6× the measured increase) was not changed — it caps nothing below `maxSide` 2000 (2000² several floors estimates 12.2 GiB of the 20 GiB budget), so tightening it brings no measurable gain and would weaken a safety bound; 2000² ran once per case; other machines and Windows timer resolutions; manual interaction during Preview; which part of the final handler costs most (not profiled).

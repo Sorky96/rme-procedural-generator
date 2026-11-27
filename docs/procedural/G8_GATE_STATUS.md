@@ -65,10 +65,11 @@ Not verified: any GitHub-hosted run; the suite, learn probe and G5 after the sty
 
 Details and the full table: [G8_BENCHMARKS.md](G8_BENCHMARKS.md#i73--preview-tick-optimization-2026-11-27).
 
-- Commits `575164b` (refactor), `b3953e3`, `9ba3e48`.
-- Preview −7 % to −64 % (median), fingerprints identical, every B threshold still PASS; largest GUI step 44 ms at 500² (limit 50), 77 ms at 1000² (limit 100).
-- O2 partial: some small columns worse by more than 5 % (see the benchmark file).
-- Verification on `9ba3e48`: G8_ROBUSTNESS_PASS (all six), SUITE_PASS, LEARNING_DIALOG_PASS, G5_GATE_PASS with 16/16 logs identical to I71. One earlier R1 run on the 24 ms variant missed the 95 % cancel (Preview finished first); two R1 reruns and the final run passed, so R1's 95 % point is timing-sensitive.
-- Rejected and reverted: `CallAfter` stepping (froze the GUI for the whole Preview; caught by R1/R3/R4).
+- Commits `575164b` (refactor), `b3953e3`, `9ba3e48`; review fixes: worker-wait exit from the tick batch, whole-handler GUI-step measurement, format-check fixes (committed blobs, Git-quoted paths), `<windows.h>` before `<psapi.h>`, formatting of the I73 lines.
+- Preview −6 % to −29 % (median), fingerprints identical.
+- **O2 FAIL** (gains below 15 % in several cases, small Undo regressions); kept as a recorded deviation.
+- **B GUI-step threshold FAIL from 500² up** once the whole timer handler is timed (143 ms at 500² several, 438 ms at 1000² several, 1.7 s at 2000²). The cost is the handler that completes Preview (validation with a full fingerprint scan, bitmap build); it predates I73 and the I70 measurement did not include it. The I70 B result is corrected in G8_BENCHMARKS.md.
+- Verification on the review-fix commits: G8_ROBUSTNESS_PASS (all six), SUITE_PASS, LEARNING_DIALOG_PASS, G5_GATE_PASS with 16/16 logs identical to I71, `ctest` 28/28. One earlier R1 run on the 24 ms variant missed the 95 % cancel; reruns passed, so R1's 95 % point is timing-sensitive.
+- Review (Codex, medium): 6 findings, all addressed (O2/O4 labels corrected as above).
 
-Not verified: the memory estimate was left unchanged (reason in the benchmark file); remaining 2000² steps of 200–290 ms; manual GUI interaction during Preview.
+Not verified: the memory estimate was left unchanged (reason in the benchmark file); first candidate image before an N > 1 series finishes (O4); which part of the completing handler costs most; manual GUI interaction during Preview.
