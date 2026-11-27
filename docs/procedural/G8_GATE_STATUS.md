@@ -73,3 +73,15 @@ Details and the full table: [G8_BENCHMARKS.md](G8_BENCHMARKS.md#i73--preview-tic
 - Review (Codex, medium): 6 findings, all addressed (O2/O4 labels corrected as above).
 
 Not verified: the memory estimate was left unchanged (reason in the benchmark file); first candidate image before an N > 1 series finishes (O4); which part of the completing handler costs most; manual GUI interaction during Preview.
+
+## I74 — completing-handler steps (2026-11-27)
+
+Details: [G8_BENCHMARKS.md](G8_BENCHMARKS.md#i74--completing-handler-steps-2026-11-27).
+
+- Profiled first: target validation (97–630 ms) and freeing the finished result (112–734 ms) dominated the handler that completes a candidate; bitmap 42–178 ms.
+- Freeing is queued and done in 16 ms parts before the next step; the target validation runs in steps with the editor and revision stamps rechecked on every resume and the preflight repeated at the end. Place still validates synchronously before mutating.
+- GUI step (whole handler): 1000² 438 → 76 ms (PASS, limit 100), 500² several 143 → 80 ms (FAIL, limit 50), 100² several 59 ms (FAIL), 2000² 1.7 s → 259 ms.
+- Preview +2 % to +17 %; O2 FAIL as a recorded deviation.
+- Verification: `ctest` 28/28, G8_ROBUSTNESS_PASS, SUITE_PASS, LEARNING_DIALOG_PASS, G5_GATE_PASS with 16/16 logs identical to I71.
+
+Not verified: the remaining 59–80 ms ticks at 100²/500² several and 260 ms at 2000² (not profiled after the change); a map edit during the stepped validation (no probe); manual GUI use.

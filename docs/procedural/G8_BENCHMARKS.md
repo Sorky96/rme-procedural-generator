@@ -108,3 +108,44 @@ Evaluation (G8_METRICS O):
 - **New debt:** the handler that completes a Preview runs the validation (including another full fingerprint scan) and the bitmap build in one GUI-thread call: 143 ms at 500² several, 438 ms at 1000² several, 1.7 s at 2000². It needs to be split into steps like the preparation; not done in I73.
 
 Not verified: the memory estimate (about 6× the measured increase) was not changed — it caps nothing below `maxSide` 2000 (2000² several floors estimates 12.2 GiB of the 20 GiB budget), so tightening it brings no measurable gain and would weaken a safety bound; 2000² ran once per case; other machines and Windows timer resolutions; manual interaction during Preview; which part of the final handler costs most (not profiled).
+
+## I74 — completing-handler steps (2026-11-27)
+
+Before: `scratchpad/i73-after5` (whole-handler GUI step). After: `scratchpad/i74-b`. Same machine, same script (`--record-2000`, 5 runs, 2000²: 1 run). Fingerprints identical (B3).
+
+Profile first (O5, instrumented build, not committed), the handler that completes a candidate at 1000² 1 floor / 1000² several / 2000² several:
+
+| Part | 1000², 1 floor | 1000², several | 2000², several |
+|---|---:|---:|---:|
+| Target validation (source-map compare, fingerprint per floor) | 97 ms | 187 ms | 630 ms |
+| Freeing the finished result (`prepared_.reset()`, Tile/Item destructors) | 112 ms | 169 ms | 734 ms |
+| Preview bitmap | 42 ms | 42 ms | 178 ms |
+| Thumbnail and comparison image | 11 ms | 11 ms | 48 ms |
+| hardFail, fingerprints, score | 0 ms | 0 ms | 0 ms |
+
+Changes:
+
+1. `e4cc99a`, `64ff405`: a finished result is moved to a release queue and its preview and source tiles are freed in parts of up to 16 ms per tick, before the next step runs (two results are never held). Destruction stays on the GUI thread: `Tile` and `Item` destructors notify the Lua lifetime registry.
+2. `368b85b` (refactor), `28cc7b5`, `aaa0e8b`: the target validation runs as steps (`validateTerrainTargetSteps`): the source-map compare goes 16 rows at a time and the fingerprint 1024 changes at a time, about 8 ms per step. Before every resume the target editor is looked up again and the map/client revision stamps are rechecked; after the last step the preflight (and the selection check) runs again. Place keeps the synchronous validation directly before mutating.
+
+| Case | GUI step (whole handler) before → after | Preview before → after |
+|---|---:|---:|
+| 100², 1 floor | 31 → 27 ms | 346 → 350 ms (+1 %) |
+| 100², several | 59 → 59 ms | 515 → 603 ms (+17 %) |
+| 500², 1 floor | 82 → 41 ms | 1.64 → 1.80 s (+10 %) |
+| 500², several | 143 → 80 ms | 2.47 → 2.51 s (+2 %) |
+| 1000², 1 floor | 284 → 69 ms | 6.21 → 6.33 s (+2 %) |
+| 1000², several | 438 → 76 ms | 9.01 → 9.28 s (+3 %) |
+| 2000², 1 floor (1 run) | 1134 → 270 ms | 25.0 → 27.8 s (+11 %) |
+| 2000², several (1 run) | 1695 → 259 ms | 35.4 → 37.9 s (+7 %) |
+| M06 100², 1 floor | 29 → 28 ms | 417 → 485 ms (+16 %) |
+
+Memory, Place, Undo and Redo within the baseline run ranges (2000² Redo +6 %, one run).
+
+Evaluation:
+
+- **Table B GUI step:** 1000² PASS (69 and 76 ms, limit 100; one 1000² 1 floor run reached 113 ms). 500² 1 floor PASS (41 ms). **500² several FAIL (80 ms, limit 50)**, **100² several FAIL (59 ms, limit 50)**. 2000² 259–270 ms (no limit; recorded).
+- **O2 FAIL:** the target (GUI step) improves by 44–85 % from 500² up, but Preview is slower by 2–17 % (more ticks, each waiting for the timer).
+- **O3 PASS:** fingerprints identical; G5 logs identical; SUITE_PASS, LEARNING_DIALOG_PASS, G8_ROBUSTNESS_PASS (all six).
+
+Not verified: what remains in the 59–80 ms ticks at 100²/500² several and the 260 ms ticks at 2000² (expected: bitmap build, thumbnail scaling, report and list updates; not profiled after the change); a map edit or tab switch exactly during the stepped validation (covered by the revision recheck in code, not by a probe); manual GUI use.
