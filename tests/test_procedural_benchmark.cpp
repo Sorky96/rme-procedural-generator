@@ -54,8 +54,8 @@ struct TerrainBenchmarkProbe {
             throw std::runtime_error("Reference rectangle did not preserve occupied content");
         }
         report << std::format(
-            "result\t{}\t{}\t{}\t{}\t{}\t", prepared.memory.totalBytes, levels.count(),
-            std::max(candidate.longestStepMs, uint64_t(tickMs)), candidate.seed, candidate.attempts
+            "result\t{}\t{}\t{}\t{}\t{}\t", prepared.memory.totalBytes, levels.count(), std::max(candidate.longestStepMs, uint64_t(tickMs)),
+            candidate.seed, candidate.attempts
         );
         for (size_t i = 0; i < candidate.fingerprints.size(); ++i) {
             report << std::format("{}{:016x}", i ? ":" : "", candidate.fingerprints[i]);

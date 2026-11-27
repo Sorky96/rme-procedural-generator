@@ -2038,9 +2038,9 @@ void TerrainGeneratorDialog::OnPreview(wxCommandEvent&) {
 	// At most one retained result or job.
 	ReleasePreview();
 	UpdateControlStates();
-	preview_longest_tick_ = {};
+    preview_longest_tick_ = {};
 
-	Editor* editor = CurrentTarget();
+    Editor* editor = CurrentTarget();
 	if (!editor) {
 		return;
 	}
@@ -2212,7 +2212,10 @@ void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
     struct TickTimer {
         std::chrono::steady_clock::duration& longest;
         std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
-        ~TickTimer() { longest = std::max(longest, std::chrono::steady_clock::now() - started); }
+        ~TickTimer()
+        {
+            longest = std::max(longest, std::chrono::steady_clock::now() - started);
+        }
     } tickTimer {preview_longest_tick_};
     if (!series_request_) return;
     if (!SeriesCurrent()) {
@@ -2227,8 +2230,8 @@ void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
         constexpr auto waitingStep = std::chrono::microseconds(500);
         const auto stepStarted = std::chrono::steady_clock::now();
         auto outcome = preview_steps_->advance();
-        for (auto now = std::chrono::steady_clock::now(), last = stepStarted; !outcome && now - stepStarted < tickBudget && now - last >= waitingStep;
-             now = std::chrono::steady_clock::now()) {
+        for (auto now = std::chrono::steady_clock::now(), last = stepStarted;
+             !outcome && now - stepStarted < tickBudget && now - last >= waitingStep; now = std::chrono::steady_clock::now()) {
             last = now;
             outcome = preview_steps_->advance();
         }

@@ -32,15 +32,15 @@ public:
 private:
 	friend class ::DrawOperations;
 	TerrainPreview() = default;
-	// currentFingerprint() in parts, so a caller can spread the scan over several GUI-thread steps.
-	struct FingerprintScan {
-		uint64_t hash = 0;
-		size_t next = 0;
-	};
-	[[nodiscard]] std::optional<FingerprintScan> beginFingerprint() const noexcept;
-	// Hashes up to count further changes; false when a change is invalid or the preview went stale.
-	[[nodiscard]] bool continueFingerprint(FingerprintScan& scan, size_t count) const noexcept;
-	GenerationConfig config_;
+    // currentFingerprint() in parts, so a caller can spread the scan over several GUI-thread steps.
+    struct FingerprintScan {
+        uint64_t hash = 0;
+        size_t next = 0;
+    };
+    [[nodiscard]] std::optional<FingerprintScan> beginFingerprint() const noexcept;
+    // Hashes up to count further changes; false when a change is invalid or the preview went stale.
+    [[nodiscard]] bool continueFingerprint(FingerprintScan& scan, size_t count) const noexcept;
+    GenerationConfig config_;
 	uint64_t mapGeneration_ = 0, mapRevision_ = 0, assetRevision_ = 0, planFingerprint_ = 0;
 	uint64_t fingerprint_ = 0, estimatedPeakBytes_ = 0;
 	uint64_t sourceFingerprint_ = 0;
