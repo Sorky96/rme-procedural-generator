@@ -1310,7 +1310,7 @@ void TerrainGeneratorDialog::ShowProfileDetails() {
 
 void TerrainGeneratorDialog::OnInputChanged(wxCommandEvent& event) {
 	event.Skip();
-	const bool hadPreview = series_request_ || preview_steps_ || prepared_ || preview_bitmap_.IsOk();
+	const bool hadPreview = series_request_ || PreviewRunning() || prepared_ || preview_bitmap_.IsOk();
 	ReleasePreview();
 	UpdateControlStates();
 	if (hadPreview) {
@@ -1472,7 +1472,7 @@ void TerrainGeneratorDialog::OnRollback(wxCommandEvent&) {
 
 void TerrainGeneratorDialog::OnFeedback(FeedbackAction action) try {
     if (!style_history_) { SetStatus(wxstr(history_error_), true); return; }
-    if (!NaturalSurface() || collecting_ || preview_steps_ || !prepared_ || !selected_candidate_ ||
+    if (!NaturalSurface() || collecting_ || PreviewRunning() || !prepared_ || !selected_candidate_ ||
         *selected_candidate_ >= candidates_.size() || !SeriesCurrent()) {
         SetStatus("Feedback refused: generate and select a current candidate first.", true); return;
     }
@@ -1545,6 +1545,8 @@ void TerrainGeneratorDialog::ReleasePreview() {
     candidate_progress_->SetValue(0);
     statistics_list_->DeleteAllItems(); warnings_list_->DeleteAllItems();
 	preview_steps_.reset();
+	validation_steps_.reset(); // Borrows completing_ and selection_.
+	completing_.reset();
 	copy_index_.reset();
 	pending_request_.reset();
 	prepared_.reset();
@@ -1657,13 +1659,13 @@ void TerrainGeneratorDialog::UpdateControlStates() {
 		region_label_->SetLabel("Selection: press Preview to capture the current area.");
 	}
 	Layout();
-	preview_button_->Enable(!preview_steps_);
+	preview_button_->Enable(!PreviewRunning());
 	validate_button_->Enable(prepared_.has_value());
 	place_button_->Enable(CandidateAllowed());
     candidate_count_spin_->Enable(natural);
     copy_index_text_->Enable(natural);
     copy_index_choice_->Enable(natural);
-    const bool feedback = natural && style_history_ && !collecting_ && !preview_steps_ && prepared_ && selected_candidate_ && *selected_candidate_ < candidates_.size();
+    const bool feedback = natural && style_history_ && !collecting_ && !PreviewRunning() && prepared_ && selected_candidate_ && *selected_candidate_ < candidates_.size();
     reject_button_->Enable(feedback);
     approve_button_->Enable(feedback && CandidateAllowed());
     adjust_button_->Enable(feedback && CandidateAllowed() && profile_choice_->GetSelection() > 0);
@@ -2038,7 +2040,7 @@ bool TerrainGeneratorDialog::SeriesReusable() {
 }
 
 void TerrainGeneratorDialog::OnPreview(wxCommandEvent&) {
-	if (preview_steps_) return;
+	if (PreviewRunning()) return;
     if (SeriesReusable()) {
         SetStatus(wxstr(std::format("Settings, map and client unchanged: the series of {} candidate(s) is kept, nothing was generated. "
             "Change a setting or the seed for a new series.", candidates_.size())), false);
@@ -2129,7 +2131,7 @@ void TerrainGeneratorDialog::SchedulePreviewTick() {
 }
 
 void TerrainGeneratorDialog::OnCancel(wxCommandEvent& event) {
-	if (!preview_steps_) {
+	if (!PreviewRunning()) {
 		ReleasePreview();
 		event.Skip();
 		return;
@@ -2150,7 +2152,7 @@ bool TerrainGeneratorDialog::SeriesCurrent() {
 }
 
 bool TerrainGeneratorDialog::CandidateAllowed() const {
-    return !collecting_ && !preview_steps_ && prepared_ && selected_candidate_ &&
+    return !collecting_ && !PreviewRunning() && prepared_ && selected_candidate_ &&
         *selected_candidate_ < candidates_.size() && !candidates_[*selected_candidate_].score.hardFail &&
         !prepared_->copyAssessment.hardFail() && !prepared_->preview.getChanges().empty();
 }
@@ -2199,6 +2201,8 @@ void TerrainGeneratorDialog::SelectCandidate(uint32_t index) {
     if (collecting_ || index >= candidates_.size()) return;
     preview_timer_.Stop();
     preview_steps_.reset(); // Requests stop and joins before changing request storage.
+    validation_steps_.reset(); // Borrows completing_.
+    completing_.reset();
     pending_request_.reset();
     DeferRelease();
     selected_candidate_ = index;
@@ -2231,7 +2235,7 @@ void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
     if (!SeriesCurrent()) {
         ReleasePreview(); UpdateControlStates(); SetStatus(staleMessage, true); return;
     }
-    if (!preview_steps_) { preview_timer_.StartOnce(100); return; }
+    if (!PreviewRunning()) { preview_timer_.StartOnce(100); return; }
     // A finished result is freed first, so two results are never held while the next one is built.
     if (!releasing_.empty()) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(16);
@@ -2242,6 +2246,20 @@ void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
         return;
     }
     try {
+        if (validation_steps_) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(16);
+            auto valid = validation_steps_->advance();
+            while (!valid && std::chrono::steady_clock::now() < deadline) valid = validation_steps_->advance();
+            if (!valid) { SchedulePreviewTick(); return; }
+            validation_steps_.reset();
+            auto completing = std::move(*completing_);
+            completing_.reset();
+            if (!*valid) {
+                ReleasePreview(); UpdateControlStates(); SetStatus(describe(valid->error()), true); return;
+            }
+            FinishCandidate(completing.result, completing.request);
+            return;
+        }
         // A Windows timer tick comes about 15 ms after it is asked for, longer than one 8 ms step, so one tick runs
         // steps until about 16 ms have passed (I73). A step that returns at once is waiting for a worker thread;
         // polling it again would only hold the GUI thread, so the tick ends there.
@@ -2276,31 +2294,36 @@ void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
                 StartCandidate(seed); return;
             }
         }
-        const auto target = selection_ ?
-            validateSelectedTerrainTarget(*result, *selection_, request->config, request->profile) :
-            validateTerrainTarget(*result, request->config, request->profile);
-        if (!target) {
-            ReleasePreview(); UpdateControlStates(); SetStatus(describe(target.error()), true); return;
-        }
+        // The target validation scans the map and every preview tile, so it runs in steps too (I74).
+        completing_.emplace(Completing {std::move(*result), std::move(*request)});
+        validation_steps_.emplace(validateTerrainTargetSteps(completing_->result, selection_ ? &*selection_ : nullptr,
+            completing_->request.config, completing_->request.profile));
+        SchedulePreviewTick();
+    } catch (const std::bad_alloc&) {
+        ReleasePreview(); UpdateControlStates(); SetStatus(memoryMessage, true);
+    }
+}
+
+void TerrainGeneratorDialog::FinishCandidate(rme::procedural::PreparedTerrain& result, const Request& request) {
         // A profile without learned out-of-reach shares keeps the rule from before they were learned: every place and
         // floor transition reached, single cells not counted.
-        const bool learnedReach = request->profile.unreachedCapPermille || request->profile.unreachedWalkPermille;
-        const bool hardFail = result->copyAssessment.hardFail() || (result->levels && (learnedReach ?
-            candidateHardFail(true, result->levels->plan, result->levels->report, result->levels->repair,
-                {request->profile.unreachedCapPermille, request->profile.unreachedWalkPermille}) :
-            candidateHardFail(true, result->levels->report, result->levels->repair)));
-        const auto fingerprints = candidateFingerprints(*result);
+        const bool learnedReach = request.profile.unreachedCapPermille || request.profile.unreachedWalkPermille;
+        const bool hardFail = result.copyAssessment.hardFail() || (result.levels && (learnedReach ?
+            candidateHardFail(true, result.levels->plan, result.levels->report, result.levels->repair,
+                {request.profile.unreachedCapPermille, request.profile.unreachedWalkPermille}) :
+            candidateHardFail(true, result.levels->report, result.levels->repair)));
+        const auto fingerprints = candidateFingerprints(result);
         if (!collecting_) {
             const auto& row = candidates_[*selected_candidate_];
-            if (hardFail != row.score.hardFail || fingerprints != row.fingerprints || result->copyAssessment != row.copyAssessment) {
+            if (hardFail != row.score.hardFail || fingerprints != row.fingerprints || result.copyAssessment != row.copyAssessment) {
                 ReleasePreview(); UpdateControlStates(); SetStatus("Candidate rebuild differs from the validated gallery. Generate a new series.", true); return;
             }
             spdlog::info("Terrain generator: Selected #{} rebuilt in {} GUI-thread steps, longest {} ms.", *selected_candidate_, preview_step_count_,
                 std::chrono::duration_cast<std::chrono::milliseconds>(preview_longest_step_).count());
-            prepared_ = std::move(*result);
+            prepared_ = std::move(result);
             if (!BuildPreviewBitmap()) { ReleasePreview(); UpdateControlStates(); SetStatus(memoryMessage, true); return; }
             UpdateControlStates();
-            const auto [blocking, other] = ShowReport(*request, row);
+            const auto [blocking, other] = ShowReport(request, row);
             SetStatus(wxstr(std::format("Selected #{}; seed {}, initial {}, {} attempt(s). {}. {} Similarity: {}. {} blocking and {} other warning(s); see Warnings.",
                 *selected_candidate_, row.seed, row.initialSeed, row.attempts,
                 hardFail ? "hardFail; Place blocked" : "Validated; Place writes this preview as one Undo",
@@ -2311,8 +2334,8 @@ void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
             RefreshPreview(); preview_timer_.StartOnce(100); return;
         }
         Candidate row;
-        row.copyAssessment = result->copyAssessment;
-        row.initialSeed = preview_first_seed_; row.seed = request->config.seed; row.attempts = preview_attempt_;
+        row.copyAssessment = result.copyAssessment;
+        row.initialSeed = preview_first_seed_; row.seed = request.config.seed; row.attempts = preview_attempt_;
         row.fingerprints = fingerprints;
         row.elapsedMs = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - candidate_started_).count());
         row.longestStepMs = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(preview_longest_step_).count());
@@ -2320,12 +2343,12 @@ void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
             preview_step_count_, row.longestStepMs, row.elapsedMs);
         row.score = {hardFail, 0, 0, uint32_t(candidates_.size())};
         if (!ranking_bands_.empty()) {
-            if (!result->candidateMetrics) { ReleasePreview(); UpdateControlStates(); SetStatus("Candidate measurement missing. Entire series refused.", true); return; }
-            const auto score = scoreCandidateMetrics(*result->candidateMetrics, ranking_bands_, hardFail, row.score.index);
+            if (!result.candidateMetrics) { ReleasePreview(); UpdateControlStates(); SetStatus("Candidate measurement missing. Entire series refused.", true); return; }
+            const auto score = scoreCandidateMetrics(*result.candidateMetrics, ranking_bands_, hardFail, row.score.index);
             if (!score) { ReleasePreview(); UpdateControlStates(); SetStatus("Candidate measurement failed. Entire series refused.", true); return; }
             row.score = *score;
         }
-        prepared_ = std::move(*result);
+        prepared_ = std::move(result);
         preview_floor_choice_->SetSelection(0);
         if (!BuildPreviewBitmap()) { ReleasePreview(); UpdateControlStates(); SetStatus(memoryMessage, true); return; }
         const int thumb = std::min(128, Theme::Grid(12));
@@ -2370,9 +2393,6 @@ void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
         updating_candidates_ = false;
         candidate_list_->SetFocus();
         SelectCandidate(initial);
-    } catch (const std::bad_alloc&) {
-        ReleasePreview(); UpdateControlStates(); SetStatus(memoryMessage, true);
-    }
 }
 
 namespace {
@@ -2951,7 +2971,7 @@ void TerrainGeneratorDialog::ForVisibleSprites(const wxRect& rect, Visit&& visit
 }
 
 void TerrainGeneratorDialog::PrepareSprites() {
-    if (!prepared_ || preview_steps_ || !preview_bitmap_.IsOk() || !preview_sprites_check_->GetValue()) return;
+    if (!prepared_ || PreviewRunning() || !preview_bitmap_.IsOk() || !preview_sprites_check_->GetValue()) return;
     SyncView();
     const auto panes = PreviewPanes();
     if (panes.empty()) return;
@@ -3021,7 +3041,7 @@ void TerrainGeneratorDialog::OnPaintPreview(wxPaintEvent&) {
 			srcX, srcY, srcW, srcH, wxCOPY, false);
 	};
 	draw(preview_bitmap_, panes[0]);
-	if (prepared_ && !preview_steps_ && preview_sprites_check_->GetValue()) DrawSprites(dc, panes[0]);
+	if (prepared_ && !PreviewRunning() && preview_sprites_check_->GetValue()) DrawSprites(dc, panes[0]);
 	if (compared) {
 		draw(candidates_[*compared].surface, panes[1]);
 		dc.SetFont(Theme::GetFont(9, true));
