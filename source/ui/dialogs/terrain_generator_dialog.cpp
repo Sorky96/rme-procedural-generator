@@ -2221,11 +2221,15 @@ void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
     if (!preview_steps_) { preview_timer_.StartOnce(100); return; }
     try {
         // A Windows timer tick comes about 15 ms after it is asked for, longer than one 8 ms step, so one tick runs
-        // steps until about 16 ms have passed (I73). The longest step is measured per tick, as the GUI sees it.
+        // steps until about 16 ms have passed (I73). A step that returns at once is waiting for a worker thread;
+        // polling it again would only hold the GUI thread, so the tick ends there.
         constexpr auto tickBudget = std::chrono::milliseconds(16);
+        constexpr auto waitingStep = std::chrono::microseconds(500);
         const auto stepStarted = std::chrono::steady_clock::now();
         auto outcome = preview_steps_->advance();
-        while (!outcome && std::chrono::steady_clock::now() - stepStarted < tickBudget) {
+        for (auto now = std::chrono::steady_clock::now(), last = stepStarted; !outcome && now - stepStarted < tickBudget && now - last >= waitingStep;
+             now = std::chrono::steady_clock::now()) {
+            last = now;
             outcome = preview_steps_->advance();
         }
         ++preview_step_count_;
