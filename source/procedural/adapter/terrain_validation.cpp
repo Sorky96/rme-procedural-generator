@@ -43,59 +43,74 @@ std::expected<void, PreparedValidationError> checkPreparedRequest(
 
     // Loaded client and asset epoch (allocation-free view, no string copy).
     const uint64_t assetRevision = g_version.GetAssetRevision();
-	if (input.assetRevision != assetRevision || plan.assetRevision != assetRevision ||
-		std::string_view(plan.client) != g_version.GetCurrentVersionIDView()) {
-		return fail(PreparedValidationError::StaleAssets);
-	}
-	// Compare current catalog values before any source access can follow cached
-	// definition links. A missing owner or changed covered value invalidates it.
-	const auto assets = prepared.preview.matchesAssets(stop);
-	if (!assets) return fail(assets.error() == AssetFingerprintError::Cancelled ?
-		PreparedValidationError::Cancelled : PreparedValidationError::StaleAssets);
-	if (!*assets) return fail(PreparedValidationError::StaleAssets);
+    if (input.assetRevision != assetRevision || plan.assetRevision != assetRevision
+        || std::string_view(plan.client) != g_version.GetCurrentVersionIDView()) {
+        return fail(PreparedValidationError::StaleAssets);
+    }
+    // Compare current catalog values before any source access can follow cached
+    // definition links. A missing owner or changed covered value invalidates it.
+    const auto assets = prepared.preview.matchesAssets(stop);
+    if (!assets) {
+        return fail(
+            assets.error() == AssetFingerprintError::Cancelled ? PreparedValidationError::Cancelled : PreparedValidationError::StaleAssets
+        );
+    }
+    if (!*assets) {
+        return fail(PreparedValidationError::StaleAssets);
+    }
 
-	// Request: explicit config fields and exact profile names against both captured copies.
-	// Preparation derives rock passability from the client (iteration 44); derive it the same way here.
-	const auto expected = withRockPassability(currentConfig, currentProfile);
-	if (!sameConfig(expected, input.config) || !sameConfig(expected, plan.config) ||
-		!(currentProfile == plan.profile)) {
-		return fail(PreparedValidationError::StaleRequest);
-	}
+    // Request: explicit config fields and exact profile names against both captured copies.
+    // Preparation derives rock passability from the client (iteration 44); derive it the same way here.
+    const auto expected = withRockPassability(currentConfig, currentProfile);
+    if (!sameConfig(expected, input.config) || !sameConfig(expected, plan.config) || !(currentProfile == plan.profile)) {
+        return fail(PreparedValidationError::StaleRequest);
+    }
 
-	// Captured shape: plan items, captured mask and protection all cover the same rectangle.
-	const auto& region = input.config.region;
-	const uint64_t cells = plan.items.size();
-	if (uint64_t(region.width) * region.height != cells ||
-		input.mask.size() != cells || input.protection.size() != cells) {
-		return fail(PreparedValidationError::InvalidPrepared);
-	}
+    // Captured shape: plan items, captured mask and protection all cover the same rectangle.
+    const auto& region = input.config.region;
+    const uint64_t cells = plan.items.size();
+    if (uint64_t(region.width) * region.height != cells || input.mask.size() != cells || input.protection.size() != cells) {
+        return fail(PreparedValidationError::InvalidPrepared);
+    }
 
-	// Captured data must still pass the same geometry/mask validation preparation used.
-	if (const auto captured = validateGeneration(input.config, input.extent, { cells, UINT64_MAX },
-			input.mask, input.protection, stop); !captured) {
-		return fail(captured.error() == GenerationError::Cancelled ?
-			PreparedValidationError::Cancelled : PreparedValidationError::InvalidPrepared);
-	}
+    // Captured data must still pass the same geometry/mask validation preparation used.
+    if (const auto captured = validateGeneration(input.config, input.extent, {cells, UINT64_MAX}, input.mask, input.protection, stop);
+        !captured) {
+        return fail(
+            captured.error() == GenerationError::Cancelled ? PreparedValidationError::Cancelled : PreparedValidationError::InvalidPrepared
+        );
+    }
 
-	// The current request against the same extent and the captured (already valid) protection; the
-	// config equals the captured one, so only the current mask can fail here. Empty = all ones.
-	if (!currentMask.empty() && currentMask.size() != cells) return fail(PreparedValidationError::StaleRequest);
-	if (const auto current = validateGeneration(currentConfig, input.extent, { cells, UINT64_MAX },
-			currentMask, input.protection, stop); !current) {
-		return fail(current.error() == GenerationError::Cancelled ?
-			PreparedValidationError::Cancelled : PreparedValidationError::StaleRequest);
-	}
+    // The current request against the same extent and the captured (already valid) protection; the
+    // config equals the captured one, so only the current mask can fail here. Empty = all ones.
+    if (!currentMask.empty() && currentMask.size() != cells) {
+        return fail(PreparedValidationError::StaleRequest);
+    }
+    if (const auto current = validateGeneration(currentConfig, input.extent, {cells, UINT64_MAX}, currentMask, input.protection, stop);
+        !current) {
+        return fail(
+            current.error() == GenerationError::Cancelled ? PreparedValidationError::Cancelled : PreparedValidationError::StaleRequest
+        );
+    }
 
-	// The request mask must equal the captured mask, including protection-excluded bits.
-	for (size_t i = 0; i < input.mask.size(); ++i) {
-		if (i % cancelInterval == 0 && stop.stop_requested()) return fail(PreparedValidationError::Cancelled);
-		const uint8_t requested = currentMask.empty() ? uint8_t(1) : currentMask[i];
-		if (input.mask[i] != requested) return fail(PreparedValidationError::StaleRequest);
-	}
+    // The request mask must equal the captured mask, including protection-excluded bits.
+    for (size_t i = 0; i < input.mask.size(); ++i) {
+        if (i % cancelInterval == 0 && stop.stop_requested()) {
+            return fail(PreparedValidationError::Cancelled);
+        }
+        const uint8_t requested = currentMask.empty() ? uint8_t(1) : currentMask[i];
+        if (input.mask[i] != requested) {
+            return fail(PreparedValidationError::StaleRequest);
+        }
+    }
 
-	// Provenance: snapshot and plan are the ones this preview was built from.
-	if (stop.stop_requested()) return fail(PreparedValidationError::Cancelled);
-	if (!prepared.preview.matchesSource(snapshot, plan)) return fail(PreparedValidationError::InvalidPrepared);
+    // Provenance: snapshot and plan are the ones this preview was built from.
+    if (stop.stop_requested()) {
+        return fail(PreparedValidationError::Cancelled);
+    }
+    if (!prepared.preview.matchesSource(snapshot, plan)) {
+        return fail(PreparedValidationError::InvalidPrepared);
+    }
     return {};
 }
 

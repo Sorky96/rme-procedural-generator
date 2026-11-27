@@ -69,7 +69,7 @@ private:
     std::string history_error_;
     wxTextCtrl* feedback_note_ = nullptr;
     wxButton *approve_button_ = nullptr, *reject_button_ = nullptr, *adjust_button_ = nullptr, *rollback_button_ = nullptr;
-	wxChoice* history_choice_ = nullptr;
+    wxChoice* history_choice_ = nullptr;
 	std::vector<std::string> history_ids_;
 	rme::procedural::StyleAdjustment default_adjustment_ {};
 	void OnPreview(wxCommandEvent& event);
@@ -240,7 +240,7 @@ private:
     wxBitmap preview_bitmap_;
     wxString status_message_;
 
-	wxChoice* scope_choice_ = nullptr;
+    wxChoice* scope_choice_ = nullptr;
 	wxSpinCtrl* x_spin_ = nullptr;
 	wxSpinCtrl* y_spin_ = nullptr;
 	wxSpinCtrl* z_spin_ = nullptr;

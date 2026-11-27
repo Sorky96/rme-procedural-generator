@@ -1168,8 +1168,8 @@ TerrainGeneratorDialog::TerrainGeneratorDialog(wxWindow* parent) :
 	place_button_->Bind(wxEVT_BUTTON, &TerrainGeneratorDialog::OnPlace, this);
 
 	Bind(wxEVT_TIMER, &TerrainGeneratorDialog::OnPreviewTick, this, preview_timer_.GetId());
-	Bind(wxEVT_TIMER, &TerrainGeneratorDialog::OnReleaseTick, this, release_timer_.GetId());
-	Bind(wxEVT_BUTTON, &TerrainGeneratorDialog::OnCancel, this, wxID_CANCEL);
+    Bind(wxEVT_TIMER, &TerrainGeneratorDialog::OnReleaseTick, this, release_timer_.GetId());
+    Bind(wxEVT_BUTTON, &TerrainGeneratorDialog::OnCancel, this, wxID_CANCEL);
 	Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& event) {
 		ReleasePreview();
 		event.Skip();
@@ -1315,8 +1315,8 @@ void TerrainGeneratorDialog::OnInputChanged(wxCommandEvent& event) {
     ReleasePreview();
     UpdateControlStates();
     if (hadPreview) {
-		SetStatus("Settings changed. Press Preview to generate a new preview.", false);
-	}
+        SetStatus("Settings changed. Press Preview to generate a new preview.", false);
+    }
 }
 
 // A profile also names the ground and doodad brushes its style used (winter: small snowy rocks). Every choice
@@ -1533,14 +1533,16 @@ void TerrainGeneratorDialog::DeferRelease()
     prepared_.reset();
 }
 
-void TerrainGeneratorDialog::Discard(rme::procedural::PreparedTerrain&& result) {
+void TerrainGeneratorDialog::Discard(rme::procedural::PreparedTerrain&& result)
+{
     releasing_.push_back(std::move(result));
     if (!release_timer_.IsRunning()) {
         release_timer_.StartOnce(1);
     }
 }
 
-void TerrainGeneratorDialog::OnReleaseTick(wxTimerEvent&) {
+void TerrainGeneratorDialog::OnReleaseTick(wxTimerEvent&)
+{
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(16);
     while (!releasing_.empty() && rme::procedural::releasePreparedTiles(releasing_.back(), deadline)) {
         releasing_.pop_back();
@@ -1570,7 +1572,7 @@ void TerrainGeneratorDialog::ReleasePreview() {
     copy_index_.reset();
     pending_request_.reset();
     DeferRelease();
-	selection_.reset();
+    selection_.reset();
 	preview_bitmap_ = wxNullBitmap;
 	sprite_cache_.clear();
 	UpdateViewLabel();
@@ -2083,7 +2085,7 @@ void TerrainGeneratorDialog::OnPreview(wxCommandEvent&) {
     try {
         if (SelectionMode()) {
             auto captured = captureGenerationSelection(*editor, selectionBudget);
-			if (!captured) {
+            if (!captured) {
 				SetStatus(describe(captured.error()), true);
 				return;
 			}
@@ -2095,7 +2097,7 @@ void TerrainGeneratorDialog::OnPreview(wxCommandEvent&) {
         }
 
         auto request = ReadRequest();
-		if (!request) {
+        if (!request) {
 			selection_.reset();
 			return;
 		}
@@ -2162,7 +2164,7 @@ void TerrainGeneratorDialog::OnCancel(wxCommandEvent& event) {
     ReleasePreview();
     UpdateControlStates();
     SetStatus("Preview cancelled. Press Preview to try again.", false);
-	preview_button_->SetFocus();
+    preview_button_->SetFocus();
 }
 
 bool TerrainGeneratorDialog::SeriesCurrent() {
@@ -3149,7 +3151,7 @@ void TerrainGeneratorDialog::OnPaintPreview(wxPaintEvent&) {
     if (compared) {
         draw(candidates_[*compared].surface, panes[1]);
         dc.SetFont(Theme::GetFont(9, true));
-		dc.SetTextForeground(Theme::Get(Theme::Role::Text));
+        dc.SetTextForeground(Theme::Get(Theme::Role::Text));
 		dc.SetTextBackground(Theme::Get(Theme::Role::Background));
 		dc.SetBackgroundMode(wxBRUSHSTYLE_SOLID);
 		dc.DrawText(wxstr(std::format("#{} Selected", selected_candidate_.value_or(0))), panes[0].GetX() + Theme::Grid(1), panes[0].GetY() + Theme::Grid(1));
@@ -3157,7 +3159,7 @@ void TerrainGeneratorDialog::OnPaintPreview(wxPaintEvent&) {
     }
     if (preview_panel_->HasFocus()) {
         dc.SetPen(wxPen(Theme::Get(Theme::Role::Accent), 2));
-		dc.SetBrush(*wxTRANSPARENT_BRUSH);
+        dc.SetBrush(*wxTRANSPARENT_BRUSH);
 		dc.DrawRectangle(wxPoint(1, 1), size - wxSize(2, 2));
     }
 }
