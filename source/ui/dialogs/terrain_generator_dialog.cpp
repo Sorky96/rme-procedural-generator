@@ -2038,6 +2038,7 @@ void TerrainGeneratorDialog::OnPreview(wxCommandEvent&) {
 	// At most one retained result or job.
 	ReleasePreview();
 	UpdateControlStates();
+	preview_longest_tick_ = {};
 
 	Editor* editor = CurrentTarget();
 	if (!editor) {
@@ -2207,6 +2208,12 @@ void TerrainGeneratorDialog::OnCandidateSelected(wxListEvent& event) {
 }
 
 void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
+    // The whole handler, including validation and the bitmap after the last step, is one GUI-thread pause.
+    struct TickTimer {
+        std::chrono::steady_clock::duration& longest;
+        std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+        ~TickTimer() { longest = std::max(longest, std::chrono::steady_clock::now() - started); }
+    } tickTimer {preview_longest_tick_};
     if (!series_request_) return;
     if (!SeriesCurrent()) {
         ReleasePreview(); UpdateControlStates(); SetStatus(staleMessage, true); return;

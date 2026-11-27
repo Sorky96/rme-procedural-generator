@@ -32,8 +32,8 @@ struct TerrainBenchmarkProbe {
     {
         const auto& candidate = dialog.candidates_.at(0);
         const auto& prepared = dialog.prepared_.value();
-        // These are the two I61 log values, for collection and the selected candidate's rebuild.
-        const auto rebuildMs = std::chrono::duration_cast<std::chrono::milliseconds>(dialog.preview_longest_step_).count();
+        // The I61 step value of the collection and the longest whole timer handler since Preview (I73).
+        const auto tickMs = std::chrono::duration_cast<std::chrono::milliseconds>(dialog.preview_longest_tick_).count();
         std::bitset<16> levels;
         const auto collect = [&](const auto& floor) {
             for (const auto& pos : floor.preview.getChanges()) {
@@ -55,7 +55,7 @@ struct TerrainBenchmarkProbe {
         }
         report << std::format(
             "result\t{}\t{}\t{}\t{}\t{}\t", prepared.memory.totalBytes, levels.count(),
-            std::max(candidate.longestStepMs, uint64_t(rebuildMs)), candidate.seed, candidate.attempts
+            std::max(candidate.longestStepMs, uint64_t(tickMs)), candidate.seed, candidate.attempts
         );
         for (size_t i = 0; i < candidate.fingerprints.size(); ++i) {
             report << std::format("{}{:016x}", i ? ":" : "", candidate.fingerprints[i]);

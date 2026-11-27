@@ -129,6 +129,8 @@ private:
     // I61: GUI-thread steps of the running preparation and the longest one.
     uint64_t preview_step_count_ = 0;
     std::chrono::steady_clock::duration preview_longest_step_ {};
+    // Longest whole timer handler since Preview was pressed (I73), for the G8 benchmark.
+    std::chrono::steady_clock::duration preview_longest_tick_ {};
     // Fills both lists; returns the number of {blocking, other} warnings.
     std::pair<size_t, size_t> ShowReport(const Request& request, const Candidate& row);
     // I59: named settings in the local profile folder's "presets" subfolder, and a random seed.
