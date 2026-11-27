@@ -2213,8 +2213,14 @@ void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
     }
     if (!preview_steps_) { preview_timer_.StartOnce(100); return; }
     try {
+        // A Windows timer tick comes about 15 ms after it is asked for, longer than one 8 ms step, so one tick runs
+        // steps until about 16 ms have passed (I73). The longest step is measured per tick, as the GUI sees it.
+        constexpr auto tickBudget = std::chrono::milliseconds(16);
         const auto stepStarted = std::chrono::steady_clock::now();
         auto outcome = preview_steps_->advance();
+        while (!outcome && std::chrono::steady_clock::now() - stepStarted < tickBudget) {
+            outcome = preview_steps_->advance();
+        }
         ++preview_step_count_;
         preview_longest_step_ = std::max(preview_longest_step_, std::chrono::steady_clock::now() - stepStarted);
         if (!outcome) { SchedulePreviewTick(); return; }
