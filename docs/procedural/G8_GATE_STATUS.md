@@ -60,3 +60,15 @@ Workflow `.github/workflows/procedural-ci.yml` (commits `cdfbc33`, `756b044`, de
 | C7 wall time ≤ 45 min | BLOCKED: hosted timing unmeasured; job has `timeout-minutes: 45` and writes elapsed time and cache state to the summary. |
 
 Not verified: any GitHub-hosted run; the suite, learn probe and G5 after the style commit (only `ctest` ran); cold vcpkg build time; the format job on a real PR.
+
+## I73 — optimization (2026-11-27)
+
+Details and the full table: [G8_BENCHMARKS.md](G8_BENCHMARKS.md#i73--preview-tick-optimization-2026-11-27).
+
+- Commits `575164b` (refactor), `b3953e3`, `9ba3e48`.
+- Preview −7 % to −64 % (median), fingerprints identical, every B threshold still PASS; largest GUI step 44 ms at 500² (limit 50), 77 ms at 1000² (limit 100).
+- O2 partial: some small columns worse by more than 5 % (see the benchmark file).
+- Verification on `9ba3e48`: G8_ROBUSTNESS_PASS (all six), SUITE_PASS, LEARNING_DIALOG_PASS, G5_GATE_PASS with 16/16 logs identical to I71. One earlier R1 run on the 24 ms variant missed the 95 % cancel (Preview finished first); two R1 reruns and the final run passed, so R1's 95 % point is timing-sensitive.
+- Rejected and reverted: `CallAfter` stepping (froze the GUI for the whole Preview; caught by R1/R3/R4).
+
+Not verified: the memory estimate was left unchanged (reason in the benchmark file); remaining 2000² steps of 200–290 ms; manual GUI interaction during Preview.

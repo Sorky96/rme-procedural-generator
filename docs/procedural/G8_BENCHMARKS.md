@@ -60,3 +60,47 @@ Run B (without 2000²) gave Preview medians within 12 % of run A and memory with
 - The memory increase of Place/Undo/Redo reflects the state after Preview; memory freed after Preview is not reported separately.
 - Seeds other than 1729, N > 1 and other clients.
 - The 2000² cases ran once.
+
+## I73 — preview tick optimization (2026-11-27)
+
+Baseline `scratchpad/i73-before` (commit `1876c90`) and result runs on the same machine and day, full script with `--record-2000` (5 runs per case, 2000²: 1 run). Medians; fingerprints identical in every case (B3).
+
+Instrumented runs (not committed) showed where the GUI thread waits and blocks:
+
+- `OnPreviewTick` ran one `advance()` (≤ 8 ms slice) per `wxTimer::StartOnce(1)`, and on Windows that timer fires about 15 ms later, so most of Preview was idle waiting.
+- The longest single step at 2000² (about 290 ms) was `TerrainPreview::currentFingerprint()`, one pass over all changes at the end of `prepareTerrainPreviewSteps`.
+
+Changes:
+
+1. `575164b` refactor: the fingerprint scan split into `beginFingerprint` / `continueFingerprint` (same hash).
+2. `b3953e3` the fingerprint scan runs in the same 8 ms slices as the rest of the preview.
+3. `9ba3e48` one timer tick runs steps until 16 ms have passed. `gui_step_ms` is now measured per tick (what the GUI sees), not per step, so small sizes show a higher value by construction.
+
+| Case | Preview before → after | GUI step before → after | Place before → after |
+|---|---:|---:|---:|
+| 100², 1 floor | 433 → 199 ms (−54 %) | 24 → 32 ms | 30 → 32 ms |
+| 100², several | 659 → 393 ms (−40 %) | 23 → 36 ms | 57 → 57 ms |
+| 500², 1 floor | 1.78 → 1.60 s (−10 %) | 26 → 40 ms | 185 → 189 ms |
+| 500², several | 3.00 → 2.44 s (−19 %) | 27 → 36 ms | 249 → 254 ms |
+| 1000², 1 floor | 7.25 → 6.44 s (−11 %) | 71 → 63 ms | 692 → 701 ms |
+| 1000², several | 9.56 → 8.89 s (−7 %) | 76 → 69 ms | 850 → 865 ms |
+| 2000², 1 floor (1 run) | 28.9 → 25.1 s (−13 %) | 290 → 255 ms | 2.72 → 2.94 s |
+| 2000², several (1 run) | 41.6 → 36.4 s (−13 %) | 290 → 234 ms | 3.40 → 3.49 s |
+| M06 100², 1 floor | 591 → 215 ms (−64 %) | 22 → 32 ms | 28 → 32 ms |
+
+Memory columns changed by at most 0.1 MiB except M06 (2 MiB, +9 %, rounding of a 2 MiB value). Undo/Redo stayed within the per-run range of the baseline.
+
+Rejected attempts, measured:
+
+- Fingerprint slicing alone: GUI step −14 % to −24 % at 1000²/2000², but Preview +9 % to +16 %, because every extra slice waited for a timer tick.
+- `CallAfter` instead of the timer: Preview −39 % to −75 %, but `wxYield` and idle processing drain the pending-event queue until it is empty, so the whole Preview ran without returning to the message loop. R1, R3 and R4 failed (Cancel never reached a running Preview). Reverted.
+- A 24 ms tick budget: Preview −16 % to −60 %, but the GUI step at 500² several reached 50 ms (limit < 50 ms).
+
+Evaluation (G8_METRICS O):
+
+- **O1/O3 PASS.** Before/after on the same machine; numbers above.
+- **O2 PARTIAL.** Improvement ≥ 15 % on Preview at 100², M06 and 500² several; 7–13 % elsewhere. Columns worse by more than 5 %: GUI step at 100²/500² (by the new per-tick measurement; all under the 50 ms limit), Place at 100² (+2 ms) and at 2000² 1 floor (+8 %, one run). Accepted because every B threshold still holds.
+- **O4 PASS.** Fingerprints identical (B3), G5 logs identical, SUITE_PASS, LEARNING_DIALOG_PASS, G8_ROBUSTNESS_PASS.
+- The 2000² longest step is still 234–255 ms: other unsliced stages remain (level world post-processing after the reachability worker, about 200–250 ms; the stage after the repair worker, about 200 ms). Not changed in I73.
+
+Not verified: the memory estimate (about 6× the measured increase) was not changed — it caps nothing below `maxSide` 2000 (2000² several floors estimates 12.2 GiB of the 20 GiB budget), so tightening it brings no measurable gain and would weaken a safety bound; 2000² ran once per case; other machines and Windows timer resolutions; manual interaction during Preview.
