@@ -1523,7 +1523,14 @@ void TerrainGeneratorDialog::OnFeedback(FeedbackAction action) try {
     } else SetStatus("Feedback saved locally for Selected candidate. Map and Undo unchanged.",false);
 } catch (const std::exception& e) { SetStatus(wxstr(std::string("Feedback refused: ")+e.what()),true); }
 
+void TerrainGeneratorDialog::DeferRelease() {
+	if (!prepared_) return;
+	releasing_.push_back(std::move(*prepared_));
+	prepared_.reset();
+}
+
 void TerrainGeneratorDialog::ReleasePreview() {
+	releasing_.clear();
 	preview_timer_.Stop();
     collecting_ = false;
     series_request_.reset();
@@ -2149,7 +2156,7 @@ bool TerrainGeneratorDialog::StartCandidate(uint64_t seed) {
     if (!SeriesCurrent()) {
         ReleasePreview(); SetStatus(staleMessage, true); UpdateControlStates(); return false;
     }
-    prepared_.reset();
+    DeferRelease();
     pending_request_ = *series_request_;
     preview_bitmap_ = selected_candidate_ ? candidates_[*selected_candidate_].thumbnail : wxNullBitmap;
     pending_request_->config.seed = seed;
@@ -2190,7 +2197,7 @@ void TerrainGeneratorDialog::SelectCandidate(uint32_t index) {
     preview_timer_.Stop();
     preview_steps_.reset(); // Requests stop and joins before changing request storage.
     pending_request_.reset();
-    prepared_.reset();
+    DeferRelease();
     selected_candidate_ = index;
     preview_bitmap_ = candidates_[index].thumbnail;
     RefreshCompareChoice();
@@ -2222,6 +2229,15 @@ void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
         ReleasePreview(); UpdateControlStates(); SetStatus(staleMessage, true); return;
     }
     if (!preview_steps_) { preview_timer_.StartOnce(100); return; }
+    // A finished result is freed first, so two results are never held while the next one is built.
+    if (!releasing_.empty()) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(16);
+        while (!releasing_.empty() && rme::procedural::releasePreparedTiles(releasing_.back(), deadline)) {
+            releasing_.pop_back();
+        }
+        SchedulePreviewTick();
+        return;
+    }
     try {
         // A Windows timer tick comes about 15 ms after it is asked for, longer than one 8 ms step, so one tick runs
         // steps until about 16 ms have passed (I73). A step that returns at once is waiting for a worker thread;
@@ -2331,7 +2347,7 @@ void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
         candidate_list_->SetItem(index, 2, wxstr(std::format("{}; similarity: {}", hardFail ? "hardFail - Place blocked" : "Validated / admissible",
             copyStateName(row.copyAssessment.state))));
         candidates_.push_back(std::move(row));
-        prepared_.reset();
+        DeferRelease();
         candidate_progress_->SetValue(int(candidates_.size()));
         if (candidates_.size() < candidate_count_) {
             preview_attempt_ = 1; preview_fallback_ = false;
