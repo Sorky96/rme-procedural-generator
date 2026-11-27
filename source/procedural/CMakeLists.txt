@@ -179,3 +179,7 @@ add_test(NAME test_procedural_robustness COMMAND test_procedural_robustness)
 add_executable(test_procedural_preview_viewport ${PROJECT_SOURCE_DIR}/tests/test_procedural_preview_viewport.cpp)
 target_link_libraries(test_procedural_preview_viewport PRIVATE rme_procedural_core)
 add_test(NAME test_procedural_preview_viewport COMMAND test_procedural_preview_viewport)
+
+add_executable(test_procedural_ci_smoke ${PROJECT_SOURCE_DIR}/tests/test_procedural_ci_smoke.cpp)
+target_link_libraries(test_procedural_ci_smoke PRIVATE rme_procedural_core)
+add_test(NAME test_procedural_ci_smoke COMMAND test_procedural_ci_smoke)
