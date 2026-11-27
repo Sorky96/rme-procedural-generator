@@ -93,3 +93,25 @@ Review (Codex, medium) and fixes (`540c93d`, `e782b5c`, `bbfd809`):
 - Rerun after the fixes: `ctest` 28/28, G8_ROBUSTNESS_PASS (R4 private growth 47 MiB of 64), SUITE_PASS, LEARNING_DIALOG_PASS, G5_GATE_PASS (16/16 logs identical), benchmark `scratchpad/i74-c` within ±11 % of `i74-b` on every Preview median and ±6 % on the GUI step, fingerprints identical.
 
 Not verified: the remaining 59–80 ms ticks at 100²/500² several and 260 ms at 2000² (not profiled after the change); a map edit during the stepped validation (no probe); manual GUI use.
+
+## I75 — OTS save/load (2026-11-27)
+
+Server: BlackTek (`C:/repo/ProjectSorky/BlackTek-Server`, commit `4f82d1b13`), client 10.98 (`1098-BlackTek`, the same items as RME). The Docker server was not touched.
+
+1. RME side (`tests/test_procedural_ots_export.cpp`, runner `docs/procedural/smoke/g8_ots_export.py`, commit `962c4a3`): on a copy of `data/world/forgotten.otbm` the probe found the first free 500×500 area (x 610–1109, y 10–509, a 10-tile empty margin), generated it with seed 1729 (paths, buildings with storeys, walls, cave entrances, repair), placed it, saved `generated.otbm`, reopened the saved file and compared the area on floors 0–15 tile by tile: **ROUNDTRIP_PASS**; the whole-map tile count is equal too.
+2. Server side (`docs/procedural/smoke/g8_blacktek_region_probe.cpp`, runner `g8_blacktek_region.py`, commit `f9743d2`, delegated to Codex and cherry-picked): BlackTek's own `IOMap::loadMap`, built from fresh per-source objects of the current server sources (MSVC 14.44, no unity; the server `.vcxproj` lists stale sources, so the objects were compiled directly), loaded `generated.otbm`: **LOAD_OK**, empty stderr.
+
+| Floor | RME tiles / ground / items | BlackTek tiles / ground / items |
+|---|---|---|
+| 6 (upper storeys) | 1842 / 1842 / 828 | 1842 / 1842 / 828 |
+| 7 (surface) | 250 000 / 250 000 / 37 862 | 250 000 / 250 000 / 37 862 |
+| 8 (cave) | 29 902 / 27 035 / 15 378 | 29 902 / 27 035 / 15 378 |
+| 0–5, 9–15 | 0 | 0 |
+
+Items are top-level items without ground; container contents are not counted (the generator places none).
+
+- **S1 PASS** (server source and client available).
+- **S2 loader part PASS**: no load errors, identical tile, ground and item counts on every floor.
+- **S2 client part: pending.** Visit points (ground, no items, nearest the area centre): surface 860, 260, 7; cave 860, 320, 8; upper storey 944, 266, 6. Needs the server to run with `generated.otbm`; not done without the user's decision.
+
+Not verified: the client walk; server start-up beyond the map loader (spawns, houses, zones activation, database); whether the visit points are reachable on foot from each other (they were picked as plain ground, not by path); other seeds and areas.
