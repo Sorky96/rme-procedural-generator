@@ -293,6 +293,12 @@ bool TerrainPreview::matchesSource(const GenerationSnapshot& snapshot, const Gro
 }
 
 std::optional<uint64_t> TerrainPreview::currentFingerprint() const noexcept {
+	auto scan = beginFingerprint();
+	if (!scan || !continueFingerprint(*scan, changes_.size())) return std::nullopt;
+	return scan->hash;
+}
+
+std::optional<TerrainPreview::FingerprintScan> TerrainPreview::beginFingerprint() const noexcept {
 	if (!wxIsMainThread() || !buffer_ || buffer_->getTileCount() != changes_.size() || !g_version.IsVersionLoaded() ||
 		g_version.GetAssetRevision() != assetRevision_) return std::nullopt;
 	uint64_t hash = 14695981039346656037ULL;
@@ -300,21 +306,31 @@ std::optional<uint64_t> TerrainPreview::currentFingerprint() const noexcept {
 	hashField(hash, generationAlgorithmVersion, 4);
 	hashField(hash, planFingerprint_);
 	hashField(hash, changes_.size());
-	Position previous;
-	bool first = true;
-	for (const auto& position : changes_) {
+	return FingerprintScan{hash, 0};
+}
+
+bool TerrainPreview::continueFingerprint(FingerprintScan& scan, size_t count) const noexcept {
+	// The scan may span GUI-thread steps: recheck what beginFingerprint() checked.
+	if (!wxIsMainThread() || !buffer_ || buffer_->getTileCount() != changes_.size() || !g_version.IsVersionLoaded() ||
+		g_version.GetAssetRevision() != assetRevision_ || scan.next > changes_.size()) return false;
+	auto& hash = scan.hash;
+	const size_t end = scan.next + std::min(count, changes_.size() - scan.next);
+	for (; scan.next < end; ++scan.next) {
+		const auto& position = changes_[scan.next];
 		const auto& r = config_.region;
+		const bool ordered = scan.next == 0 || [&] {
+			const auto& previous = changes_[scan.next - 1];
+			return position.y > previous.y || (position.y == previous.y && position.x > previous.x);
+		}();
 		if (position.z != r.z || position.x < r.x || position.y < r.y ||
 			int64_t(position.x) >= int64_t(r.x) + r.width || int64_t(position.y) >= int64_t(r.y) + r.height ||
-			(!first && (position.y < previous.y || (position.y == previous.y && position.x <= previous.x)))) return std::nullopt;
-		first = false;
-		previous = position;
+			!ordered) return false;
 		const auto* tile = buffer_->getTile(position);
 		if (!tile || tile->getPosition() != position || tile->creature || tile->spawn || tile->house_id ||
-			tile->mapflags || tile->extra || tile->items.size() > maxBorderItems) return std::nullopt;
+			tile->mapflags || tile->extra || tile->items.size() > maxBorderItems) return false;
 		const auto* location = tile->getLocation();
 		if (!location || location->getSpawnCount() || location->getWaypointCount() || location->getTownCount() ||
-			(location->getHouseExits() && !location->getHouseExits()->empty())) return std::nullopt;
+			(location->getHouseExits() && !location->getHouseExits()->empty())) return false;
 		hashField(hash, uint32_t(position.x), 4);
 		hashField(hash, uint32_t(position.y), 4);
 		hashField(hash, uint32_t(position.z), 4);
@@ -323,15 +339,15 @@ std::optional<uint64_t> TerrainPreview::currentFingerprint() const noexcept {
 		// A tile kept clear beside the area's edge (surfaceKeepClear) carries only the outer border of its neighbour:
 		// no ground, at least one item, and every item is checked below. Any other tile must have a valid ground.
 		if (tile->ground) {
-			if (!hashItem(hash, tile->ground.get(), true, decorIds_)) return std::nullopt;
+			if (!hashItem(hash, tile->ground.get(), true, decorIds_)) return false;
 		} else {
-			if (tile->items.empty()) return std::nullopt;
+			if (tile->items.empty()) return false;
 			hashField(hash, 0, 2);
 		}
 		hashField(hash, tile->items.size(), 4);
-		for (const auto& item : tile->items) if (!hashItem(hash, item.get(), false, decorIds_)) return std::nullopt;
+		for (const auto& item : tile->items) if (!hashItem(hash, item.get(), false, decorIds_)) return false;
 	}
-	return hash;
+	return true;
 }
 } // namespace rme::procedural
 
