@@ -44,3 +44,19 @@ Not verified:
 - R6 for presets (they store brush names, not item IDs) and copy indices (no item IDs).
 - R10 with a real process kill; R10 on Linux/macOS locking.
 - How the new profile refusal reasons (`ProfileOffer::problems`) are shown in the GUI; the dialog only counts unusable profiles today.
+
+## I72 — CI (2026-11-27)
+
+Workflow `.github/workflows/procedural-ci.yml` (commits `cdfbc33`, `756b044`, delegated to Codex, reviewed and cherry-picked). The workflows removed in PR #2 stay removed.
+
+| Criterion | Result |
+|---|---|
+| C1 Windows x64 build | Implemented: `windows-latest`, MSVC x64, Ninja, vcpkg file binary cache keyed by MSVC version and `vcpkg.json`. Not run on GitHub yet. |
+| C2 core tests | PASS locally: `ctest -R ^test_procedural_` 28/28 (27 + the new smoke). CI builds only `rme` and the procedural tests, because `test_universal_rotator` has an existing linker error. |
+| C3 headless smoke | PASS locally: `test_procedural_ci_smoke` checks committed fingerprints for 100² surface and 500² surface + cave + exits + upper storeys, using only the procedural core (no client data). |
+| C4 format check | Implemented on changed files with pinned clang-format 20.1.7 (`.github/scripts/check_cpp_format.py`, unit test passes). Against `master...HEAD` 157 of 158 changed C++ files already violate `.clang-format`, so a G8 PR would fail this job. Decision pending. |
+| C5 artifact zip | Verified locally (editor, DLLs, VC runtime, assets, data). Upload not verified. |
+| C6 failing run proven | BLOCKED: needs a hosted run; locally a wrong fingerprint made CTest fail. |
+| C7 wall time ≤ 45 min | BLOCKED: hosted timing unmeasured; job has `timeout-minutes: 45` and writes elapsed time and cache state to the summary. |
+
+Not verified: any GitHub-hosted run; cold vcpkg build time; the format job on a real PR.
