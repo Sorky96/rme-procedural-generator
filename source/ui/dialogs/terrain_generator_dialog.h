@@ -75,6 +75,8 @@ private:
 	void OnPreview(wxCommandEvent& event);
 	void OnPreviewTick(wxTimerEvent& event);
     void DeferRelease();
+    void Discard(rme::procedural::PreparedTerrain&& result);
+    void OnReleaseTick(wxTimerEvent& event);
     void OnCandidateSelected(wxListEvent& event);
     bool StartCandidate(uint64_t seed);
     void SelectCandidate(uint32_t index);
@@ -222,6 +224,8 @@ private:
 	std::optional<rme::procedural::PreparedTerrain> prepared_;
     // Results no longer needed, freed in parts by the preview ticks before the next step runs (I74).
     std::vector<rme::procedural::PreparedTerrain> releasing_;
+    // Drains releasing_ when no preview job runs (after Cancel or a candidate switch).
+    wxTimer release_timer_ {this};
     std::optional<rme::procedural::GenerationSelection> selection_;
     std::optional<Request> pending_request_;
     std::optional<rme::procedural::TerrainPreparationSteps> preview_steps_;

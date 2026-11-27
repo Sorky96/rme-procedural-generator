@@ -1168,6 +1168,7 @@ TerrainGeneratorDialog::TerrainGeneratorDialog(wxWindow* parent) :
 	place_button_->Bind(wxEVT_BUTTON, &TerrainGeneratorDialog::OnPlace, this);
 
 	Bind(wxEVT_TIMER, &TerrainGeneratorDialog::OnPreviewTick, this, preview_timer_.GetId());
+	Bind(wxEVT_TIMER, &TerrainGeneratorDialog::OnReleaseTick, this, release_timer_.GetId());
 	Bind(wxEVT_BUTTON, &TerrainGeneratorDialog::OnCancel, this, wxID_CANCEL);
 	Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& event) {
 		ReleasePreview();
@@ -1528,12 +1529,28 @@ void TerrainGeneratorDialog::DeferRelease()
     if (!prepared_) {
         return;
     }
-    releasing_.push_back(std::move(*prepared_));
+    Discard(std::move(*prepared_));
     prepared_.reset();
 }
 
+void TerrainGeneratorDialog::Discard(rme::procedural::PreparedTerrain&& result) {
+    releasing_.push_back(std::move(result));
+    if (!release_timer_.IsRunning()) {
+        release_timer_.StartOnce(1);
+    }
+}
+
+void TerrainGeneratorDialog::OnReleaseTick(wxTimerEvent&) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(16);
+    while (!releasing_.empty() && rme::procedural::releasePreparedTiles(releasing_.back(), deadline)) {
+        releasing_.pop_back();
+    }
+    if (!releasing_.empty()) {
+        release_timer_.StartOnce(1);
+    }
+}
+
 void TerrainGeneratorDialog::ReleasePreview() {
-    releasing_.clear();
     preview_timer_.Stop();
     collecting_ = false;
     series_request_.reset();
@@ -1546,10 +1563,13 @@ void TerrainGeneratorDialog::ReleasePreview() {
     statistics_list_->DeleteAllItems(); warnings_list_->DeleteAllItems();
 	preview_steps_.reset();
     validation_steps_.reset(); // Borrows completing_ and selection_.
+    if (completing_) {
+        Discard(std::move(completing_->result));
+    }
     completing_.reset();
     copy_index_.reset();
     pending_request_.reset();
-    prepared_.reset();
+    DeferRelease();
 	selection_.reset();
 	preview_bitmap_ = wxNullBitmap;
 	sprite_cache_.clear();
@@ -2205,6 +2225,9 @@ void TerrainGeneratorDialog::SelectCandidate(uint32_t index) {
     preview_timer_.Stop();
     preview_steps_.reset(); // Requests stop and joins before changing request storage.
     validation_steps_.reset(); // Borrows completing_.
+    if (completing_) {
+        Discard(std::move(completing_->result));
+    }
     completing_.reset();
     pending_request_.reset();
     DeferRelease();
