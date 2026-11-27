@@ -1074,9 +1074,18 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 				result.changes_.push_back(position);
 			}
 		}
-		const auto fingerprint = result.currentFingerprint();
-		if (!fingerprint) co_return std::unexpected(PreviewError::InvalidItem);
-		result.fingerprint_ = *fingerprint;
+		// The fingerprint scan visits every change, so it is split into GUI-thread slices too (I73).
+		auto scan = result.beginFingerprint();
+		if (!scan) co_return std::unexpected(PreviewError::InvalidItem);
+		while (scan->next < result.changes_.size()) {
+			if (Clock::now() >= deadline) {
+				co_await std::suspend_always{};
+				deadline = Clock::now() + slice;
+			}
+			if (stop.stop_requested()) co_return std::unexpected(PreviewError::Cancelled);
+			if (!result.continueFingerprint(*scan, 1024)) co_return std::unexpected(PreviewError::InvalidItem);
+		}
+		result.fingerprint_ = scan->hash;
 		result.estimatedPeakBytes_ = peak;
 		if (stop.stop_requested()) co_return std::unexpected(PreviewError::Cancelled);
 		co_return result;
