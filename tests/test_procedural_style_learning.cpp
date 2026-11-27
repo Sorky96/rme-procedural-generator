@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "procedural/core/style_learning.h"
-#include "procedural/core/atomic_save_lock.h"
-#include "procedural/core/doodad_class.h"
-#include "procedural/core/style_profile_set.h"
-#include "procedural/core/style_history.h"
-#include "procedural/core/candidate_series.h"
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <optional>
-#include <iostream>
+#include "procedural/core/atomic_save_lock.h"
+#include "procedural/core/candidate_series.h"
+#include "procedural/core/doodad_class.h"
+#include "procedural/core/style_history.h"
+#include "procedural/core/style_learning.h"
+#include "procedural/core/style_profile_set.h"
 
 using namespace rme::procedural;
 namespace {

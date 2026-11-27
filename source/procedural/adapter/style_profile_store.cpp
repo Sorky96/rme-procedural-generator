@@ -5,10 +5,10 @@
 #include "app/client_version.h"
 #include "app/managers/version_manager.h"
 #include "brushes/brush.h"
-#include "item_definitions/core/item_definition_store.h"
-#include "procedural/core/reference_header.h"
 #include "rendering/core/graphics.h"
 #include "util/file_system.h"
+#include "item_definitions/core/item_definition_store.h"
+#include "procedural/core/reference_header.h"
 
 #include <fstream>
 #include <vector>
@@ -18,14 +18,19 @@ namespace {
 
 std::filesystem::path toPath(const wxString& text) { return std::filesystem::path(std::wstring(text.wc_str())); }
 
-ProfileAssetLookup loadedAssets() {
-	return {g_graphics.getItemSpriteMaxID(),
-		[](uint16_t id) -> std::optional<uint32_t> {
-			const auto item = g_item_definitions.get(id);
-			if (!item || item.isMetaItem()) return std::nullopt;
-			return item.clientId();
-		},
-		[](std::string_view name) { return g_brushes.getBrush(name) != nullptr; }};
+ProfileAssetLookup loadedAssets()
+{
+    return {
+        g_graphics.getItemSpriteMaxID(),
+        [](uint16_t id) -> std::optional<uint32_t> {
+            const auto item = g_item_definitions.get(id);
+            if (!item || item.isMetaItem()) {
+                return std::nullopt;
+            }
+            return item.clientId();
+        },
+        [](std::string_view name) { return g_brushes.getBrush(name) != nullptr; }
+    };
 }
 
 std::optional<std::string> sha256OfFile(const std::filesystem::path& file) {
@@ -62,21 +67,23 @@ std::filesystem::path styleProfileDirectory() {
 
 void offerStyleHistory(ProfileOffer& offer, const StyleHistory& history, const ClientAssetIds& ids) {
 	for (auto& p : offer.offered) p.baseId = styleIdentity(p.profile);
-	const auto assets = loadedAssets();
-	for (const auto& v : history.versions) {
-		if (checkProfile(v.profile, ids.client, ids.otbSha256, ids.datSha256, 7) != ProfileCompatibility::Compatible) continue;
-		const auto name = "Local " + v.id.substr(0, 8) + (v.parent.empty() ? " (base)" : " <- " + v.parent.substr(0, 8));
-		if (auto problem = profileAssetProblem(v.profile, assets)) {
-			offer.problems.push_back(name + ": " + *problem);
-			++offer.notUsable;
-			continue;
-		}
-		offer.offered.push_back({name, v.profile, v.id, v.base, v.adjustment});
-	}
+    const auto assets = loadedAssets();
+    for (const auto& v : history.versions) {
+        if (checkProfile(v.profile, ids.client, ids.otbSha256, ids.datSha256, 7) != ProfileCompatibility::Compatible) {
+            continue;
+        }
+        const auto name = "Local " + v.id.substr(0, 8) + (v.parent.empty() ? " (base)" : " <- " + v.parent.substr(0, 8));
+        if (auto problem = profileAssetProblem(v.profile, assets)) {
+            offer.problems.push_back(name + ": " + *problem);
+            ++offer.notUsable;
+            continue;
+        }
+        offer.offered.push_back({name, v.profile, v.id, v.base, v.adjustment});
+    }
 }
 
 StyleProfileFolder scanStyleProfiles(const std::filesystem::path& folder, const ClientAssetIds& ids, size_t maxFiles, size_t maxFileBytes) {
-	return scanStyleProfiles(folder, ids.client, ids.otbSha256, ids.datSha256, loadedAssets(), maxFiles, maxFileBytes);
+    return scanStyleProfiles(folder, ids.client, ids.otbSha256, ids.datSha256, loadedAssets(), maxFiles, maxFileBytes);
 }
 
 } // namespace rme::procedural

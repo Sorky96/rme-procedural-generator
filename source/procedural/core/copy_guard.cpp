@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "procedural/core/copy_guard.h"
-#include "procedural/core/atomic_save_lock.h"
-#include "procedural/core/reference_header.h"
-#include "procedural/core/style_learning.h"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -11,6 +8,9 @@
 #include <iterator>
 #include <new>
 #include <sstream>
+#include "procedural/core/atomic_save_lock.h"
+#include "procedural/core/reference_header.h"
+#include "procedural/core/style_learning.h"
 
 namespace rme::procedural {
 namespace {
@@ -398,7 +398,9 @@ std::expected<void, std::string> saveCopyIndex(const std::filesystem::path& dire
     if (ec) return std::unexpected("Cannot create the local profile directory.");
     const auto path = directory / (std::string(name) + ".i53");
     const AtomicSaveLock lock(directory / ".copy-index-save.lock");
-    if (!lock) return std::unexpected("The profile folder is busy. Retry after the other save finishes.");
+    if (!lock) {
+        return std::unexpected("The profile folder is busy. Retry after the other save finishes.");
+    }
     const bool exists = std::filesystem::exists(path, ec);
     if (ec) return std::unexpected("Cannot inspect the copy index file.");
     if (expectedSha256.empty() ? exists : (!exists || fileSha256(path) != expectedSha256))

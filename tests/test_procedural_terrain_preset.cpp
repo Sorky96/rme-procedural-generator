@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "procedural/core/terrain_preset.h"
 #include "procedural/core/atomic_save_lock.h"
+#include "procedural/core/terrain_preset.h"
 
 #include <algorithm>
 #include <filesystem>

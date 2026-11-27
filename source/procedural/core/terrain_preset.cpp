@@ -104,7 +104,9 @@ std::expected<void, PresetSaveError> saveTerrainPreset(
     std::filesystem::create_directories(directory, ec);
     if (ec) return std::unexpected(PresetSaveError::WriteFailed);
     const AtomicSaveLock lock(directory / ".preset-save.lock");
-    if (!lock) return std::unexpected(PresetSaveError::Busy);
+    if (!lock) {
+        return std::unexpected(PresetSaveError::Busy);
+    }
     const auto path = directory / (std::string(name) + std::string(terrainPresetExtension));
     const bool exists = std::filesystem::exists(path, ec);
     if (ec) return std::unexpected(PresetSaveError::WriteFailed);
