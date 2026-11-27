@@ -1343,18 +1343,25 @@ std::expected<PreparedTerrain, PreparationError> prepareTerrain(
 	}
 }
 
-bool releasePreparedTiles(PreparedTerrain& prepared, std::chrono::steady_clock::time_point deadline) {
+bool releasePreparedTiles(PreparedTerrain& prepared, std::chrono::steady_clock::time_point deadline)
+{
     constexpr size_t chunk = 1024;
     for (auto* level : {prepared.plateau.get(), prepared.cave.get()}) {
-        if (level && !releasePreparedTiles(*level, deadline)) return false;
+        if (level && !releasePreparedTiles(*level, deadline)) {
+            return false;
+        }
     }
     while (prepared.preview.releaseTiles(chunk)) {
-        if (std::chrono::steady_clock::now() >= deadline) return false;
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
     }
     auto& cells = prepared.snapshot.cells;
     while (!cells.empty()) {
         cells.resize(cells.size() - std::min(chunk, cells.size()));
-        if (!cells.empty() && std::chrono::steady_clock::now() >= deadline) return false;
+        if (!cells.empty() && std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
     }
     return true;
 }

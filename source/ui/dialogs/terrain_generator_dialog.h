@@ -64,7 +64,7 @@ private:
     void OnFeedback(rme::procedural::FeedbackAction action);
     void OnRollback(wxCommandEvent& event);
     void RefreshHistoryChoices();
-	std::optional<rme::procedural::StyleHistoryStore> style_history_;
+    std::optional<rme::procedural::StyleHistoryStore> style_history_;
 	std::string history_error_;
 	wxTextCtrl* feedback_note_ = nullptr;
 	wxButton *approve_button_ = nullptr, *reject_button_ = nullptr, *adjust_button_ = nullptr, *rollback_button_ = nullptr;
@@ -73,7 +73,7 @@ private:
 	rme::procedural::StyleAdjustment default_adjustment_ {};
 	void OnPreview(wxCommandEvent& event);
 	void OnPreviewTick(wxTimerEvent& event);
-	void DeferRelease();
+    void DeferRelease();
     void OnCandidateSelected(wxListEvent& event);
     bool StartCandidate(uint64_t seed);
     void SelectCandidate(uint32_t index);
@@ -213,9 +213,9 @@ private:
 	bool has_source_map_ = false;
 
 	std::optional<rme::procedural::PreparedTerrain> prepared_;
-	// Results no longer needed, freed in parts by the preview ticks before the next step runs (I74).
-	std::vector<rme::procedural::PreparedTerrain> releasing_;
-	std::optional<rme::procedural::GenerationSelection> selection_;
+    // Results no longer needed, freed in parts by the preview ticks before the next step runs (I74).
+    std::vector<rme::procedural::PreparedTerrain> releasing_;
+    std::optional<rme::procedural::GenerationSelection> selection_;
 	std::optional<Request> pending_request_;
 	std::optional<rme::procedural::TerrainPreparationSteps> preview_steps_;
 	wxTimer preview_timer_{this};

@@ -1523,15 +1523,18 @@ void TerrainGeneratorDialog::OnFeedback(FeedbackAction action) try {
     } else SetStatus("Feedback saved locally for Selected candidate. Map and Undo unchanged.",false);
 } catch (const std::exception& e) { SetStatus(wxstr(std::string("Feedback refused: ")+e.what()),true); }
 
-void TerrainGeneratorDialog::DeferRelease() {
-	if (!prepared_) return;
-	releasing_.push_back(std::move(*prepared_));
-	prepared_.reset();
+void TerrainGeneratorDialog::DeferRelease()
+{
+    if (!prepared_) {
+        return;
+    }
+    releasing_.push_back(std::move(*prepared_));
+    prepared_.reset();
 }
 
 void TerrainGeneratorDialog::ReleasePreview() {
-	releasing_.clear();
-	preview_timer_.Stop();
+    releasing_.clear();
+    preview_timer_.Stop();
     collecting_ = false;
     series_request_.reset();
     candidates_.clear();
@@ -2048,7 +2051,7 @@ void TerrainGeneratorDialog::OnPreview(wxCommandEvent&) {
     preview_longest_tick_ = {};
 
     Editor* editor = CurrentTarget();
-	if (!editor) {
+    if (!editor) {
 		return;
 	}
 

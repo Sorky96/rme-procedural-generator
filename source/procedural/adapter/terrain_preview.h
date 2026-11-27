@@ -29,10 +29,11 @@ public:
 	// fingerprint only; source payload/revision still need snapshotMatchesMap.
 	[[nodiscard]] bool matchesSource(const GenerationSnapshot&, const GroundPlan&) const noexcept;
 	[[nodiscard]] std::expected<bool, AssetFingerprintError> matchesAssets(std::stop_token stop = {}) const noexcept;
-	// Frees up to count changed tiles, last first, so a large preview can be released over several GUI-thread steps
-	// (Tile and Item destructors notify the Lua registry, so this stays on the GUI thread). The preview is unusable
-	// afterwards. Returns the number of tiles left.
-	size_t releaseTiles(size_t count);
+    // Frees up to count changed tiles, last first, so a large preview can be released over several GUI-thread steps
+    // (Tile and Item destructors notify the Lua registry, so this stays on the GUI thread). The preview is unusable
+    // afterwards. Returns the number of tiles left.
+    size_t releaseTiles(size_t count);
+
 private:
 	friend class ::DrawOperations;
 	TerrainPreview() = default;
@@ -45,7 +46,7 @@ private:
     // Hashes up to count further changes; false when a change is invalid or the preview went stale.
     [[nodiscard]] bool continueFingerprint(FingerprintScan& scan, size_t count) const noexcept;
     GenerationConfig config_;
-	uint64_t mapGeneration_ = 0, mapRevision_ = 0, assetRevision_ = 0, planFingerprint_ = 0;
+    uint64_t mapGeneration_ = 0, mapRevision_ = 0, assetRevision_ = 0, planFingerprint_ = 0;
 	uint64_t fingerprint_ = 0, estimatedPeakBytes_ = 0;
 	uint64_t sourceFingerprint_ = 0;
 	uint64_t assetsFingerprint_ = 0;
