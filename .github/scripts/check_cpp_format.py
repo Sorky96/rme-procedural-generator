@@ -16,10 +16,30 @@ CPP_SUFFIXES = {".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ip
 HUNK = re.compile(rb"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 
 
+def unquote(name):
+    """Decode a path from a diff header; Git still C-quotes names with quotes, backslashes or control characters."""
+    if not name.startswith(b'"'):
+        return os.fsdecode(name)
+    escapes = {b"a": 7, b"b": 8, b"t": 9, b"n": 10, b"v": 11, b"f": 12, b"r": 13, b'"': 34, b"\\": 92}
+    out, i, body = bytearray(), 0, name[1:-1]
+    while i < len(body):
+        if body[i:i + 1] != b"\\":
+            out += body[i:i + 1]
+            i += 1
+        elif body[i + 1:i + 2] in escapes:
+            out.append(escapes[body[i + 1:i + 2]])
+            i += 2
+        else:
+            out.append(int(body[i + 1:i + 4], 8))
+            i += 4
+    return os.fsdecode(bytes(out))
+
+
 def changed_cpp_lines(base, head="HEAD", cwd=None):
     """Map each changed C++ path to the (first, last) line ranges added or modified in head."""
     diff = subprocess.check_output(
-        ["git", "diff", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMRT", base, head, "--"],
+        ["git", "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMRT",
+         base, head, "--"],
         cwd=cwd,
     )
     ranges = {}
@@ -27,8 +47,8 @@ def changed_cpp_lines(base, head="HEAD", cwd=None):
     for line in diff.splitlines():
         if line.startswith(b"+++ "):
             # Git ends the name with a tab when it contains a space.
-            name = os.fsdecode(line[4:].rstrip(b"\t"))
-            path = name[2:] if name.startswith("b/") else None
+            path = unquote(line[4:].rstrip(b"\t"))
+            path = path[2:] if path.startswith("b/") else None
             if path is not None and Path(path).suffix.lower() not in CPP_SUFFIXES:
                 path = None
             continue
@@ -74,10 +94,13 @@ def main():
     failed = 0
     for path, ranges in changed.items():
         lines = [f"--lines={first}:{last}" for first, last in ranges]
+        # The committed blob, not the checkout: core.autocrlf would add CR that .clang-format rejects.
+        source = subprocess.check_output(["git", "show", f"HEAD:{path}"])
         xml = subprocess.check_output(
-            [args.clang_format, "--style=file", "--output-replacements-xml", *lines, f"./{path}"]
+            [args.clang_format, "--style=file", f"--assume-filename=./{path}", "--output-replacements-xml", *lines],
+            input=source,
         )
-        bad = violations(Path(path).read_bytes(), ranges, xml)
+        bad = violations(source, ranges, xml)
         if bad:
             print(f"{path}: not clang-formatted at lines {', '.join(map(str, sorted(set(bad))))}")
             failed += 1
