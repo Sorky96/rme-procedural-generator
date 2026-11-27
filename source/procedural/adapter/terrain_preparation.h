@@ -11,6 +11,7 @@
 #include "procedural/core/copy_guard.h"
 #include "procedural/core/terrain_report.h"
 
+#include <chrono>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -114,5 +115,9 @@ using TerrainPreparationSteps = PreparationSteps<std::expected<PreparedTerrain, 
 std::expected<TerrainPreparationSteps, PreparationError> prepareTerrainSteps(
 	const Map& map, const GenerationConfig& config, const GroundProfile& profile,
 	PreparationBudget budget, std::span<const uint8_t> mask, std::stop_token stop = {});
+
+// Frees the preview tiles and captured source tiles of a result in parts, until the deadline (I74). Returns true when
+// only plain storage is left, so destroying the result is cheap. GUI thread only. The result is unusable afterwards.
+bool releasePreparedTiles(PreparedTerrain& prepared, std::chrono::steady_clock::time_point deadline);
 
 } // namespace rme::procedural

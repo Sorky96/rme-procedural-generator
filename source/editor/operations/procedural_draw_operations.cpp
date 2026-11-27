@@ -300,6 +300,15 @@ std::optional<uint64_t> TerrainPreview::currentFingerprint() const noexcept {
     return scan->hash;
 }
 
+size_t TerrainPreview::releaseTiles(size_t count) {
+    fingerprint_ = 0;
+    for (; count && buffer_ && !changes_.empty(); --count) {
+        (void)buffer_->setTile(changes_.back(), nullptr);
+        changes_.pop_back();
+    }
+    return changes_.size();
+}
+
 std::optional<TerrainPreview::FingerprintScan> TerrainPreview::beginFingerprint() const noexcept
 {
     if (!wxIsMainThread() || !buffer_ || buffer_->getTileCount() != changes_.size() || !g_version.IsVersionLoaded()
