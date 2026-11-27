@@ -11,8 +11,8 @@
 #include "procedural/adapter/terrain_preparation.h"
 #include "procedural/adapter/terrain_target.h"
 #include "procedural/core/candidate_series.h"
-#include "procedural/core/terrain_preset.h"
 #include "procedural/core/preview_viewport.h"
+#include "procedural/core/terrain_preset.h"
 
 #include <array>
 #include <chrono>
@@ -66,9 +66,9 @@ private:
     void OnRollback(wxCommandEvent& event);
     void RefreshHistoryChoices();
     std::optional<rme::procedural::StyleHistoryStore> style_history_;
-	std::string history_error_;
-	wxTextCtrl* feedback_note_ = nullptr;
-	wxButton *approve_button_ = nullptr, *reject_button_ = nullptr, *adjust_button_ = nullptr, *rollback_button_ = nullptr;
+    std::string history_error_;
+    wxTextCtrl* feedback_note_ = nullptr;
+    wxButton *approve_button_ = nullptr, *reject_button_ = nullptr, *adjust_button_ = nullptr, *rollback_button_ = nullptr;
 	wxChoice* history_choice_ = nullptr;
 	std::vector<std::string> history_ids_;
 	rme::procedural::StyleAdjustment default_adjustment_ {};
@@ -81,7 +81,10 @@ private:
     void UpdateCandidateLabels();
     bool SeriesCurrent();
     // True while a result is prepared or validated in steps.
-    bool PreviewRunning() const { return preview_steps_ || validation_steps_; }
+    bool PreviewRunning() const
+    {
+        return preview_steps_ || validation_steps_;
+    }
     void FinishCandidate(rme::procedural::PreparedTerrain& result, const Request& request);
     bool CandidateAllowed() const;
     struct Candidate {
@@ -220,18 +223,18 @@ private:
     // Results no longer needed, freed in parts by the preview ticks before the next step runs (I74).
     std::vector<rme::procedural::PreparedTerrain> releasing_;
     std::optional<rme::procedural::GenerationSelection> selection_;
-	std::optional<Request> pending_request_;
-	std::optional<rme::procedural::TerrainPreparationSteps> preview_steps_;
-	// A prepared result and its request while its target validation runs in steps (I74); the steps borrow them.
-	struct Completing {
-		rme::procedural::PreparedTerrain result;
-		Request request;
-	};
-	std::optional<Completing> completing_;
-	std::optional<rme::procedural::TargetValidationSteps> validation_steps_;
-	wxTimer preview_timer_{this};
-	wxBitmap preview_bitmap_;
-	wxString status_message_;
+    std::optional<Request> pending_request_;
+    std::optional<rme::procedural::TerrainPreparationSteps> preview_steps_;
+    // A prepared result and its request while its target validation runs in steps (I74); the steps borrow them.
+    struct Completing {
+        rme::procedural::PreparedTerrain result;
+        Request request;
+    };
+    std::optional<Completing> completing_;
+    std::optional<rme::procedural::TargetValidationSteps> validation_steps_;
+    wxTimer preview_timer_ {this};
+    wxBitmap preview_bitmap_;
+    wxString status_message_;
 
 	wxChoice* scope_choice_ = nullptr;
 	wxSpinCtrl* x_spin_ = nullptr;

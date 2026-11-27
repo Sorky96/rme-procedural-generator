@@ -8,8 +8,8 @@
 #include "map/map.h"
 #include "ui/gui.h"
 
-#include <coroutine>
 #include <wx/thread.h>
+#include <coroutine>
 
 namespace rme::procedural {
 namespace {
@@ -70,33 +70,51 @@ std::expected<Editor*, TargetValidationError> validateSelectedTerrainTarget(
 }
 
 TargetValidationSteps validateTerrainTargetSteps(
-	const PreparedTerrain& prepared, const GenerationSelection* selection, GenerationConfig currentConfig,
-	GroundProfile currentProfile, std::stop_token stop) {
-	// The cheap target and selection checks, run first and again after the last step.
-	const auto preflight = [&]() -> std::expected<Editor*, TargetValidationError> {
-		const auto target = currentTarget(prepared, stop);
-		if (!target || !selection) return target;
-		if (const auto members = validateGenerationSelection(**target, *selection, stop); !members) return fail(members.error());
-		if (!(selection->region == currentConfig.region)) return fail(SelectionMaskError::StaleSelection);
-		return target;
-	};
-	auto target = preflight();
-	if (!target) co_return target;
-	const auto mask = selection ? std::span<const uint8_t>(selection->mask) : std::span<const uint8_t>();
-	auto valid = validatePreparedTerrainSteps((*target)->map, prepared, currentConfig, currentProfile, mask, stop);
-	for (auto result = valid.advance();; result = valid.advance()) {
-		if (result) {
-			if (!*result) co_return fail(result->error());
-			break;
-		}
-		co_await std::suspend_always {};
-		// Before the borrowed map is read again: the same map must still be the current target.
-		if (const auto again = currentTarget(prepared, stop); !again) co_return again;
-	}
-	target = preflight();
-	if (!target) co_return target;
-	if (stop.stop_requested()) co_return fail(TerrainTargetError::Cancelled);
-	co_return target;
+    const PreparedTerrain& prepared, const GenerationSelection* selection, GenerationConfig currentConfig, GroundProfile currentProfile,
+    std::stop_token stop
+)
+{
+    // The cheap target and selection checks, run first and again after the last step.
+    const auto preflight = [&]() -> std::expected<Editor*, TargetValidationError> {
+        const auto target = currentTarget(prepared, stop);
+        if (!target || !selection) {
+            return target;
+        }
+        if (const auto members = validateGenerationSelection(**target, *selection, stop); !members) {
+            return fail(members.error());
+        }
+        if (!(selection->region == currentConfig.region)) {
+            return fail(SelectionMaskError::StaleSelection);
+        }
+        return target;
+    };
+    auto target = preflight();
+    if (!target) {
+        co_return target;
+    }
+    const auto mask = selection ? std::span<const uint8_t>(selection->mask) : std::span<const uint8_t>();
+    auto valid = validatePreparedTerrainSteps((*target)->map, prepared, currentConfig, currentProfile, mask, stop);
+    for (auto result = valid.advance();; result = valid.advance()) {
+        if (result) {
+            if (!*result) {
+                co_return fail(result->error());
+            }
+            break;
+        }
+        co_await std::suspend_always {};
+        // Before the borrowed map is read again: the same map must still be the current target.
+        if (const auto again = currentTarget(prepared, stop); !again) {
+            co_return again;
+        }
+    }
+    target = preflight();
+    if (!target) {
+        co_return target;
+    }
+    if (stop.stop_requested()) {
+        co_return fail(TerrainTargetError::Cancelled);
+    }
+    co_return target;
 }
 
 } // namespace rme::procedural

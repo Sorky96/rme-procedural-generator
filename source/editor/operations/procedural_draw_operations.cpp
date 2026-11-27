@@ -319,8 +319,8 @@ std::optional<TerrainPreview::FingerprintScan> TerrainPreview::beginFingerprint(
     uint64_t hash = 14695981039346656037ULL;
     hashField(hash, 0x7072657669657731ULL);
     hashField(hash, generationAlgorithmVersion, 4);
-	hashField(hash, planFingerprint_);
-	hashField(hash, changes_.size());
+    hashField(hash, planFingerprint_);
+    hashField(hash, changes_.size());
     return FingerprintScan {hash, 0};
 }
 
@@ -358,10 +358,10 @@ bool TerrainPreview::continueFingerprint(FingerprintScan& scan, size_t count) co
         hashField(hash, uint32_t(position.y), 4);
         hashField(hash, uint32_t(position.z), 4);
         hashField(hash, tile->statflags, 2);
-		hashField(hash, tile->minimapColor, 1);
-		// A tile kept clear beside the area's edge (surfaceKeepClear) carries only the outer border of its neighbour:
-		// no ground, at least one item, and every item is checked below. Any other tile must have a valid ground.
-		if (tile->ground) {
+        hashField(hash, tile->minimapColor, 1);
+        // A tile kept clear beside the area's edge (surfaceKeepClear) carries only the outer border of its neighbour:
+        // no ground, at least one item, and every item is checked below. Any other tile must have a valid ground.
+        if (tile->ground) {
             if (!hashItem(hash, tile->ground.get(), true, decorIds_)) {
                 return false;
             }
@@ -1129,6 +1129,6 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
         }
         co_return result;
     } catch (const std::bad_alloc&) {
-		co_return std::unexpected(PreviewError::AllocationFailed);
-	}
+        co_return std::unexpected(PreviewError::AllocationFailed);
+    }
 }

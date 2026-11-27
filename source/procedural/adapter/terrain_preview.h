@@ -47,9 +47,9 @@ private:
 	TerrainPreview() = default;
     GenerationConfig config_;
     uint64_t mapGeneration_ = 0, mapRevision_ = 0, assetRevision_ = 0, planFingerprint_ = 0;
-	uint64_t fingerprint_ = 0, estimatedPeakBytes_ = 0;
-	uint64_t sourceFingerprint_ = 0;
-	uint64_t assetsFingerprint_ = 0;
+    uint64_t fingerprint_ = 0, estimatedPeakBytes_ = 0;
+    uint64_t sourceFingerprint_ = 0;
+    uint64_t assetsFingerprint_ = 0;
 	std::unique_ptr<BaseMap> buffer_;
 	std::vector<Position> changes_;
 	// Sorted vegetation item IDs this preview may hold besides ground and borders.

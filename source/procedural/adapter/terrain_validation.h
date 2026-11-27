@@ -52,7 +52,8 @@ std::expected<void, PreparedValidationError> validatePreparedTerrain(
 // closing between steps) must check its target before every resume, as validateTerrainTargetSteps() does.
 using PreparedValidationSteps = PreparationSteps<std::expected<void, PreparedValidationError>>;
 PreparedValidationSteps validatePreparedTerrainSteps(
-	const Map& map, const PreparedTerrain& prepared, GenerationConfig currentConfig, const GroundProfile& currentProfile,
-	std::span<const uint8_t> currentMask, std::stop_token stop = {});
+    const Map& map, const PreparedTerrain& prepared, GenerationConfig currentConfig, const GroundProfile& currentProfile,
+    std::span<const uint8_t> currentMask, std::stop_token stop = {}
+);
 
 } // namespace rme::procedural

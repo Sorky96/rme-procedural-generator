@@ -5,10 +5,10 @@
 
 #include "app/managers/version_manager.h"
 
+#include <wx/thread.h>
 #include <chrono>
 #include <coroutine>
 #include <string_view>
-#include <wx/thread.h>
 
 namespace rme::procedural {
 namespace {
@@ -23,18 +23,26 @@ std::unexpected<PreparedValidationError> fail(PreparedValidationError error) noe
 
 // Everything before the source-map and preview scans: thread, client, assets, request, shape, masks and provenance.
 std::expected<void, PreparedValidationError> checkPreparedRequest(
-	const PreparedTerrain& prepared, const GenerationConfig& currentConfig, const GroundProfile& currentProfile,
-	std::span<const uint8_t> currentMask, const std::stop_token& stop) {
-	if (!wxIsMainThread()) return fail(PreparedValidationError::WrongThread);
-	if (stop.stop_requested()) return fail(PreparedValidationError::Cancelled);
-	if (!g_version.IsVersionLoaded() || !g_version.getLoadedVersion()) return fail(PreparedValidationError::NoClient);
+    const PreparedTerrain& prepared, const GenerationConfig& currentConfig, const GroundProfile& currentProfile,
+    std::span<const uint8_t> currentMask, const std::stop_token& stop
+)
+{
+    if (!wxIsMainThread()) {
+        return fail(PreparedValidationError::WrongThread);
+    }
+    if (stop.stop_requested()) {
+        return fail(PreparedValidationError::Cancelled);
+    }
+    if (!g_version.IsVersionLoaded() || !g_version.getLoadedVersion()) {
+        return fail(PreparedValidationError::NoClient);
+    }
 
-	const auto& snapshot = prepared.snapshot;
-	const auto& input = snapshot.input;
-	const auto& plan = prepared.plan;
+    const auto& snapshot = prepared.snapshot;
+    const auto& input = snapshot.input;
+    const auto& plan = prepared.plan;
 
-	// Loaded client and asset epoch (allocation-free view, no string copy).
-	const uint64_t assetRevision = g_version.GetAssetRevision();
+    // Loaded client and asset epoch (allocation-free view, no string copy).
+    const uint64_t assetRevision = g_version.GetAssetRevision();
 	if (input.assetRevision != assetRevision || plan.assetRevision != assetRevision ||
 		std::string_view(plan.client) != g_version.GetCurrentVersionIDView()) {
 		return fail(PreparedValidationError::StaleAssets);
@@ -88,149 +96,202 @@ std::expected<void, PreparedValidationError> checkPreparedRequest(
 	// Provenance: snapshot and plan are the ones this preview was built from.
 	if (stop.stop_requested()) return fail(PreparedValidationError::Cancelled);
 	if (!prepared.preview.matchesSource(snapshot, plan)) return fail(PreparedValidationError::InvalidPrepared);
-	return {};
+    return {};
 }
 
 // The shape of the upper floors before they are validated, or the absence of plateau ramps without them.
-std::expected<void, PreparedValidationError> checkPlateau(const PreparedTerrain& prepared, const GenerationConfig& currentConfig) {
-	const auto& plan = prepared.plan;
-	if (plan.plateauFloor.empty()) {
-		uint32_t levels = 0;
-		for (auto* p = prepared.plateau.get(); p; p = p->plateau.get()) {
-			if (++levels > currentConfig.surface.plateauLevels || levels > 3) {
-				return fail(PreparedValidationError::InvalidPrepared);
-			}
-		}
-	}
-	if (!prepared.plateau) {
-		return plan.plateauRamps.empty() ? std::expected<void, PreparedValidationError> {} : fail(PreparedValidationError::InvalidPrepared);
-	}
-	if (currentConfig.region.z - 1 < 0 || prepared.plateau->cave || prepared.plateau->plan.plateauFloor.empty()) {
-		return fail(PreparedValidationError::InvalidPrepared);
-	}
-	return {};
+std::expected<void, PreparedValidationError> checkPlateau(const PreparedTerrain& prepared, const GenerationConfig& currentConfig)
+{
+    const auto& plan = prepared.plan;
+    if (plan.plateauFloor.empty()) {
+        uint32_t levels = 0;
+        for (auto* p = prepared.plateau.get(); p; p = p->plateau.get()) {
+            if (++levels > currentConfig.surface.plateauLevels || levels > 3) {
+                return fail(PreparedValidationError::InvalidPrepared);
+            }
+        }
+    }
+    if (!prepared.plateau) {
+        return plan.plateauRamps.empty() ? std::expected<void, PreparedValidationError> {} : fail(PreparedValidationError::InvalidPrepared);
+    }
+    if (currentConfig.region.z - 1 < 0 || prepared.plateau->cave || prepared.plateau->plan.plateauFloor.empty()) {
+        return fail(PreparedValidationError::InvalidPrepared);
+    }
+    return {};
 }
 
 // The shape of the cave floor before it is validated, or the absence of entrances without it.
-std::expected<void, PreparedValidationError> checkCave(const PreparedTerrain& prepared) {
-	if (!prepared.cave) {
-		return prepared.plan.entrances.empty() ? std::expected<void, PreparedValidationError> {} : fail(PreparedValidationError::InvalidPrepared);
-	}
-	if (prepared.cave->cave || prepared.cave->plan.caveFloor.empty()) return fail(PreparedValidationError::InvalidPrepared);
-	return {};
+std::expected<void, PreparedValidationError> checkCave(const PreparedTerrain& prepared)
+{
+    if (!prepared.cave) {
+        return prepared.plan.entrances.empty() ? std::expected<void, PreparedValidationError> {}
+                                               : fail(PreparedValidationError::InvalidPrepared);
+    }
+    if (prepared.cave->cave || prepared.cave->plan.caveFloor.empty()) {
+        return fail(PreparedValidationError::InvalidPrepared);
+    }
+    return {};
 }
 
 } // namespace
 
 std::expected<void, PreparedValidationError> validatePreparedTerrain(
-	const Map& map, const PreparedTerrain& prepared, const GenerationConfig& currentConfig,
-	const GroundProfile& currentProfile, std::span<const uint8_t> currentMask, std::stop_token stop) {
-	if (const auto request = checkPreparedRequest(prepared, currentConfig, currentProfile, currentMask, stop); !request) {
-		return request;
-	}
-	const auto& snapshot = prepared.snapshot;
+    const Map& map, const PreparedTerrain& prepared, const GenerationConfig& currentConfig, const GroundProfile& currentProfile,
+    std::span<const uint8_t> currentMask, std::stop_token stop
+)
+{
+    if (const auto request = checkPreparedRequest(prepared, currentConfig, currentProfile, currentMask, stop); !request) {
+        return request;
+    }
+    const auto& snapshot = prepared.snapshot;
 
-	// Source map: instance, revision, header and every captured tile/location (does not poll stop).
-	if (stop.stop_requested()) return fail(PreparedValidationError::Cancelled);
-	if (!snapshotMatchesMap(map, snapshot)) return fail(PreparedValidationError::StaleMap);
+    // Source map: instance, revision, header and every captured tile/location (does not poll stop).
+    if (stop.stop_requested()) {
+        return fail(PreparedValidationError::Cancelled);
+    }
+    if (!snapshotMatchesMap(map, snapshot)) {
+        return fail(PreparedValidationError::StaleMap);
+    }
 
-	// Preview buffer still holds exactly the payload it was fingerprinted with (does not poll stop).
-	if (stop.stop_requested()) return fail(PreparedValidationError::Cancelled);
-	const auto fingerprint = prepared.preview.currentFingerprint();
-	if (!fingerprint || *fingerprint != prepared.preview.getFingerprint()) {
-		return fail(PreparedValidationError::InvalidPrepared);
-	}
+    // Preview buffer still holds exactly the payload it was fingerprinted with (does not poll stop).
+    if (stop.stop_requested()) {
+        return fail(PreparedValidationError::Cancelled);
+    }
+    const auto fingerprint = prepared.preview.currentFingerprint();
+    if (!fingerprint || *fingerprint != prepared.preview.getFingerprint()) {
+        return fail(PreparedValidationError::InvalidPrepared);
+    }
 
-	if (const auto plateau = checkPlateau(prepared, currentConfig); !plateau) return plateau;
-	if (prepared.plateau) {
-		auto upperConfig = currentConfig;
-		--upperConfig.region.z;
-		const auto upper = validatePreparedTerrain(map, *prepared.plateau, upperConfig, currentProfile, currentMask, stop);
-		if (!upper) return upper;
-	}
-	if (const auto cave = checkCave(prepared); !cave) return cave;
-	if (prepared.cave) {
-		auto lowerConfig = currentConfig;
-		++lowerConfig.region.z;
-		const auto lower = validatePreparedTerrain(map, *prepared.cave, lowerConfig, currentProfile, currentMask, stop);
-		if (!lower) return lower;
-	}
-	if (stop.stop_requested()) return fail(PreparedValidationError::Cancelled);
-	return {};
+    if (const auto plateau = checkPlateau(prepared, currentConfig); !plateau) {
+        return plateau;
+    }
+    if (prepared.plateau) {
+        auto upperConfig = currentConfig;
+        --upperConfig.region.z;
+        const auto upper = validatePreparedTerrain(map, *prepared.plateau, upperConfig, currentProfile, currentMask, stop);
+        if (!upper) {
+            return upper;
+        }
+    }
+    if (const auto cave = checkCave(prepared); !cave) {
+        return cave;
+    }
+    if (prepared.cave) {
+        auto lowerConfig = currentConfig;
+        ++lowerConfig.region.z;
+        const auto lower = validatePreparedTerrain(map, *prepared.cave, lowerConfig, currentProfile, currentMask, stop);
+        if (!lower) {
+            return lower;
+        }
+    }
+    if (stop.stop_requested()) {
+        return fail(PreparedValidationError::Cancelled);
+    }
+    return {};
 }
 
 PreparedValidationSteps validatePreparedTerrainSteps(
-	const Map& map, const PreparedTerrain& prepared, GenerationConfig currentConfig, const GroundProfile& currentProfile,
-	std::span<const uint8_t> currentMask, std::stop_token stop) {
-	using Clock = std::chrono::steady_clock;
-	constexpr auto slice = std::chrono::milliseconds(8);
-	if (const auto request = checkPreparedRequest(prepared, currentConfig, currentProfile, currentMask, stop); !request) {
-		co_return request;
-	}
-	const auto& snapshot = prepared.snapshot;
-	const auto revision = snapshot.input.mapRevision;
-	if (!snapshotHeaderMatchesMap(map, snapshot, revision)) co_return fail(PreparedValidationError::StaleMap);
-	auto deadline = Clock::now() + slice;
+    const Map& map, const PreparedTerrain& prepared, GenerationConfig currentConfig, const GroundProfile& currentProfile,
+    std::span<const uint8_t> currentMask, std::stop_token stop
+)
+{
+    using Clock = std::chrono::steady_clock;
+    constexpr auto slice = std::chrono::milliseconds(8);
+    if (const auto request = checkPreparedRequest(prepared, currentConfig, currentProfile, currentMask, stop); !request) {
+        co_return request;
+    }
+    const auto& snapshot = prepared.snapshot;
+    const auto revision = snapshot.input.mapRevision;
+    if (!snapshotHeaderMatchesMap(map, snapshot, revision)) {
+        co_return fail(PreparedValidationError::StaleMap);
+    }
+    auto deadline = Clock::now() + slice;
 
-	// Source map, a few rows at a time; the stamps are rechecked after every suspension.
-	constexpr uint32_t rowsPerCheck = 16;
-	for (uint32_t row = 0; row < snapshot.context.height; row += rowsPerCheck) {
-		if (Clock::now() >= deadline) {
-			co_await std::suspend_always {};
-			deadline = Clock::now() + slice;
-			if (stop.stop_requested()) co_return fail(PreparedValidationError::Cancelled);
-			if (!snapshotHeaderMatchesMap(map, snapshot, revision)) co_return fail(PreparedValidationError::StaleMap);
-		}
-		if (!snapshotRowsMatchMap(map, snapshot, row, rowsPerCheck)) co_return fail(PreparedValidationError::StaleMap);
-	}
+    // Source map, a few rows at a time; the stamps are rechecked after every suspension.
+    constexpr uint32_t rowsPerCheck = 16;
+    for (uint32_t row = 0; row < snapshot.context.height; row += rowsPerCheck) {
+        if (Clock::now() >= deadline) {
+            co_await std::suspend_always {};
+            deadline = Clock::now() + slice;
+            if (stop.stop_requested()) {
+                co_return fail(PreparedValidationError::Cancelled);
+            }
+            if (!snapshotHeaderMatchesMap(map, snapshot, revision)) {
+                co_return fail(PreparedValidationError::StaleMap);
+            }
+        }
+        if (!snapshotRowsMatchMap(map, snapshot, row, rowsPerCheck)) {
+            co_return fail(PreparedValidationError::StaleMap);
+        }
+    }
 
-	// Preview buffer against its fingerprint; continueFingerprint() rechecks the client revision itself.
-	auto scan = prepared.preview.beginFingerprint();
-	if (!scan) co_return fail(PreparedValidationError::InvalidPrepared);
-	while (scan->next < prepared.preview.getChanges().size()) {
-		if (Clock::now() >= deadline) {
-			co_await std::suspend_always {};
-			deadline = Clock::now() + slice;
-			if (stop.stop_requested()) co_return fail(PreparedValidationError::Cancelled);
-		}
-		if (!prepared.preview.continueFingerprint(*scan, 1024)) co_return fail(PreparedValidationError::InvalidPrepared);
-	}
-	if (scan->hash != prepared.preview.getFingerprint()) co_return fail(PreparedValidationError::InvalidPrepared);
+    // Preview buffer against its fingerprint; continueFingerprint() rechecks the client revision itself.
+    auto scan = prepared.preview.beginFingerprint();
+    if (!scan) {
+        co_return fail(PreparedValidationError::InvalidPrepared);
+    }
+    while (scan->next < prepared.preview.getChanges().size()) {
+        if (Clock::now() >= deadline) {
+            co_await std::suspend_always {};
+            deadline = Clock::now() + slice;
+            if (stop.stop_requested()) {
+                co_return fail(PreparedValidationError::Cancelled);
+            }
+        }
+        if (!prepared.preview.continueFingerprint(*scan, 1024)) {
+            co_return fail(PreparedValidationError::InvalidPrepared);
+        }
+    }
+    if (scan->hash != prepared.preview.getFingerprint()) {
+        co_return fail(PreparedValidationError::InvalidPrepared);
+    }
 
-	// Upper and lower floors, each as nested steps.
-	const auto floor = [&](const PreparedTerrain& level, GenerationConfig config) {
-		return validatePreparedTerrainSteps(map, level, config, currentProfile, currentMask, stop);
-	};
-	if (const auto plateau = checkPlateau(prepared, currentConfig); !plateau) co_return plateau;
-	if (prepared.plateau) {
-		auto upperConfig = currentConfig;
-		--upperConfig.region.z;
-		auto upper = floor(*prepared.plateau, upperConfig);
-		for (auto result = upper.advance();; result = upper.advance()) {
-			if (result) {
-				if (!*result) co_return *result;
-				break;
-			}
-			co_await std::suspend_always {};
-		}
-	}
-	if (const auto cave = checkCave(prepared); !cave) co_return cave;
-	if (prepared.cave) {
-		auto lowerConfig = currentConfig;
-		++lowerConfig.region.z;
-		auto lower = floor(*prepared.cave, lowerConfig);
-		for (auto result = lower.advance();; result = lower.advance()) {
-			if (result) {
-				if (!*result) co_return *result;
-				break;
-			}
-			co_await std::suspend_always {};
-		}
-	}
-	if (stop.stop_requested()) co_return fail(PreparedValidationError::Cancelled);
-	// Nothing changed since the first stamp check: the map revision and client revision are still the captured ones.
-	if (!snapshotHeaderMatchesMap(map, snapshot, revision)) co_return fail(PreparedValidationError::StaleMap);
-	co_return std::expected<void, PreparedValidationError> {};
+    // Upper and lower floors, each as nested steps.
+    const auto floor = [&](const PreparedTerrain& level, GenerationConfig config) {
+        return validatePreparedTerrainSteps(map, level, config, currentProfile, currentMask, stop);
+    };
+    if (const auto plateau = checkPlateau(prepared, currentConfig); !plateau) {
+        co_return plateau;
+    }
+    if (prepared.plateau) {
+        auto upperConfig = currentConfig;
+        --upperConfig.region.z;
+        auto upper = floor(*prepared.plateau, upperConfig);
+        for (auto result = upper.advance();; result = upper.advance()) {
+            if (result) {
+                if (!*result) {
+                    co_return *result;
+                }
+                break;
+            }
+            co_await std::suspend_always {};
+        }
+    }
+    if (const auto cave = checkCave(prepared); !cave) {
+        co_return cave;
+    }
+    if (prepared.cave) {
+        auto lowerConfig = currentConfig;
+        ++lowerConfig.region.z;
+        auto lower = floor(*prepared.cave, lowerConfig);
+        for (auto result = lower.advance();; result = lower.advance()) {
+            if (result) {
+                if (!*result) {
+                    co_return *result;
+                }
+                break;
+            }
+            co_await std::suspend_always {};
+        }
+    }
+    if (stop.stop_requested()) {
+        co_return fail(PreparedValidationError::Cancelled);
+    }
+    // Nothing changed since the first stamp check: the map revision and client revision are still the captured ones.
+    if (!snapshotHeaderMatchesMap(map, snapshot, revision)) {
+        co_return fail(PreparedValidationError::StaleMap);
+    }
+    co_return std::expected<void, PreparedValidationError> {};
 }
 
 } // namespace rme::procedural

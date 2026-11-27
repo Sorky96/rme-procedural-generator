@@ -64,7 +64,8 @@ std::expected<Editor*, TargetValidationError> validateSelectedTerrainTarget(
 // the synchronous functions directly before mutating.
 using TargetValidationSteps = PreparationSteps<std::expected<Editor*, TargetValidationError>>;
 TargetValidationSteps validateTerrainTargetSteps(
-	const PreparedTerrain& prepared, const GenerationSelection* selection, GenerationConfig currentConfig,
-	GroundProfile currentProfile, std::stop_token stop = {});
+    const PreparedTerrain& prepared, const GenerationSelection* selection, GenerationConfig currentConfig, GroundProfile currentProfile,
+    std::stop_token stop = {}
+);
 
 } // namespace rme::procedural
