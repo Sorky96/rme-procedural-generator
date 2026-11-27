@@ -45,4 +45,14 @@ std::expected<void, PreparedValidationError> validatePreparedTerrain(
 	const Map& map, const PreparedTerrain& prepared, const GenerationConfig& currentConfig,
 	const GroundProfile& currentProfile, std::span<const uint8_t> currentMask = {}, std::stop_token stop = {});
 
+// validatePreparedTerrain() with the source-map and preview scans spread over GUI-thread steps of about 8 ms (I74).
+// Every resume rechecks the map and client revision stamps before reading the map, and the last step checks them
+// again, so a change while suspended fails with StaleMap or StaleAssets. map, prepared, currentProfile and
+// currentMask are borrowed until the steps finish or are destroyed; a caller that may lose the map (an editor
+// closing between steps) must check its target before every resume, as validateTerrainTargetSteps() does.
+using PreparedValidationSteps = PreparationSteps<std::expected<void, PreparedValidationError>>;
+PreparedValidationSteps validatePreparedTerrainSteps(
+	const Map& map, const PreparedTerrain& prepared, GenerationConfig currentConfig, const GroundProfile& currentProfile,
+	std::span<const uint8_t> currentMask, std::stop_token stop = {});
+
 } // namespace rme::procedural

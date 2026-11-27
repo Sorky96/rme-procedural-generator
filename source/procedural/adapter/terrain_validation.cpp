@@ -5,6 +5,8 @@
 
 #include "app/managers/version_manager.h"
 
+#include <chrono>
+#include <coroutine>
 #include <string_view>
 #include <wx/thread.h>
 
@@ -155,6 +157,80 @@ std::expected<void, PreparedValidationError> validatePreparedTerrain(
 	}
 	if (stop.stop_requested()) return fail(PreparedValidationError::Cancelled);
 	return {};
+}
+
+PreparedValidationSteps validatePreparedTerrainSteps(
+	const Map& map, const PreparedTerrain& prepared, GenerationConfig currentConfig, const GroundProfile& currentProfile,
+	std::span<const uint8_t> currentMask, std::stop_token stop) {
+	using Clock = std::chrono::steady_clock;
+	constexpr auto slice = std::chrono::milliseconds(8);
+	if (const auto request = checkPreparedRequest(prepared, currentConfig, currentProfile, currentMask, stop); !request) {
+		co_return request;
+	}
+	const auto& snapshot = prepared.snapshot;
+	const auto revision = snapshot.input.mapRevision;
+	if (!snapshotHeaderMatchesMap(map, snapshot, revision)) co_return fail(PreparedValidationError::StaleMap);
+	auto deadline = Clock::now() + slice;
+
+	// Source map, a few rows at a time; the stamps are rechecked after every suspension.
+	constexpr uint32_t rowsPerCheck = 16;
+	for (uint32_t row = 0; row < snapshot.context.height; row += rowsPerCheck) {
+		if (Clock::now() >= deadline) {
+			co_await std::suspend_always {};
+			deadline = Clock::now() + slice;
+			if (stop.stop_requested()) co_return fail(PreparedValidationError::Cancelled);
+			if (!snapshotHeaderMatchesMap(map, snapshot, revision)) co_return fail(PreparedValidationError::StaleMap);
+		}
+		if (!snapshotRowsMatchMap(map, snapshot, row, rowsPerCheck)) co_return fail(PreparedValidationError::StaleMap);
+	}
+
+	// Preview buffer against its fingerprint; continueFingerprint() rechecks the client revision itself.
+	auto scan = prepared.preview.beginFingerprint();
+	if (!scan) co_return fail(PreparedValidationError::InvalidPrepared);
+	while (scan->next < prepared.preview.getChanges().size()) {
+		if (Clock::now() >= deadline) {
+			co_await std::suspend_always {};
+			deadline = Clock::now() + slice;
+			if (stop.stop_requested()) co_return fail(PreparedValidationError::Cancelled);
+		}
+		if (!prepared.preview.continueFingerprint(*scan, 1024)) co_return fail(PreparedValidationError::InvalidPrepared);
+	}
+	if (scan->hash != prepared.preview.getFingerprint()) co_return fail(PreparedValidationError::InvalidPrepared);
+
+	// Upper and lower floors, each as nested steps.
+	const auto floor = [&](const PreparedTerrain& level, GenerationConfig config) {
+		return validatePreparedTerrainSteps(map, level, config, currentProfile, currentMask, stop);
+	};
+	if (const auto plateau = checkPlateau(prepared, currentConfig); !plateau) co_return plateau;
+	if (prepared.plateau) {
+		auto upperConfig = currentConfig;
+		--upperConfig.region.z;
+		auto upper = floor(*prepared.plateau, upperConfig);
+		for (auto result = upper.advance();; result = upper.advance()) {
+			if (result) {
+				if (!*result) co_return *result;
+				break;
+			}
+			co_await std::suspend_always {};
+		}
+	}
+	if (const auto cave = checkCave(prepared); !cave) co_return cave;
+	if (prepared.cave) {
+		auto lowerConfig = currentConfig;
+		++lowerConfig.region.z;
+		auto lower = floor(*prepared.cave, lowerConfig);
+		for (auto result = lower.advance();; result = lower.advance()) {
+			if (result) {
+				if (!*result) co_return *result;
+				break;
+			}
+			co_await std::suspend_always {};
+		}
+	}
+	if (stop.stop_requested()) co_return fail(PreparedValidationError::Cancelled);
+	// Nothing changed since the first stamp check: the map revision and client revision are still the captured ones.
+	if (!snapshotHeaderMatchesMap(map, snapshot, revision)) co_return fail(PreparedValidationError::StaleMap);
+	co_return std::expected<void, PreparedValidationError> {};
 }
 
 } // namespace rme::procedural
