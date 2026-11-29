@@ -961,27 +961,44 @@ void exactSelectionFailures(std::ostream& report) {
 	report << "EXACT_SELECTION_FAILURES_PASS\t1\n";
 }
 
-// I75 fixes: the stepped validation sees a register edit that does not advance the map revision, made while it is
-// suspended, on a row it has already compared.
+// G8 closing fixes: the stepped validation sees a register edit that does not advance the map revision, made while it
+// is suspended after every row was compared (before its last step), so only the register recheck can see it.
 void steppedValidationRegisters(std::ostream& report)
 {
-    Map map;
-    map.initializeEmpty();
-    const auto* grass = g_brushes.getBrush("grass")->as<GroundBrush>();
-    map.createTile(198, 200, 7)->ground = Item::Create(grass->getBorderItems().front().id);
-    const GenerationConfig config {{200, 200, 7, 8, 8}, 1729, 1, 0, 0};
-    std::vector<uint8_t> mask(64, 1);
-    auto prepared = prepareTerrain(map, config, profile, preparationBudget, mask);
-    check(bool(prepared), "Stepped validation fixture failed");
-    auto unchanged = validatePreparedTerrainSteps(map, *prepared, config, profile, mask).finish();
-    check(bool(unchanged), "Stepped validation refused an unchanged map");
-    auto steps = validatePreparedTerrainSteps(map, *prepared, config, profile, mask);
-    check(!steps.advance(), "Stepped validation finished without a step");
-    const auto revision = map.getChangeTracker().getGeneration();
-    map.waypoints.addWaypoint(std::make_unique<Waypoint>("I75 Waypoint", Position(198, 200, 7)));
-    check(map.getChangeTracker().getGeneration() == revision, "The fixture edit advanced the map revision");
-    const auto result = steps.finish();
-    check(!result && result.error() == PreparedValidationError::StaleMap, "Stepped validation missed a waypoint added while suspended");
+    const auto scenario = [](const char* name, const auto& edit) {
+        Map map;
+        map.initializeEmpty();
+        const auto* grass = g_brushes.getBrush("grass")->as<GroundBrush>();
+        map.createTile(198, 200, 7)->ground = Item::Create(grass->getBorderItems().front().id);
+        map.waypoints.addWaypoint(std::make_unique<Waypoint>("G8 Kept", Position(198, 200, 7)));
+        const GenerationConfig config {{200, 200, 7, 8, 8}, 1729, 1, 0, 0};
+        std::vector<uint8_t> mask(64, 1);
+        auto prepared = prepareTerrain(map, config, profile, preparationBudget, mask);
+        check(bool(prepared), "Stepped validation fixture failed");
+        // A small area never reaches a slice deadline, so the number of steps is fixed.
+        size_t count = 0;
+        auto unchanged = validatePreparedTerrainSteps(map, *prepared, config, profile, mask);
+        auto outcome = unchanged.advance();
+        for (; !outcome; outcome = unchanged.advance()) {
+            ++count;
+        }
+        check(*outcome && count >= 2, "Stepped validation refused an unchanged map");
+        auto steps = validatePreparedTerrainSteps(map, *prepared, config, profile, mask);
+        for (size_t step = 0; step < count; ++step) {
+            check(!steps.advance(), "Stepped validation finished early");
+        }
+        const auto revision = map.getChangeTracker().getGeneration();
+        edit(map);
+        check(map.getChangeTracker().getGeneration() == revision, "The fixture edit advanced the map revision");
+        const auto result = steps.finish();
+        check(!result && result.error() == PreparedValidationError::StaleMap, name);
+    };
+    scenario("Stepped validation missed a waypoint added while suspended", [](Map& map) {
+        map.waypoints.addWaypoint(std::make_unique<Waypoint>("G8 Added", Position(198, 200, 7)));
+    });
+    scenario("Stepped validation missed a waypoint replaced in place while suspended", [](Map& map) {
+        map.waypoints.addWaypoint(std::make_unique<Waypoint>("G8 Kept", Position(198, 200, 7)));
+    });
     report << "stepped_validation_registers PASS\n";
 }
 

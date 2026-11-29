@@ -48,10 +48,16 @@ std::expected<void, PreparedValidationError> validatePreparedTerrain(
 // validatePreparedTerrain() with the source-map and preview scans spread over GUI-thread steps of about 8 ms (I74).
 // Every resume rechecks the map and client revision stamps before reading the map, and the last step checks them
 // again, so a change while suspended fails with StaleMap or StaleAssets. Edits that do not advance the map revision
-// (adding a waypoint to an existing tile) are seen through a fingerprint of the waypoint, town, house exit and spawn
-// registers, compared after every resume. map, prepared, currentProfile and
+// (adding a waypoint to an existing tile) are seen through locationRegistersFingerprint(), compared after every resume;
+// it covers the whole map, so such an edit far from the area also refuses (conservative). The item catalog is
+// fingerprinted as the first and the last step. map, prepared, currentProfile and
 // currentMask are borrowed until the steps finish or are destroyed; a caller that may lose the map (an editor
 // closing between steps) must check its target before every resume, as validateTerrainTargetSteps() does.
+// Waypoints, towns, house exits and spawns of the whole map with the location counts at their positions and the spawn
+// radii; it changes with edits that do not advance the map revision. O(register entries), GUI thread only. FNV-1a: a
+// consistency check, not protection against forgery.
+uint64_t locationRegistersFingerprint(const Map& map) noexcept;
+
 using PreparedValidationSteps = PreparationSteps<std::expected<void, PreparedValidationError>>;
 PreparedValidationSteps validatePreparedTerrainSteps(
     const Map& map, const PreparedTerrain& prepared, GenerationConfig currentConfig, const GroundProfile& currentProfile,

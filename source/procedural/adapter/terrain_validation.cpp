@@ -151,8 +151,8 @@ std::expected<void, PreparedValidationError> checkCave(const PreparedTerrain& pr
     return {};
 }
 
-// Waypoints, towns, house exits and spawn centres of the whole map. Some of their edits do not advance the map
-// revision, so the stepped validation compares this between steps (FNV-1a; a consistency check, not a security one).
+} // namespace
+
 uint64_t locationRegistersFingerprint(const Map& map) noexcept
 {
     uint64_t hash = 0xcbf29ce484222325ULL;
@@ -170,25 +170,32 @@ uint64_t locationRegistersFingerprint(const Map& map) noexcept
             add(uint8_t(c));
         }
         addPosition(waypoint->pos);
+        const auto* location = map.getTileL(waypoint->pos);
+        add(location ? location->getWaypointCount() : 0);
     }
     add(0x1);
     for (const auto& [id, town] : map.towns) {
         add(id);
         addPosition(town->getTemplePosition());
+        const auto* location = map.getTileL(town->getTemplePosition());
+        add(location ? location->getTownCount() : 0);
     }
     add(0x2);
     for (const auto& [id, house] : map.houses) {
         add(id);
         addPosition(house->getExit());
+        const auto* location = map.getTileL(house->getExit());
+        const auto* exits = location ? location->getHouseExits() : nullptr;
+        add(exits ? exits->size() : 0);
     }
     add(0x3);
     for (const auto& position : map.spawns) {
         addPosition(position);
+        const auto* tile = map.getTile(position);
+        add(tile && tile->spawn ? uint64_t(uint32_t(tile->spawn->getSize())) : 0);
     }
     return hash;
 }
-
-} // namespace
 
 std::expected<void, PreparedValidationError> validatePreparedTerrain(
     const Map& map, const PreparedTerrain& prepared, const GenerationConfig& currentConfig, const GroundProfile& currentProfile,
@@ -255,27 +262,77 @@ PreparedValidationSteps validatePreparedTerrainSteps(
     std::span<const uint8_t> currentMask, std::stop_token stop
 )
 {
-    // The catalog fingerprint costs about 12 ms whatever the area size (I75 fixes), so it is one step of its own,
-    // shared by every floor instead of computed per floor.
-    const auto assets = fingerprintGenerationAssets(stop);
-    if (!assets) {
-        co_return fail(
-            assets.error() == AssetFingerprintError::Cancelled ? PreparedValidationError::Cancelled : PreparedValidationError::StaleAssets
-        );
+    if (!wxIsMainThread()) {
+        co_return fail(PreparedValidationError::WrongThread);
     }
+    if (stop.stop_requested()) {
+        co_return fail(PreparedValidationError::Cancelled);
+    }
+    if (!g_version.IsVersionLoaded() || !g_version.getLoadedVersion()) {
+        co_return fail(PreparedValidationError::NoClient);
+    }
+    const auto catalog = [&]() -> std::expected<uint64_t, PreparedValidationError> {
+        const auto assets = fingerprintGenerationAssets(stop);
+        if (!assets) {
+            return fail(
+                assets.error() == AssetFingerprintError::Cancelled ? PreparedValidationError::Cancelled
+                                                                   : PreparedValidationError::StaleAssets
+            );
+        }
+        return *assets;
+    };
+    // The catalog fingerprint costs about 12 ms whatever the area size, so it is a step of its own, shared by every
+    // floor, and computed again as the last step: an edit while suspended that leaves the asset epoch unchanged is seen
+    // there.
+    const auto assets = catalog();
+    if (!assets) {
+        co_return fail(assets.error());
+    }
+    const auto& snapshot = prepared.snapshot;
+    // After every resume, before any register or row is read: stop, then the map and client stamps, then the registers
+    // (rows compared before a suspension are not compared again, and some register edits do not advance the revision).
+    const auto resumed = [&](std::optional<uint64_t> locations) -> std::expected<void, PreparedValidationError> {
+        if (stop.stop_requested()) {
+            return fail(PreparedValidationError::Cancelled);
+        }
+        if (!snapshotHeaderMatchesMap(map, snapshot, snapshot.input.mapRevision)) {
+            return fail(PreparedValidationError::StaleMap);
+        }
+        if (locations && locationRegistersFingerprint(map) != *locations) {
+            return fail(PreparedValidationError::StaleMap);
+        }
+        return {};
+    };
     co_await std::suspend_always {};
-    // The rows compared before a suspension are not compared again; a register edit while suspended is seen here.
+    if (const auto stamps = resumed(std::nullopt); !stamps) {
+        co_return stamps;
+    }
     const auto locations = locationRegistersFingerprint(map);
     auto floors = floorSteps(map, prepared, currentConfig, currentProfile, currentMask, stop, *assets);
     for (auto result = floors.advance();; result = floors.advance()) {
         if (result) {
-            co_return *result;
+            if (!*result) {
+                co_return *result;
+            }
+            break;
         }
         co_await std::suspend_always {};
-        if (locationRegistersFingerprint(map) != locations) {
-            co_return fail(PreparedValidationError::StaleMap);
+        if (const auto stamps = resumed(locations); !stamps) {
+            co_return stamps;
         }
     }
+    co_await std::suspend_always {};
+    if (const auto stamps = resumed(locations); !stamps) {
+        co_return stamps;
+    }
+    const auto again = catalog();
+    if (!again) {
+        co_return fail(again.error());
+    }
+    if (*again != *assets) {
+        co_return fail(PreparedValidationError::StaleAssets);
+    }
+    co_return std::expected<void, PreparedValidationError> {};
 }
 
 static PreparedValidationSteps floorSteps(
