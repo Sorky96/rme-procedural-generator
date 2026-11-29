@@ -55,7 +55,7 @@ jobs:
             -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl `
             "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows -DVCPKG_HOST_TRIPLET=x64-windows `
-            "-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /GR /EHsc /Zi" "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/DEBUG /OPT:REF /OPT:ICF"
+            "-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG /Zi" "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/DEBUG /OPT:REF /OPT:ICF"
 
       - name: Save vcpkg binary cache
         if: steps.vcpkg-cache.outputs.cache-hit != 'true'
@@ -80,16 +80,7 @@ jobs:
         run: |
           $cdb = "${env:ProgramFiles(x86)}/Windows Kits/10/Debuggers/x64/cdb.exe"
           $exe = (Get-ChildItem build-ninja -Recurse -Filter test_procedural_reachability.exe | Select-Object -First 1).FullName
-          & $cdb -g -G -lines -c "r; kpn 40; ub @rip L60; u @rip L10; q" $exe
-          New-Item -ItemType Directory -Force crash | Out-Null
-          Copy-Item $exe, ($exe -replace '\.exe$', '.pdb') crash/
-
-      - name: Temporary crash binaries
-        if: failure()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: reachability-crash
-          path: crash/
+          & $cdb -g -G -lines -c ".ecxr; kpn 40; dv /t; q" $exe
 
       - name: Zip the editor and runtime files
         run: |
