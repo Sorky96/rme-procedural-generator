@@ -66,8 +66,7 @@ namespace {
 
     bool insideArea(const Position& position, const Position& origin)
     {
-        return position.x >= origin.x && position.x < origin.x + side && position.y >= origin.y
-            && position.y < origin.y + side;
+        return position.x >= origin.x && position.x < origin.x + side && position.y >= origin.y && position.y < origin.y + side;
     }
 
     // Every tile outside the generated area must be the same in the saved file as in the untouched server map.
