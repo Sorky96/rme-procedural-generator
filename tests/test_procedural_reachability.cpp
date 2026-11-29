@@ -977,6 +977,7 @@ void testImpassableRock() {
 }
 
 int main() {
+    std::cout << std::unitbuf; // A crash still shows the last section reached.
     testImpassableRock();
     testFinalMaskRepair();
     testRepairPaths();
