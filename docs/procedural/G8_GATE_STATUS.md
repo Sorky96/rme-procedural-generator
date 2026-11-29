@@ -114,4 +114,14 @@ Items are top-level items without ground; container contents are not counted (th
 - **S2 loader part PASS**: no load errors, identical tile, ground and item counts on every floor.
 - **S2 client part PASS** (2026-11-29, checked by the user): the BlackTek server started with `generated.otbm` as `forgotten.otbm`, and the 10.98 client showed the area at the visit points (ground, no items, nearest the area centre): surface 860, 260, 7; cave 860, 320, 8; upper storey 944, 266, 6. A first start failed only because the copied file was named `forgotten.otbm.otbm`.
 
+Review (Codex, medium) and fixes (`114bebe`, `886391c`, `7d536fb`):
+
+- The free-area scan covered two offset 500x500 squares and missed two corners of the 10-tile margin; it now scans the whole 520x520 square on floors 0-15. The rerun found the same origin 610, 10.
+- `ROUNDTRIP_PASS` now also requires every tile outside the generated area of the reopened `generated.otbm` to equal a fresh load of the server map copy, in both directions (before, only the total tile count was compared).
+- The BlackTek runner takes the RME report (`--expect`), refuses a different region, fails on loader stderr output and compares every floor, printing `G8_BLACKTEK_MATCH`.
+- Companion staging copies only `<map>-*.xml` files, so a directory with the map prefix (possibly holding the output) is never copied; the private marker is checked before the report file is opened.
+- Not changed: companion names. RME takes the house, spawn and zone file names from the map header, so the renamed copy `source.otbm` still finds them.
+- Rerun: G8_OTS_EXPORT_PASS (same origin, counts and visit points), G8_BLACKTEK_MATCH, empty loader stderr.
+- Still not compared: house, spawn, town and zone records as records (only through tiles), and BlackTek content per coordinate (counts only).
+
 Not verified: a full walk of the area in the client; server start-up beyond the map loader (spawns, houses, zones activation, database); whether the visit points are reachable on foot from each other (they were picked as plain ground, not by path); other seeds and areas.
