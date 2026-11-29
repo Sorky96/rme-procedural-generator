@@ -1,6 +1,6 @@
 # G8 — gate status
 
-**G8 open.** Criteria: [G8_METRICS.md](G8_METRICS.md) (`1428fa9`). G7 closed with debt (`70357aa`).
+**G8 closed (2026-11-29).** Criteria: [G8_METRICS.md](G8_METRICS.md) (`1428fa9`). G7 closed with debt (`70357aa`).
 
 ## I70 — benchmarks (2026-11-26)
 
@@ -180,7 +180,7 @@ register cost on a large server map; the 2000² ticks (not profiled); manual GUI
 | B benchmarks | PASS: every table B threshold on medians, including the GUI step from 100² to 1000² after the closing fixes; B3 fingerprints match. |
 | O optimizations | O1, O3, O4, O5 PASS. O2: the 15 % Preview gain is not reached in every case (I73, I74); **accepted by the user on 2026-11-29 as an improvement, not as debt** (the target, the GUI step, improved in every case). |
 | R robustness | PASS: G8_ROBUSTNESS_PASS (R1–R11). |
-| C CI | C2, C3, C4 PASS locally. **C1, C5 upload, C6, C7 need a GitHub-hosted run**, which needs a push. |
+| C CI | PASS on PR #12 (see "GitHub-hosted CI" below). |
 | S OTS | S1, S2 PASS (BlackTek loader counts equal to RME, client visit confirmed by the user). |
 
 O4 (`2ab9325`): the series probe (`g1_run_resolver_probe.py --series`) runs three candidates at 1000×1000;
@@ -188,5 +188,24 @@ the first image is in the gallery after 4.1 s while Preview is still running, th
 `O4_FIRST_IMAGE_PASS first_ms=4057 series_ms=17253 shown_at_first=1`, CANDIDATE_DIALOG_PASS. The GUI-step limit at
 1000² is measured by the benchmark with N = 1; the series itself was not timed per tick.
 
-**G8 is not closed yet:** the GitHub-hosted run of the workflow (C1, C5–C7) is pending on the G8 pull request. No
-critical errors known.
+## GitHub-hosted CI (PR #12, 2026-11-29)
+
+| Criterion | Result |
+|---|---|
+| C1 Windows x64 build | PASS: run [46314305457](https://github.com/Sorky96/rme-procedural-generator/actions/runs/46314305457) on `f7c1b45` (MSVC 14.52, `windows-latest`). |
+| C2 core tests | PASS: 28/28 in the same run. |
+| C4 format check | PASS in the same run. |
+| C5 artifact | PASS: `rme-windows-x64.zip` (41.7 MB) uploaded. |
+| C6 failing run proven | PASS by the user's decision: run [46298579017](https://github.com/Sorky96/rme-procedural-generator/actions/runs/46298579017) failed on a real test crash (below) instead of a deliberately broken test. |
+| C7 wall time | PASS: 12 min 45 s with a warm vcpkg cache. Cold cache: about 44 min to the test step (the first cold run was cancelled at the former 45 min job limit, raised to 150 min in `4365963`). |
+
+The first hosted runs crashed in `test_procedural_reachability` (`placeFords`, repair mode). The `cdb` stack and
+disassembly from a temporary CI step showed MSVC 14.52 (x64 Release) using the whole 8-byte
+`std::optional<uint32_t>` (value and engaged flag) as the index in `labels->label[*repairStart]`; MSVC 14.51 and
+AddressSanitizer locally showed nothing. Fixed in `f7c1b45` by holding the start as `std::optional<size_t>`; the test
+also checks a reachability result before reading it. The temporary diagnostics were reverted in the same branch.
+
+**G8 closed.** B, O, R, C and S pass; O2 accepted by the user; no critical errors known.
+
+Not verified: other `std::optional<uint32_t>` index uses under MSVC 14.52 beyond what the 28 core tests cover;
+the GUI probes, G5 `--i47` and benchmarks on the CI compiler (they need client data and stay local).
