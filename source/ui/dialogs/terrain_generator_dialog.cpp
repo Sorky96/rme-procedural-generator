@@ -2277,6 +2277,12 @@ void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
         return;
     }
     try {
+        if (completing_ && completing_->validated) {
+            auto completing = std::move(*completing_);
+            completing_.reset();
+            FinishCandidate(completing.result, completing.request);
+            return;
+        }
         if (validation_steps_) {
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(16);
             auto valid = validation_steps_->advance();
@@ -2288,15 +2294,14 @@ void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
                 return;
             }
             validation_steps_.reset();
-            auto completing = std::move(*completing_);
-            completing_.reset();
             if (!*valid) {
                 ReleasePreview();
                 UpdateControlStates();
                 SetStatus(describe(valid->error()), true);
                 return;
             }
-            FinishCandidate(completing.result, completing.request);
+            completing_->validated = true;
+            SchedulePreviewTick();
             return;
         }
         // A Windows timer tick comes about 15 ms after it is asked for, longer than one 8 ms step, so one tick runs

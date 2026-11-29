@@ -85,7 +85,7 @@ private:
     // True while a result is prepared or validated in steps.
     bool PreviewRunning() const
     {
-        return preview_steps_ || validation_steps_;
+        return preview_steps_ || validation_steps_ || completing_;
     }
     void FinishCandidate(rme::procedural::PreparedTerrain& result, const Request& request);
     bool CandidateAllowed() const;
@@ -233,6 +233,7 @@ private:
     struct Completing {
         rme::procedural::PreparedTerrain result;
         Request request;
+        bool validated = false; // FinishCandidate runs in the next tick, apart from the last validation step.
     };
     std::optional<Completing> completing_;
     std::optional<rme::procedural::TargetValidationSteps> validation_steps_;
