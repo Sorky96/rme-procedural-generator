@@ -18,6 +18,7 @@
 #include <wx/module.h>
 #include <chrono>
 #include <thread>
+#include <optional>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -206,6 +207,53 @@ void oneRun(uint32_t count,const char* policy,std::ostream& report, const char* 
     report<<"CANDIDATE_DIALOG_PLACE_UNDO_REDO_PASS N="<<count<<" policy="<<policy<<" selected="<<target<<" seed="<<seed<<'\n';
     d->Destroy();editor.map.clearChanges();g_gui.CloseCurrentEditor();
 }
+// G8 O4: at 1000x1000 the first candidate image is in the gallery while the series is still running.
+void firstImageBeforeSeriesEnd(std::ostream& report)
+{
+    constexpr int count = 3;
+    check(g_gui.NewMap(), "New private map");
+    auto& editor = *g_gui.GetCurrentEditor();
+    const auto revision = editor.map.getChangeTracker().getGeneration();
+    auto* d = new TerrainGeneratorDialog(g_gui.root);
+    auto& style = control<wxChoice>(*d, "terrain-style");
+    style.SetSelection(1);
+    changed(style);
+    auto& n = control<wxSpinCtrl>(*d, "terrain-candidate-count");
+    n.SetValue(count);
+    changed(n, wxEVT_TEXT);
+    control<wxSpinCtrl>(*d, "terrain-width").SetValue(1000);
+    control<wxSpinCtrl>(*d, "terrain-height").SetValue(1000);
+    control<wxTextCtrl>(*d, "terrain-seed").ChangeValue("1729");
+    d->Show();
+    auto& list = control<wxListCtrl>(*d, "terrain-candidates");
+    auto& preview = control<wxButton>(*d, "terrain-preview");
+    const auto started = std::chrono::steady_clock::now();
+    click(*d, "terrain-preview");
+    const auto end = started + std::chrono::seconds(600);
+    std::optional<std::chrono::steady_clock::duration> first;
+    bool runningAtFirst = false;
+    int shownAtFirst = 0;
+    while (!preview.IsEnabled()) {
+        check(std::chrono::steady_clock::now() < end, "O4 series timed out");
+        if (!first && list.GetItemCount() > 0) {
+            first = std::chrono::steady_clock::now() - started;
+            runningAtFirst = !preview.IsEnabled();
+            shownAtFirst = list.GetItemCount();
+        }
+        wxYieldIfNeeded();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const auto total = std::chrono::steady_clock::now() - started;
+    check(list.GetItemCount() == count, "O4 incomplete gallery: " + control<wxStaticText>(*d, "terrain-status").GetLabel().ToStdString());
+    check(first && runningAtFirst && shownAtFirst < count, "O4 first candidate image only appeared when the series finished");
+    unchanged(editor, revision);
+    const auto ms = [](auto duration) { return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count(); };
+    report << "O4_FIRST_IMAGE_PASS\tfirst_ms=" << ms(*first) << "\tseries_ms=" << ms(total) << "\tshown_at_first=" << shownAtFirst << '\n';
+    d->Destroy();
+    editor.map.clearChanges();
+    g_gui.CloseCurrentEditor();
+}
+
 void safety(std::ostream& report) {
     check(g_gui.NewMap(), "Safety map");
     auto& editor = *g_gui.GetCurrentEditor();
@@ -384,6 +432,7 @@ void run() {
         safety(report);
         hardFailure(report);
         copyGuard(report);
+        firstImageBeforeSeriesEnd(report);
         report<<"CANDIDATE_DIALOG_PASS\n";report.close();
         wxTheApp->CallAfter([]{g_gui.root->Close();});
     }catch(const std::exception& e){report<<"FAILED\t"<<e.what()<<'\n';report.close();std::_Exit(9);}
