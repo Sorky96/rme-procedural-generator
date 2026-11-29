@@ -4,6 +4,7 @@
 #include "procedural/adapter/ground_resolver.h"
 
 #include "app/managers/version_manager.h"
+#include "map/map.h"
 
 #include <wx/thread.h>
 #include <chrono>
@@ -155,6 +156,43 @@ PreparedValidationSteps floorSteps(
     std::span<const uint8_t> currentMask, std::stop_token stop, uint64_t currentAssets
 );
 
+// Waypoints, towns, house exits and spawn centres of the whole map. Some of their edits do not advance the map
+// revision, so the stepped validation compares this between steps (FNV-1a; a consistency check, not a security one).
+uint64_t locationRegistersFingerprint(const Map& map) noexcept
+{
+    uint64_t hash = 0xcbf29ce484222325ULL;
+    const auto add = [&](uint64_t value) {
+        for (int i = 0; i < 8; ++i) {
+            hash = (hash ^ ((value >> (8 * i)) & 0xff)) * 0x100000001b3ULL;
+        }
+    };
+    const auto addPosition = [&](const Position& position) {
+        add((uint64_t(uint32_t(position.x)) << 32) | uint32_t(position.y));
+        add(uint64_t(position.z));
+    };
+    for (const auto& [name, waypoint] : map.waypoints.waypoints) {
+        for (const char c : name) {
+            add(uint8_t(c));
+        }
+        addPosition(waypoint->pos);
+    }
+    add(0x1);
+    for (const auto& [id, town] : map.towns) {
+        add(id);
+        addPosition(town->getTemplePosition());
+    }
+    add(0x2);
+    for (const auto& [id, house] : map.houses) {
+        add(id);
+        addPosition(house->getExit());
+    }
+    add(0x3);
+    for (const auto& position : map.spawns) {
+        addPosition(position);
+    }
+    return hash;
+}
+
 } // namespace
 
 std::expected<void, PreparedValidationError> validatePreparedTerrain(
@@ -226,12 +264,17 @@ PreparedValidationSteps validatePreparedTerrainSteps(
         );
     }
     co_await std::suspend_always {};
+    // The rows compared before a suspension are not compared again; a register edit while suspended is seen here.
+    const auto locations = locationRegistersFingerprint(map);
     auto floors = floorSteps(map, prepared, currentConfig, currentProfile, currentMask, stop, *assets);
     for (auto result = floors.advance();; result = floors.advance()) {
         if (result) {
             co_return *result;
         }
         co_await std::suspend_always {};
+        if (locationRegistersFingerprint(map) != locations) {
+            co_return fail(PreparedValidationError::StaleMap);
+        }
     }
 }
 
