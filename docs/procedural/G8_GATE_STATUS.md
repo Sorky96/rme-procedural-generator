@@ -136,9 +136,52 @@ Not verified: a full walk of the area in the client; server start-up beyond the 
    existing tile) were missed on rows compared before a suspension. The validation now fingerprints the waypoint, town,
    house exit and spawn registers when it starts and compares them after every resume; new probe case
    `stepped_validation_registers` (suspend, add a waypoint, expect StaleMap).
-3. Rerun: SUITE_PASS (with Commit and Surface probes, `stepped_validation_registers PASS`), LEARNING_DIALOG_PASS, G5
+3. Rerun: SUITE_PASS (with Commit and Surface probes), LEARNING_DIALOG_PASS, G5
    `--i47` 16/16 logs identical to I74, benchmark all runs PASS with B3 fingerprints matching, changed-line format check
    PASS, `ctest -R ^test_procedural_` 28/28, G8_ROBUSTNESS_PASS.
 
+Correction: the first record of this section listed `stepped_validation_registers PASS` under the suite. That string
+came from the compiled probe object, not from a run: the case is in the `--preview` probe, which the suite does not run.
+It was run for the review fixes below.
+
+Review (Codex, medium), 6 findings, and fixes (`4361811`, `e38b45b`):
+
+- The catalog fingerprint could be stale after its own step: an item edit that leaves the asset epoch unchanged while
+  the validation is suspended was not seen. It is now computed again as the last step and must equal the first. A
+  catalog change during a preview build is seen there too, since the validation compares with the fingerprint the
+  preview stored.
+- The register fingerprint missed a waypoint replaced in place (same name and position; the tile count still rises)
+  and a spawn radius edit. It now also covers the location counts at register positions and the spawn radii.
+- `FinishCandidate` runs a tick after the validation; a register edit in between was not seen (`SeriesCurrent()` checks
+  revisions only). The dialog keeps the register fingerprint from the validation start and compares it first.
+- The probe added its waypoint before any row was compared, so the row scan alone caught it. It now suspends before
+  the last step, after every row was compared, and also replaces a waypoint in place. With the register comparison
+  disabled the probe fails ("Stepped validation missed a waypoint added while suspended"); restored, `--preview` probe
+  PASS with `stepped_validation_registers PASS`.
+- `WrongThread` and `NoClient` are reported again (they had become `StaleAssets`); every resume checks stop and the map
+  and client stamps before the registers.
+- Not changed: the register fingerprint covers the whole map, so a register edit far from the area also refuses the
+  candidate (conservative; the user generates again). Its cost is O(register entries) per resume, not measured on a
+  large server map.
+
+Rerun after the review fixes: SUITE_PASS, `--preview` probe PASS, LEARNING_DIALOG_PASS, G5 `--i47` 16/16 logs
+identical to I74, `ctest -R ^test_procedural_` 28/28, G8_ROBUSTNESS_PASS, format check PASS, benchmark
+`scratchpad/g8r2-bench` all runs PASS with B3 fingerprints matching. GUI step medians: M06 27 ms, 100² one 26, 100²
+several 27, 500² one 31, 500² several 33 (limit 50); 1000² one 75, 1000² several 72 (limit 100; largest single run
+90 ms); 2000² one run 289 / 314 ms, recorded. The extra catalog step costs about 10 ms back at 100² and M06.
+
 Not verified: a register edit outside those four registers that does not advance the revision (none known); the
-2000² ticks (not profiled); manual GUI use.
+register cost on a large server map; the 2000² ticks (not profiled); manual GUI use.
+
+## Gate summary (2026-11-29)
+
+| Area | Result |
+|---|---|
+| B benchmarks | PASS: every table B threshold on medians, including the GUI step from 100² to 1000² after the closing fixes; B3 fingerprints match. |
+| O optimizations | O1, O3, O5 PASS. **O2 FAIL, recorded deviation** (I73, I74: Preview gains below 15 % in some cases). O4: first candidate image before an N > 1 series finishes not checked. |
+| R robustness | PASS: G8_ROBUSTNESS_PASS (R1–R11). |
+| C CI | C2, C3, C4 PASS locally. **C1, C5 upload, C6, C7 need a GitHub-hosted run**, which needs a push. |
+| S OTS | S1, S2 PASS (BlackTek loader counts equal to RME, client visit confirmed by the user). |
+
+**G8 is not closed.** Open for the user's decision: a GitHub run of the workflow (C1, C5–C7), possible only after a
+push or a PR; accepting O2 as a deviation (close with debt) or not; O4 unchecked. No critical errors known.

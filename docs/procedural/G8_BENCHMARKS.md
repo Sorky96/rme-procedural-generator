@@ -188,3 +188,8 @@ Run `scratchpad/g8fix-bench` against `scratchpad/i74-c` (same machine, five runs
   76 ms). 2000² stays recorded only (about 250 ms; not profiled).
 - Preview within the run-to-run spread (−4 % to +4 % on medians); B3 fingerprints match; all runs PASS.
 - O2 stays a recorded deviation from I73/I74 (it is about Preview gains, which this change does not claim).
+
+After the review of these fixes (`4361811`, `e38b45b`: the catalog fingerprint is also computed as the last validation
+step), run `scratchpad/g8r2-bench`, GUI-step medians: M06 27 ms, 100² one 26, 100² several 27, 500² one 31, 500² several
+33, 1000² one 75 (largest run 90), 1000² several 72, 2000² 289 / 314 (one run each). All thresholds still PASS; B3
+fingerprints match; Preview medians within the run-to-run spread.
