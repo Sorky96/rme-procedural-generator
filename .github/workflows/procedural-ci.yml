@@ -14,7 +14,9 @@ jobs:
   build:
     name: Windows x64 build and tests
     runs-on: windows-latest
-    timeout-minutes: 45
+    # A cold vcpkg cache builds every dependency (more than 45 min on the hosted runner). The 45 min target (G8 C7)
+    # applies to a warm cache and is read from the job summary.
+    timeout-minutes: 150
     env:
       PROCEDURAL_TEST_PATTERN: '^test_procedural_'
     defaults:
