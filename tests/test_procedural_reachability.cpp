@@ -405,31 +405,55 @@ SurfaceGrid repairGrid() {
 }
 
 void testRepair() {
+	std::cout << "REPAIR_LINE 1\n";
 	SurfaceGrid g = repairGrid();
+	std::cout << "REPAIR_LINE 2\n";
 	auto before = poiReachabilityOf(g, true);
+	std::cout << "REPAIR_LINE 3\n";
 	check(before.has_value() && before->start == 4 * 24 + 11 && before->entrances == 1 && before->entrancesReached == 0 && before->exits == 4 && before->exitsReached == 3, "repair: before, 3 of 4 exits and no entrance reached");
+	std::cout << "REPAIR_LINE 4\n";
 	check(placeFords(g.cells, 24, 9, 3, g.doors).has_value() && countKind(g, SurfaceKind::Shore) == 0, "repair: a normal ford of reach 3 does nothing");
+	std::cout << "REPAIR_LINE 5\n";
 	check(placeFords(g.cells, 24, 9, 256, g.doors, {}, FordShape {1, 0, 0, true}).has_value(), "repair: runs");
+	std::cout << "REPAIR_LINE 6\n";
 	check(countKind(g, SurfaceKind::Shore) == 24 && countKind(g, SurfaceKind::River) == 30, "repair: 24 sand cells, 30 river cells");
+	std::cout << "REPAIR_LINE 7\n";
 	const auto after = poiReachabilityOf(g, true);
+	std::cout << "REPAIR_LINE 8\n";
 	check(after.has_value() && after->entrancesReached == 1 && after->exitsReached == 4, "repair: everything is reached afterwards");
+	std::cout << "REPAIR_LINE 9\n";
 	SurfaceGrid again = repairGrid();
+	std::cout << "REPAIR_LINE 10\n";
 	check(placeFords(again.cells, 24, 9, 256, again.doors, {}, FordShape {1, 0, 0, true}).has_value() && again.cells == g.cells, "repair: deterministic");
 
 	// An island with nothing on it stays alone; a tiny room (door + one interior cell) in the water gets its ford.
+	std::cout << "REPAIR_LINE 13\n";
 	SurfaceGrid island = grid(24, 9, SurfaceKind::River);
+	std::cout << "REPAIR_LINE 14\n";
 	fillRect(island, 0, 0, 12, 8, SurfaceKind::Grass);
+	std::cout << "REPAIR_LINE 15\n";
 	fillRect(island, 16, 3, 17, 4, SurfaceKind::Grass);
+	std::cout << "REPAIR_LINE 16\n";
 	check(placeFords(island.cells, 24, 9, 256, island.doors, {}, FordShape {1, 0, 0, true}).has_value() && countKind(island, SurfaceKind::Shore) == 0, "repair: an island without a door or exit is left alone");
+	std::cout << "REPAIR_LINE 17\n";
 	SurfaceGrid room = grid(24, 9, SurfaceKind::River);
+	std::cout << "REPAIR_LINE 18\n";
 	fillRect(room, 0, 0, 12, 8, SurfaceKind::Grass);
+	std::cout << "REPAIR_LINE 19\n";
 	fillRect(room, 16, 3, 18, 5, SurfaceKind::Floor);
+	std::cout << "REPAIR_LINE 20\n";
 	room.doors = {5 * 24 + 17};
+	std::cout << "REPAIR_LINE 21\n";
 	const auto cutOff = poiReachabilityOf(room, true);
+	std::cout << "REPAIR_LINE 22\n";
 	if (!cutOff) std::cout << "repair: room error " << int(cutOff.error()) << '\n';
+	std::cout << "REPAIR_LINE 23\n";
 	check(cutOff.has_value() && cutOff->entrancesReached == 0, "repair: the room is cut off before");
+	std::cout << "REPAIR_LINE 24\n";
 	check(placeFords(room.cells, 24, 9, 256, room.doors, {}, FordShape {1, 0, 0, true}).has_value(), "repair: the room case runs");
+	std::cout << "REPAIR_LINE 25\n";
 	const auto joined = poiReachabilityOf(room, true);
+	std::cout << "REPAIR_LINE 26\n";
 	check(joined.has_value() && joined->entrances == 1 && joined->entrancesReached == 1, "repair: a 2 cell room with a door gets its ford");
 }
 
