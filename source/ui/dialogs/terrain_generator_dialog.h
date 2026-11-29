@@ -234,6 +234,7 @@ private:
         rme::procedural::PreparedTerrain result;
         Request request;
         bool validated = false; // FinishCandidate runs in the next tick, apart from the last validation step.
+        uint64_t registers = 0; // locationRegistersFingerprint() when the validation started, checked before finishing.
     };
     std::optional<Completing> completing_;
     std::optional<rme::procedural::TargetValidationSteps> validation_steps_;

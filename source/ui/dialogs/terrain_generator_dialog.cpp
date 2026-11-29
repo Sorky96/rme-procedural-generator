@@ -2278,6 +2278,14 @@ void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
     }
     try {
         if (completing_ && completing_->validated) {
+            // SeriesCurrent() above checked the map and client revisions; register edits do not advance them.
+            if (const auto* editor = CurrentTarget();
+                !editor || rme::procedural::locationRegistersFingerprint(editor->map) != completing_->registers) {
+                ReleasePreview();
+                UpdateControlStates();
+                SetStatus(staleMessage, true);
+                return;
+            }
             auto completing = std::move(*completing_);
             completing_.reset();
             FinishCandidate(completing.result, completing.request);
@@ -2340,6 +2348,9 @@ void TerrainGeneratorDialog::OnPreviewTick(wxTimerEvent&) {
         }
         // The target validation scans the map and every preview tile, so it runs in steps too (I74).
         completing_.emplace(Completing {std::move(*result), std::move(*request)});
+        if (const auto* editor = CurrentTarget()) {
+            completing_->registers = rme::procedural::locationRegistersFingerprint(editor->map);
+        }
         validation_steps_.emplace(validateTerrainTargetSteps(
             completing_->result, selection_ ? &*selection_ : nullptr, completing_->request.config, completing_->request.profile
         ));
