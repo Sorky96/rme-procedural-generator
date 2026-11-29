@@ -425,10 +425,9 @@ void testRepair() {
 	fillRect(room, 0, 0, 12, 8, SurfaceKind::Grass);
 	fillRect(room, 16, 3, 18, 5, SurfaceKind::Floor);
 	room.doors = {5 * 24 + 17};
-	const auto cutOff = poiReachabilityOf(room, true);
-	if (!cutOff) std::cout << "repair: room error " << int(cutOff.error()) << '\n';
-	check(cutOff.has_value() && cutOff->entrancesReached == 0, "repair: the room is cut off before");
-	check(placeFords(room.cells, 24, 9, 256, room.doors, {}, FordShape {1, 0, 0, true}).has_value(), "repair: the room case runs");
+    const auto cutOff = poiReachabilityOf(room, true);
+    check(cutOff.has_value() && cutOff->entrancesReached == 0, "repair: the room is cut off before");
+    check(placeFords(room.cells, 24, 9, 256, room.doors, {}, FordShape {1, 0, 0, true}).has_value(), "repair: the room case runs");
 	const auto joined = poiReachabilityOf(room, true);
 	check(joined.has_value() && joined->entrances == 1 && joined->entrancesReached == 1, "repair: a 2 cell room with a door gets its ford");
 }
