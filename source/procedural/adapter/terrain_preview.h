@@ -29,6 +29,8 @@ public:
 	// fingerprint only; source payload/revision still need snapshotMatchesMap.
 	[[nodiscard]] bool matchesSource(const GenerationSnapshot&, const GroundPlan&) const noexcept;
 	[[nodiscard]] std::expected<bool, AssetFingerprintError> matchesAssets(std::stop_token stop = {}) const noexcept;
+    // The same check against a catalog fingerprint computed by the caller, so several floors can share one.
+    [[nodiscard]] bool matchesAssets(uint64_t current) const noexcept;
     // Frees up to count changed tiles, last first, so a large preview can be released over several GUI-thread steps
     // (Tile and Item destructors notify the Lua registry, so this stays on the GUI thread). The preview is unusable
     // afterwards. Returns the number of tiles left.

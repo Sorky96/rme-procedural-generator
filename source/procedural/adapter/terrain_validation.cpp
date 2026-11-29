@@ -22,9 +22,10 @@ std::unexpected<PreparedValidationError> fail(PreparedValidationError error) noe
 }
 
 // Everything before the source-map and preview scans: thread, client, assets, request, shape, masks and provenance.
+// currentAssets is the catalog fingerprint when the caller already computed it; otherwise it is computed here.
 std::expected<void, PreparedValidationError> checkPreparedRequest(
     const PreparedTerrain& prepared, const GenerationConfig& currentConfig, const GroundProfile& currentProfile,
-    std::span<const uint8_t> currentMask, const std::stop_token& stop
+    std::span<const uint8_t> currentMask, const std::stop_token& stop, std::optional<uint64_t> currentAssets = std::nullopt
 )
 {
     if (!wxIsMainThread()) {
@@ -49,7 +50,8 @@ std::expected<void, PreparedValidationError> checkPreparedRequest(
     }
     // Compare current catalog values before any source access can follow cached
     // definition links. A missing owner or changed covered value invalidates it.
-    const auto assets = prepared.preview.matchesAssets(stop);
+    const auto assets = currentAssets ? std::expected<bool, AssetFingerprintError>(prepared.preview.matchesAssets(*currentAssets))
+                                      : prepared.preview.matchesAssets(stop);
     if (!assets) {
         return fail(
             assets.error() == AssetFingerprintError::Cancelled ? PreparedValidationError::Cancelled : PreparedValidationError::StaleAssets
@@ -148,6 +150,11 @@ std::expected<void, PreparedValidationError> checkCave(const PreparedTerrain& pr
     return {};
 }
 
+PreparedValidationSteps floorSteps(
+    const Map& map, const PreparedTerrain& prepared, GenerationConfig currentConfig, const GroundProfile& currentProfile,
+    std::span<const uint8_t> currentMask, std::stop_token stop, uint64_t currentAssets
+);
+
 } // namespace
 
 std::expected<void, PreparedValidationError> validatePreparedTerrain(
@@ -210,9 +217,34 @@ PreparedValidationSteps validatePreparedTerrainSteps(
     std::span<const uint8_t> currentMask, std::stop_token stop
 )
 {
+    // The catalog fingerprint costs about 12 ms whatever the area size (I75 fixes), so it is one step of its own,
+    // shared by every floor instead of computed per floor.
+    const auto assets = fingerprintGenerationAssets(stop);
+    if (!assets) {
+        co_return fail(
+            assets.error() == AssetFingerprintError::Cancelled ? PreparedValidationError::Cancelled : PreparedValidationError::StaleAssets
+        );
+    }
+    co_await std::suspend_always {};
+    auto floors = floorSteps(map, prepared, currentConfig, currentProfile, currentMask, stop, *assets);
+    for (auto result = floors.advance();; result = floors.advance()) {
+        if (result) {
+            co_return *result;
+        }
+        co_await std::suspend_always {};
+    }
+}
+
+namespace {
+
+PreparedValidationSteps floorSteps(
+    const Map& map, const PreparedTerrain& prepared, GenerationConfig currentConfig, const GroundProfile& currentProfile,
+    std::span<const uint8_t> currentMask, std::stop_token stop, uint64_t currentAssets
+)
+{
     using Clock = std::chrono::steady_clock;
     constexpr auto slice = std::chrono::milliseconds(8);
-    if (const auto request = checkPreparedRequest(prepared, currentConfig, currentProfile, currentMask, stop); !request) {
+    if (const auto request = checkPreparedRequest(prepared, currentConfig, currentProfile, currentMask, stop, currentAssets); !request) {
         co_return request;
     }
     const auto& snapshot = prepared.snapshot;
@@ -266,7 +298,7 @@ PreparedValidationSteps validatePreparedTerrainSteps(
 
     // Upper and lower floors, each as nested steps.
     const auto floor = [&](const PreparedTerrain& level, GenerationConfig config) {
-        return validatePreparedTerrainSteps(map, level, config, currentProfile, currentMask, stop);
+        return floorSteps(map, level, config, currentProfile, currentMask, stop, currentAssets);
     };
     if (const auto plateau = checkPlateau(prepared, currentConfig); !plateau) {
         co_return plateau;
@@ -311,5 +343,7 @@ PreparedValidationSteps validatePreparedTerrainSteps(
     }
     co_return std::expected<void, PreparedValidationError> {};
 }
+
+} // namespace
 
 } // namespace rme::procedural
