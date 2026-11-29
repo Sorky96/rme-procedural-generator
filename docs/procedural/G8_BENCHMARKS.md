@@ -157,3 +157,34 @@ Review (Codex, medium) and fixes (`540c93d`, `e782b5c`, `bbfd809`):
 - Rerun after the fixes: `ctest` 28/28, G8_ROBUSTNESS_PASS (R4 private growth 47 MiB of 64), SUITE_PASS, LEARNING_DIALOG_PASS, G5_GATE_PASS (16/16 logs identical), benchmark `scratchpad/i74-c` within ±11 % of `i74-b` on every Preview median and ±6 % on the GUI step, fingerprints identical.
 
 Not verified: what remains in the 59–80 ms ticks at 100²/500² several and the 260 ms ticks at 2000² (expected: bitmap build, thumbnail scaling, report and list updates; not profiled after the change); a map edit or tab switch exactly during the stepped validation (covered by the revision recheck in code, not by a probe); manual GUI use.
+
+## G8 closing fixes (2026-11-29)
+
+Profiled with temporary timers (removed before commit). The remaining long ticks at 100² and 500² came from the item
+catalog fingerprint (`fingerprintGenerationAssets`, about 12 ms whatever the area size): the stepped validation
+computed it once per floor inside one step (37–40 ms for three floors), each floor's preview build computed it in the
+same step as the snapshot check, and the last validation step and `FinishCandidate` (bitmap, thumbnail, report, about
+20 ms) shared one timer handler.
+
+Changes (`e6bf618`, `a3aa33f`, style `0f919fd`): the validation computes the fingerprint once for all floors as its own
+step; the preview build suspends after it and before the plan and source hashes; `FinishCandidate` runs in the tick
+after the validation.
+
+Run `scratchpad/g8fix-bench` against `scratchpad/i74-c` (same machine, five runs per case, one at 2000²), medians:
+
+| Case | GUI step I74 (ms) | GUI step now (ms) | Threshold | Preview I74 (ms) | Preview now (ms) |
+|---|---|---|---|---|---|
+| M06 100² one | 28 | 17 | 50 | 463 | 483 |
+| 100² one | 27 | 22 | 50 | 386 | 402 |
+| 100² several | 59 | 26 | 50 | 594 | 571 |
+| 500² one | 41 | 28 | 50 | 1693 | 1762 |
+| 500² several | 81 | 31 | 50 | 2538 | 2520 |
+| 1000² one | 65 | 62 | 100 | 6377 | 6569 |
+| 1000² several | 78 | 69 | 100 | 9192 | 8824 |
+| 2000² one (1 run) | 260 | 257 | recorded | 26128 | 26848 |
+| 2000² several (1 run) | 252 | 251 | recorded | 36866 | 37558 |
+
+- **GUI-step thresholds: PASS** from 100² to 1000² on every run (largest single run: 500² several 32 ms, 1000² several
+  76 ms). 2000² stays recorded only (about 250 ms; not profiled).
+- Preview within the run-to-run spread (−4 % to +4 % on medians); B3 fingerprints match; all runs PASS.
+- O2 stays a recorded deviation from I73/I74 (it is about Preview gains, which this change does not claim).

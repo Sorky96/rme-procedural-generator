@@ -125,3 +125,20 @@ Review (Codex, medium) and fixes (`114bebe`, `886391c`, `7d536fb`):
 - Still not compared: house, spawn, town and zone records as records (only through tiles), and BlackTek content per coordinate (counts only).
 
 Not verified: a full walk of the area in the client; server start-up beyond the map loader (spawns, houses, zones activation, database); whether the visit points are reachable on foot from each other (they were picked as plain ground, not by path); other seeds and areas.
+
+## G8 closing fixes (2026-11-29)
+
+1. GUI step (see `G8_BENCHMARKS.md`, "G8 closing fixes"): the item catalog fingerprint now has its own step, shared by
+   all floors of a validation, and the candidate is finished in the tick after its validation. 100² several 59 → 26 ms,
+   500² several 81 → 31 ms (medians): **the 50 ms threshold passes at 100² and 500², and 100 ms at 1000²**. 2000² stays
+   about 250 ms, recorded.
+2. Stepped validation and register edits (`6a3bab8`): edits that do not advance the map revision (a waypoint added to an
+   existing tile) were missed on rows compared before a suspension. The validation now fingerprints the waypoint, town,
+   house exit and spawn registers when it starts and compares them after every resume; new probe case
+   `stepped_validation_registers` (suspend, add a waypoint, expect StaleMap).
+3. Rerun: SUITE_PASS (with Commit and Surface probes, `stepped_validation_registers PASS`), LEARNING_DIALOG_PASS, G5
+   `--i47` 16/16 logs identical to I74, benchmark all runs PASS with B3 fingerprints matching, changed-line format check
+   PASS, `ctest -R ^test_procedural_` 28/28, G8_ROBUSTNESS_PASS.
+
+Not verified: a register edit outside those four registers that does not advance the revision (none known); the
+2000² ticks (not profiled); manual GUI use.
