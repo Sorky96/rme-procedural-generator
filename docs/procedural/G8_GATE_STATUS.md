@@ -178,10 +178,15 @@ register cost on a large server map; the 2000² ticks (not profiled); manual GUI
 | Area | Result |
 |---|---|
 | B benchmarks | PASS: every table B threshold on medians, including the GUI step from 100² to 1000² after the closing fixes; B3 fingerprints match. |
-| O optimizations | O1, O3, O5 PASS. **O2 FAIL, recorded deviation** (I73, I74: Preview gains below 15 % in some cases). O4: first candidate image before an N > 1 series finishes not checked. |
+| O optimizations | O1, O3, O4, O5 PASS. O2: the 15 % Preview gain is not reached in every case (I73, I74); **accepted by the user on 2026-11-29 as an improvement, not as debt** (the target, the GUI step, improved in every case). |
 | R robustness | PASS: G8_ROBUSTNESS_PASS (R1–R11). |
 | C CI | C2, C3, C4 PASS locally. **C1, C5 upload, C6, C7 need a GitHub-hosted run**, which needs a push. |
 | S OTS | S1, S2 PASS (BlackTek loader counts equal to RME, client visit confirmed by the user). |
 
-**G8 is not closed.** Open for the user's decision: a GitHub run of the workflow (C1, C5–C7), possible only after a
-push or a PR; accepting O2 as a deviation (close with debt) or not; O4 unchecked. No critical errors known.
+O4 (`2ab9325`): the series probe (`g1_run_resolver_probe.py --series`) runs three candidates at 1000×1000;
+the first image is in the gallery after 4.1 s while Preview is still running, the series ends after 17.3 s:
+`O4_FIRST_IMAGE_PASS first_ms=4057 series_ms=17253 shown_at_first=1`, CANDIDATE_DIALOG_PASS. The GUI-step limit at
+1000² is measured by the benchmark with N = 1; the series itself was not timed per tick.
+
+**G8 is not closed yet:** the GitHub-hosted run of the workflow (C1, C5–C7) is pending on the G8 pull request. No
+critical errors known.
