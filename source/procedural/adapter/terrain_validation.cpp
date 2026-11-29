@@ -151,11 +151,6 @@ std::expected<void, PreparedValidationError> checkCave(const PreparedTerrain& pr
     return {};
 }
 
-PreparedValidationSteps floorSteps(
-    const Map& map, const PreparedTerrain& prepared, GenerationConfig currentConfig, const GroundProfile& currentProfile,
-    std::span<const uint8_t> currentMask, std::stop_token stop, uint64_t currentAssets
-);
-
 // Waypoints, towns, house exits and spawn centres of the whole map. Some of their edits do not advance the map
 // revision, so the stepped validation compares this between steps (FNV-1a; a consistency check, not a security one).
 uint64_t locationRegistersFingerprint(const Map& map) noexcept
@@ -250,6 +245,11 @@ std::expected<void, PreparedValidationError> validatePreparedTerrain(
     return {};
 }
 
+static PreparedValidationSteps floorSteps(
+    const Map& map, const PreparedTerrain& prepared, GenerationConfig currentConfig, const GroundProfile& currentProfile,
+    std::span<const uint8_t> currentMask, std::stop_token stop, uint64_t currentAssets
+);
+
 PreparedValidationSteps validatePreparedTerrainSteps(
     const Map& map, const PreparedTerrain& prepared, GenerationConfig currentConfig, const GroundProfile& currentProfile,
     std::span<const uint8_t> currentMask, std::stop_token stop
@@ -278,9 +278,7 @@ PreparedValidationSteps validatePreparedTerrainSteps(
     }
 }
 
-namespace {
-
-PreparedValidationSteps floorSteps(
+static PreparedValidationSteps floorSteps(
     const Map& map, const PreparedTerrain& prepared, GenerationConfig currentConfig, const GroundProfile& currentProfile,
     std::span<const uint8_t> currentMask, std::stop_token stop, uint64_t currentAssets
 )
@@ -386,7 +384,5 @@ PreparedValidationSteps floorSteps(
     }
     co_return std::expected<void, PreparedValidationError> {};
 }
-
-} // namespace
 
 } // namespace rme::procedural

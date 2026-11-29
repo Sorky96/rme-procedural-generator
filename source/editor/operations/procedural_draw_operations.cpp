@@ -426,9 +426,9 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 	try {
 	const auto assets = fingerprintGenerationAssets(stop);
 	if (!assets) co_return std::unexpected(assets.error() == AssetFingerprintError::Cancelled ? PreviewError::Cancelled : PreviewError::InvalidItem);
-	// The catalog fingerprint costs about 12 ms whatever the area size: a GUI-thread step of its own. The map is
-	// read only after the resume, so the snapshot check below sees any edit made meanwhile.
-	co_await std::suspend_always{};
+    // The catalog fingerprint costs about 12 ms whatever the area size: a GUI-thread step of its own. The map is
+    // read only after the resume, so the snapshot check below sees any edit made meanwhile.
+    co_await std::suspend_always {};
 	if (!snapshotMatchesMap(map, snapshot)) co_return std::unexpected(PreviewError::StaleSnapshot);
 	const auto& input = snapshot.input;
 	const auto& r = input.config.region;
@@ -892,7 +892,7 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 		if (!memory) co_return std::unexpected(memory.error() == SnapshotMemoryError::Cancelled ? PreviewError::Cancelled : PreviewError::Limit);
 		if (!charge(memory->bytes)) co_return std::unexpected(PreviewError::Limit);
 	}
-		co_await std::suspend_always{}; // The plan and source hashes below scan every cell: a step of their own.
+        co_await std::suspend_always {}; // The plan and source hashes below scan every cell: a step of their own.
 		TerrainPreview result;
 		result.config_ = input.config;
 		result.mapGeneration_ = input.mapGeneration;
