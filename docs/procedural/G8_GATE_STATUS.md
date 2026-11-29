@@ -112,6 +112,6 @@ Items are top-level items without ground; container contents are not counted (th
 
 - **S1 PASS** (server source and client available).
 - **S2 loader part PASS**: no load errors, identical tile, ground and item counts on every floor.
-- **S2 client part: pending.** Visit points (ground, no items, nearest the area centre): surface 860, 260, 7; cave 860, 320, 8; upper storey 944, 266, 6. Needs the server to run with `generated.otbm`; not done without the user's decision.
+- **S2 client part PASS** (2026-11-29, checked by the user): the BlackTek server started with `generated.otbm` as `forgotten.otbm`, and the 10.98 client showed the area at the visit points (ground, no items, nearest the area centre): surface 860, 260, 7; cave 860, 320, 8; upper storey 944, 266, 6. A first start failed only because the copied file was named `forgotten.otbm.otbm`.
 
-Not verified: the client walk; server start-up beyond the map loader (spawns, houses, zones activation, database); whether the visit points are reachable on foot from each other (they were picked as plain ground, not by path); other seeds and areas.
+Not verified: a full walk of the area in the client; server start-up beyond the map loader (spawns, houses, zones activation, database); whether the visit points are reachable on foot from each other (they were picked as plain ground, not by path); other seeds and areas.

@@ -513,7 +513,7 @@ Keep the current state in `docs/PROGRESS.md`. The following is a starter templat
 | 5 | CLOSED WITH DEBT | 2026-11-17 (branch `feature/procedural-g5-settlements`, no PR) | [G5_GATE_STATUS.md](procedural/G5_GATE_STATUS.md) | D23 (test in-game), D24 (mountain wall faces, in-game appearance) | G6 |
 | 6 | CLOSED WITH DEBT | 2026-11-23 (PR #7–#9, `2ed3fec`) | [G6_GATE_STATUS.md](procedural/G6_GATE_STATUS.md) | D28, D29 | G7 |
 | 7 | CLOSED WITH DEBT | 2026-11-26 (PR #11 `81db203`, PR #10 `5ac69b0`) | [G7_GATE_STATUS.md](procedural/G7_GATE_STATUS.md) | simplified preview sprites, secondary biome only for grass and vegetation, profile replace untested on Linux/macOS, DPI layout and preview zoom not checked by hand | G8 |
-| 8 | IN PROGRESS | 2026-11-26 (branch `feature/procedural-g8`) | [G8_GATE_STATUS.md](procedural/G8_GATE_STATUS.md) | - | OTS compatibility (I75) |
+| 8 | IN PROGRESS | 2026-11-26 (branch `feature/procedural-g8`) | [G8_GATE_STATUS.md](procedural/G8_GATE_STATUS.md) | - | I75 done; G8 review and closing |
 | 9 | TODO | - | - | - | After G8 |
 
 ---
