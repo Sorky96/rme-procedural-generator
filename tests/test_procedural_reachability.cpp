@@ -978,29 +978,77 @@ void testImpassableRock() {
 
 int main() {
     std::cout << std::unitbuf; // A crash still shows the last section reached.
+    std::cout << "SECTION testImpassableRock
+";
     testImpassableRock();
+    std::cout << "SECTION testFinalMaskRepair
+";
     testFinalMaskRepair();
+    std::cout << "SECTION testRepairPaths
+";
     testRepairPaths();
+    std::cout << "SECTION testLevelRepair
+";
     testLevelRepair();
+	std::cout << "SECTION testLevels
+";
 	testLevels();
+	std::cout << "SECTION testLevelCrossCheck
+";
 	testLevelCrossCheck();
+	std::cout << "SECTION testLakeSplit
+";
 	testLakeSplit();
+	std::cout << "SECTION testBuilding
+";
 	testBuilding();
+	std::cout << "SECTION testDoorIntoWater
+";
 	testDoorIntoWater();
+	std::cout << "SECTION testPreserve
+";
 	testPreserve();
+	std::cout << "SECTION testErrors
+";
 	testErrors();
+	std::cout << "SECTION testFords
+";
 	testFords();
+	std::cout << "SECTION testMouths
+";
 	testMouths();
+	std::cout << "SECTION testNaturalFord
+";
 	testNaturalFord();
+	std::cout << "SECTION testPoi
+";
 	testPoi();
+	std::cout << "SECTION testRepair
+";
 	testRepair();
+	std::cout << "SECTION testRuin
+";
 	testRuin();
+	std::cout << "SECTION testPoiCrossCheck
+";
 	testPoiCrossCheck();
+	std::cout << "SECTION testSmoothShores
+";
 	testSmoothShores();
+	std::cout << "SECTION testTrimSpits
+";
 	testTrimSpits();
+	std::cout << "SECTION testShoreRadius
+";
 	testShoreRadius();
+	std::cout << "SECTION testSmallPocket
+";
 	testSmallPocket();
+	std::cout << "SECTION testLakeAndFar
+";
 	testLakeAndFar();
+	std::cout << "SECTION testCrossCheck
+";
 	testCrossCheck();
 	if (failures) { std::cerr << failures << " failures\n"; return 1; }
 	std::cout << "REACHABILITY_PASS\n";
