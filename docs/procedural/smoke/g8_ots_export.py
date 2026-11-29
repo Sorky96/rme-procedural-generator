@@ -49,13 +49,11 @@ def main():
     shutil.copy2(output / "config-template.toml", run / "config.toml")
     (run / ".g8-ots-export").touch()
     shutil.copy2(source, run / "source.otbm")
-    # House, spawn and zone files the map header names, by the server's naming convention.
-    for companion in source.parent.glob(source.stem + "-*"):
-        target = run / companion.name
-        if companion.is_dir():
-            shutil.copytree(companion, target)
-        else:
-            shutil.copy2(companion, target)
+    # House, spawn and zone files by the server's naming convention. RME takes their names from the map header, so the
+    # renamed copy still finds them. Files only: a directory with the same prefix could hold the output directory.
+    for companion in source.parent.glob(source.stem + "-*.xml"):
+        if companion.is_file():
+            shutil.copy2(companion, run / companion.name)
     env = dict(os.environ, PATH=str(BUILD) + os.pathsep + os.environ.get("PATH", ""))
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW

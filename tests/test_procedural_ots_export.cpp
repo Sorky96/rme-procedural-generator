@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iostream>
 #include <optional>
 #include <stdexcept>
 
@@ -33,11 +34,13 @@ namespace {
     constexpr int side = 500;
     constexpr int firstFloor = 0, lastFloor = 15;
 
-    bool areaEmpty(const Map& map, int x, int y)
+    constexpr int margin = 10;
+
+    bool areaEmpty(const Map& map, int x, int y, int size)
     {
         for (int z = firstFloor; z <= lastFloor; ++z) {
-            for (int dy = 0; dy < side; ++dy) {
-                for (int dx = 0; dx < side; ++dx) {
+            for (int dy = 0; dy < size; ++dy) {
+                for (int dx = 0; dx < size; ++dx) {
                     if (map.getTile(Position(x + dx, y + dy, z))) {
                         return false;
                     }
@@ -47,18 +50,44 @@ namespace {
         return true;
     }
 
-    // The first free square on a 50-tile grid, with a 10-tile margin so no existing border touches the area.
+    // The first free square on a 50-tile grid, with a full 10-tile margin so no existing border touches the area.
     std::optional<Position> freeArea(const Map& map)
     {
         const int width = int(map.getWidth()), height = int(map.getHeight());
-        for (int y = 10; y + side + 10 <= height; y += 50) {
-            for (int x = 10; x + side + 10 <= width; x += 50) {
-                if (areaEmpty(map, x - 10, y - 10) && areaEmpty(map, x + 10, y + 10)) {
+        for (int y = margin; y + side + margin <= height; y += 50) {
+            for (int x = margin; x + side + margin <= width; x += 50) {
+                if (areaEmpty(map, x - margin, y - margin, side + 2 * margin)) {
                     return Position(x, y, 7);
                 }
             }
         }
         return std::nullopt;
+    }
+
+    bool insideArea(const Position& position, const Position& origin)
+    {
+        return position.x >= origin.x && position.x < origin.x + side && position.y >= origin.y
+            && position.y < origin.y + side;
+    }
+
+    // Every tile outside the generated area must be the same in the saved file as in the untouched server map.
+    void checkOutsideUnchanged(Map& original, Map& saved, const Position& origin)
+    {
+        const auto compare = [&](Map& from, const Map& to) {
+            for (const auto& location : from.tiles()) {
+                const auto* tile = location.get();
+                if (!tile || insideArea(tile->getPosition(), origin)) {
+                    continue;
+                }
+                const auto& position = tile->getPosition();
+                check(
+                    rme::procedural::snapshotTilesEqual(tile, to.getTile(position)),
+                    std::format("Tile outside the area differs at {},{},{}", position.x, position.y, position.z)
+                );
+            }
+        };
+        compare(original, saved);
+        compare(saved, original);
     }
 
     void report(std::ostream& out, const Map& map, const Position& origin)
@@ -165,17 +194,25 @@ namespace {
                 }
             }
         }
+        check(g_gui.LoadMap(FileName("source.otbm"), options), "Reopen the server map copy");
+        auto* original = g_gui.GetCurrentEditor();
+        check(original && original != editor && original != reloaded, "Original map editor missing");
+        checkOutsideUnchanged(original->map, reloaded->map, *origin);
         out << "ROUNDTRIP_PASS\n";
         editor->map.clearChanges();
         reloaded->map.clearChanges();
+        original->map.clearChanges();
     }
 
     void run()
     {
+        if (!std::filesystem::is_regular_file(".g8-ots-export")) {
+            std::cerr << "Private export marker required\n";
+            std::_Exit(9);
+        }
         std::ofstream out("ots-export.tsv");
         out << std::unitbuf;
         try {
-            check(std::filesystem::is_regular_file(".g8-ots-export"), "Private export marker required");
             exportArea(out);
             out << "DONE\n";
             out.close();
