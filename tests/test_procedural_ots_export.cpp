@@ -9,10 +9,10 @@
 #include "editor/editor.h"
 #include "editor/persistence/map_load_options.h"
 #include "map/tile.h"
-#include "procedural/adapter/snapshot_equal.h"
 #include "ui/dialogs/terrain_generator_dialog.h"
 #include "ui/gui.h"
 #include "ui/main_frame.h"
+#include "procedural/adapter/snapshot_equal.h"
 #include "procedural_gui_probe.h"
 #include "procedural_probe_warnings.h"
 
@@ -106,9 +106,8 @@ namespace {
                     items += tile->items.size();
                     // The ground tile closest to the centre, for the client check.
                     if (tile->ground && !tile->ground->isBlocking() && tile->items.empty()) {
-                        const auto distance = [&](const Position& p) {
-                            return std::abs(p.x - origin.x - side / 2) + std::abs(p.y - origin.y - side / 2);
-                        };
+                        const auto distance
+                            = [&](const Position& p) { return std::abs(p.x - origin.x - side / 2) + std::abs(p.y - origin.y - side / 2); };
                         if (!sample || distance(position) < distance(*sample)) {
                             sample = position;
                         }
