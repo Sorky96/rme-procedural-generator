@@ -73,7 +73,9 @@ std::optional<uint32_t> recommendedCandidate(std::span<const CandidateScore> sco
         if (scores[i].hardFail) continue;
         if (!best || (ranked && betterCandidate(scores[i], scores[*best]))) best = i;
     }
-    if (!best) return std::nullopt;
+    if (!best) {
+        return std::nullopt;
+    }
     return static_cast<uint32_t>(*best);
 }
 std::optional<uint64_t> candidateWorkingBudget(uint64_t total, uint32_t count,

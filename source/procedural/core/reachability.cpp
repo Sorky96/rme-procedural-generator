@@ -111,16 +111,20 @@ std::vector<uint32_t> openingsOf(const SurfaceGrid& grid) {
 	return openings;
 }
 
-std::optional<size_t> fixedStartOf(const WalkableLabels& labels, uint32_t widthIn, uint32_t heightIn) {
-	const int64_t width = widthIn, height = heightIn;
-	std::optional<size_t> start;
+std::optional<size_t> fixedStartOf(const WalkableLabels& labels, uint32_t widthIn, uint32_t heightIn)
+{
+    const int64_t width = widthIn, height = heightIn;
+    std::optional<size_t> start;
 	int64_t bestDistance = 0;
 	for (size_t i = 0; i < labels.label.size(); ++i) {
 		if (!labels.label[i]) continue;
 		const int64_t dx = 2 * int64_t(i % size_t(width)) - (width - 1), dy = 2 * int64_t(i / size_t(width)) - (height - 1);
 		const int64_t distance = dx * dx + dy * dy;
-		if (!start || distance < bestDistance) { start = i; bestDistance = distance; }
-	}
+        if (!start || distance < bestDistance) {
+            start = i;
+            bestDistance = distance;
+        }
+    }
 	return start;
 }
 
@@ -225,8 +229,11 @@ std::expected<PoiReport, ReachabilityError> poiReachabilityOf(const SurfaceGrid&
 	PoiReport report;
 	for (size_t id = 1; id < labels->sizes.size(); ++id) report.walkable += labels->sizes[id];
 
-	if (const auto start = fixedStartOf(*labels, grid.region.width, grid.region.height)) { report.hasStart = true; report.start = static_cast<uint32_t>(*start); }
-	if (!report.hasStart) {
+    if (const auto start = fixedStartOf(*labels, grid.region.width, grid.region.height)) {
+        report.hasStart = true;
+        report.start = static_cast<uint32_t>(*start);
+    }
+    if (!report.hasStart) {
 		report.entrances = uint32_t(grid.doors.size());
 		report.sites = uint32_t(grid.sites.size());
 		return report;
@@ -489,8 +496,11 @@ std::expected<LevelReachabilityReport, ReachabilityError> levelReachabilityOf(
 		if (y) visit(i - p.region.width);
 		if (y + 1 < p.region.height) visit(i + p.region.width);
 	};
-	if (r.start) { r.reached[*r.start] = 1; q.push_back(static_cast<uint32_t>(*r.start)); }
-	for (size_t h = 0; h < q.size(); ++h) {
+    if (r.start) {
+        r.reached[*r.start] = 1;
+        q.push_back(static_cast<uint32_t>(*r.start));
+    }
+    for (size_t h = 0; h < q.size(); ++h) {
 		if (h % 4096 == 0 && stop.stop_requested()) return std::unexpected(ReachabilityError::Cancelled);
 		const auto visit = [&](uint32_t i) { if (r.walkable[i] && !r.reached[i]) { r.reached[i] = 1; q.push_back(i); } };
 		adjacent(q[h], visit);

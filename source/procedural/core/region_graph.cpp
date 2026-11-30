@@ -112,8 +112,8 @@ std::expected<RegionGraph, RegionGraphError> buildRegionGraph(const SurfaceGrid&
 		if (!start) return graph;
 		const auto startCell = static_cast<uint32_t>(*start);
 		std::vector<int32_t> distance(count, -1);
-		queue.assign(1, startCell);
-		distance[startCell] = 0;
+        queue.assign(1, startCell);
+        distance[startCell] = 0;
 		for (size_t head = 0; head < queue.size(); ++head) {
 			const size_t i = queue[head];
 			const size_t ix = i % width, iy = i / width;
