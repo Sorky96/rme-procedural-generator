@@ -13,6 +13,7 @@
 #include "editor/action_queue.h"
 #include "editor/editor.h"
 #include "editor/operations/draw_operations.h"
+#include "procedural/adapter/generation_selection.h"
 #include "procedural/adapter/terrain_preparation.h"
 #include "procedural/adapter/terrain_validation.h"
 #include "procedural/adapter/style_profile_store.h"
@@ -477,10 +478,29 @@ void compositeFootprint(std::ostream& report)
             "Unmasked preview must place both halves"
         );
     }
-    // A 4x3 region has room for exactly one 2x1 footprint and its one-cell clearance.
-    std::array<uint8_t, 12> mask;
-    mask.fill(1);
-    mask[6] = 0; // Irregular interior hole at the right half's only possible position.
+    // A 4x3 region has room for exactly one 2x1 footprint and its one-cell clearance. The selection is built in the
+    // editor and captured with captureGenerationSelection, the same path the generator dialog uses for "Current
+    // selection"; the right half's only possible position is left out, an irregular interior hole.
+    std::vector<Tile*> selected;
+    for (int y = 100; y < 103; ++y) {
+        for (int x = 100; x < 104; ++x) {
+            if (Position(x, y, 7) == right) {
+                continue;
+            }
+            auto* tile = map.createTile(x, y, 7);
+            editor.selection.addInternal(tile);
+            selected.push_back(tile);
+        }
+    }
+    auto captured = captureGenerationSelection(editor, {16, 1024});
+    check(bool(captured), "Composite selection capture failed");
+    check(
+        captured->region.x == 100 && captured->region.y == 100 && captured->region.z == 7 && captured->region.width == 4
+            && captured->region.height == 3 && captured->mask.size() == 12 && captured->mask[6] == 0
+            && std::ranges::count(captured->mask, uint8_t(1)) == 11,
+        "Captured selection is not the 4x3 area with one interior hole"
+    );
+    const std::vector<uint8_t> mask = captured->mask;
     const auto verifyBlocked = [&](std::span<const uint8_t> cells, const Tile* preserved) {
         const auto blocked = prepareTerrain(map, config, profile, preparation, cells);
         check(
@@ -498,6 +518,9 @@ void compositeFootprint(std::ostream& report)
         check(editor.actionQueue->undo() && snapshotTilesEqual(map.getTile(right), preserved), "Undo changed the blocked tile");
     };
     verifyBlocked(mask, nullptr);
+    for (auto* tile : selected) {
+        editor.selection.removeInternal(tile);
+    }
     report << "I77_COMPOSITE_SELECTION_HOLE_PASS\n";
     auto* protectedTile = map.createTile(right.x, right.y, right.z);
     protectedTile->setGround(Item::Create(g_brushes.getBrush("grass")->as<GroundBrush>()->getPlacementItemId()));
