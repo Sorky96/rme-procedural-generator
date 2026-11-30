@@ -641,30 +641,33 @@ namespace {
                 });
                 ready.store(true);
                 workerTimedOut.store(!release.try_acquire_for(30s));
+                // A finishes well after its release, so a Cancel that returned without joining A sees it unfinished.
+                std::this_thread::sleep_for(500ms);
                 finished.store(true);
             });
             click(dialog, "terrain-preview");
             waitFor([&] { return ready.load(); });
             check(!finished.load() && !previewIdle(dialog), "A escaped the completion gate");
 
-            bool bStarted = false;
-            bool aFinishedBeforeB = false;
-            wxTheApp->CallAfter([&] {
+            // Static: the queued callback must not borrow locals of a scenario that may unwind first.
+            static std::atomic_bool bStarted = false;
+            static std::atomic_bool aFinishedBeforeB = false;
+            wxTheApp->CallAfter([&dialog] {
                 aFinishedBeforeB = finished.load();
                 setSeed(dialog, 1729);
                 click(dialog, "terrain-preview");
                 bStarted = true;
             });
-            {
-                std::jthread unblock([] {
-                    if (stopped.try_acquire_for(10s)) {
-                        release.release();
-                    }
-                });
-                click(dialog, "terrain-cancel");
-            }
+            std::jthread unblock([] {
+                if (stopped.try_acquire_for(10s)) {
+                    release.release();
+                }
+            });
+            click(dialog, "terrain-cancel");
+            // Read before the helper is joined: only a Cancel that joined A can see A finished here.
             const bool drainedAtCancel
                 = finished.load() && !workerTimedOut.load() && !bStarted && status(dialog).starts_with("Preview cancelled.");
+            unblock.join();
             waitFor([&] { return bStarted && previewIdle(dialog); });
             // The order "A delivers after B was published" cannot occur: Cancel requests stop on A's worker (the gate
             // saw the stop token), joins it before returning, and B is a new preparation that does not share A's task.
