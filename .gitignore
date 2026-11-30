@@ -101,6 +101,8 @@ data/user/
 *.spr
 *.dat
 *.MAP
+*.otbm
+!/data/procedural/samples/demo.otbm
 
 # External / experimental directories
 /ext/nanovg/example/
