@@ -67,12 +67,14 @@ std::span<const CandidateBand> candidateBandsFor(const StyleProfile& profile) no
     return {};
 }
 std::optional<uint32_t> recommendedCandidate(std::span<const CandidateScore> scores, bool ranked) noexcept {
-    std::optional<uint32_t> best;
-    for (uint32_t i = 0; i < scores.size(); ++i) {
+    // size_t, not uint32_t: MSVC 14.52 miscompiled a std::optional<uint32_t> used as an index (see placeFords).
+    std::optional<size_t> best;
+    for (size_t i = 0; i < scores.size(); ++i) {
         if (scores[i].hardFail) continue;
         if (!best || (ranked && betterCandidate(scores[i], scores[*best]))) best = i;
     }
-    return best;
+    if (!best) return std::nullopt;
+    return static_cast<uint32_t>(*best);
 }
 std::optional<uint64_t> candidateWorkingBudget(uint64_t total, uint32_t count,
     uint64_t retainedBytes, uint64_t imageBytes) noexcept {

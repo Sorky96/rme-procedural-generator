@@ -57,7 +57,7 @@ enum class ReachabilityError : uint8_t { InvalidGrid, Cancelled, AllocationFaile
 [[nodiscard]] std::vector<uint32_t> openingsOf(const SurfaceGrid& grid);
 
 // The fixed start and the exit cells of iteration 22 (see PoiReport), computed from a labelling; also used by the repair pass.
-[[nodiscard]] std::optional<uint32_t> fixedStartOf(const WalkableLabels& labels, uint32_t width, uint32_t height);
+[[nodiscard]] std::optional<size_t> fixedStartOf(const WalkableLabels& labels, uint32_t width, uint32_t height);
 [[nodiscard]] std::vector<uint32_t> exitCellsOf(const WalkableLabels& labels, uint32_t width, uint32_t height);
 
 // Iteration 44, impassable rock: 1 for every cell of the walkable surface component holding the fixed start, with
@@ -159,7 +159,7 @@ struct BuildingDungeon {
 struct LevelCount { uint64_t reached = 0, total = 0; };
 struct UnreachablePlace { LevelPoiKind kind; int32_t x = 0, y = 0, z = 0; };
 struct LevelReachabilityReport {
-	std::optional<uint32_t> start;
+	std::optional<size_t> start;
 	std::array<LevelCount, levelPoiKindCount> categories {};
 	std::vector<uint32_t> pockets; // every unreachable same-floor component, including small ones
 	std::vector<UnreachablePlace> firstUnreachable; // category, z, y, x; at most 16
