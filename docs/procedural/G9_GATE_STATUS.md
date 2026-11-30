@@ -66,20 +66,20 @@ Confirmed in I76 (2026-11-30) by reading the assertions (Codex research) and run
 
 | # | Scenario | Evidence (I76 run) | Gap (→ iteration) |
 |---|---|---|---|
-| 1 | Determinism | ctest `test_procedural_core` (100², 500² repeated, semantic hash), `test_procedural_ci_smoke` (golden fingerprints); G5 `--i47` 16/16 logs identical | One fixed learned profile version, semantic hash compared across separate processes (→ I77) |
+| 1 | Determinism | ctest `test_procedural_core` (100², 500² repeated, semantic hash), `test_procedural_ci_smoke` (golden fingerprints); G5 `--i47` 16/16 logs identical | Closed in I77: ctest `procedural_learned_determinism` (`I77_LEARNED_PROCESS_DETERMINISM_PASS`, two processes, one saved profile) |
 | 2 | Undo 500² | Dlg `--matrix` `MATRIX_500_{COMMIT,UNDO,REDO}_PASS` (every tile compared), Dlg `--roundtrip --roundtrip-side 500` `ROUNDTRIP_{PLACE,UNDO,REDO}_PASS` | — |
-| 3 | Protected objects | Res (no mode) `RESOLVER_SIZE_PASS` (UID 7001, AID 6001, PZ inside the area), Dlg `--matrix` `MATRIX_SELECTION_PROTECTED_UID_*_INTACT`, Res `--surface` `OCCUPIED_Z1_FIXTURE_PASS` (house, PZ, AID, spawn, waypoint) | AID alone on an otherwise writable tile (→ I77) |
+| 3 | Protected objects | Res (no mode) `RESOLVER_SIZE_PASS` (UID 7001, AID 6001, PZ inside the area), Dlg `--matrix` `MATRIX_SELECTION_PROTECTED_UID_*_INTACT`, Res `--surface` `OCCUPIED_Z1_FIXTURE_PASS` (house, PZ, AID, spawn, waypoint) | Closed in I77: Rob `I77_AID_PREVIEW_PLACE_UNDO_REDO_PASS` (control writes the empty positions; AID on a plain item and on ground-only ground kept). Every occupied tile is protected as a whole, so no occupied tile is "otherwise writable" |
 | 4 | Neighbor blending | Res `--surface` `SURFACE_NEXT_TO_TERRAIN_PASS`, ctest `test_procedural_border_order`, Exp `ROUNDTRIP_PASS` (outside tiles both ways) | Smooth join: the one-tile seam is debt D5 (recorded, not fixed in G9) |
 | 5 | OTBM | Dlg `--roundtrip` `ROUNDTRIP_REOPEN_PASS` (250 000 tiles, protected fixtures, 5 XML companions), Exp `G8_OTS_EXPORT_PASS` | Real-map companion registries field by field (→ E2/E4) |
 | 6 | Reachability | ctest `test_procedural_reachability` (`LEVEL_REACHABILITY_PASS randomPlans=100`, independent walker on plans), `test_procedural_region_graph`; Res `--surface` `LEVEL_REACHABILITY_E2E_PASS` | Independent walker on the reopened OTBM incl. z-link landings (→ E3, I81) |
 | 7 | Reference learning A/B→C | Historical only: `style_styles` leave-one-out, `g4_reproduce_iter34.py` (`D21_PASS`) | Current-build A/B→C on an unseen family (→ E5, I82; BLOCKED without new maps) |
-| 8 | Novelty | ctest `test_procedural_copy_guard` (16 windows / 100 ‰ threshold, uniform windows excluded, 8 orientations), `test_procedural_similarity`; Res `--learn --visible` `I57_COPY_BLOCKED_PASS`, `I58_COPY_REPORT_PASS` | Rotated/mirrored fragment inside different surroundings, in the local-learning GUI (→ I77) |
-| 9 | Cancel | Rob `R1_CANCEL_STAGES_PASS`, `R3_CLOSE_PASS`, `R4_CANCEL_CYCLES_PASS`; Dlg `--cancel-preview` | Cancel during Place/apply (→ I77) |
-| 10 | Scale | Res `--capacity 1000` `CAPACITY_PASS`, Rob `R5_AREA_LIMIT_PASS`, G8 benchmark (not rerun in I76) | Progress is not asserted (→ I77) |
-| 11 | Stale preview | Rob `R11_STALE_PASS`, `R11_ASSET_RELOAD_PASS`, `R3_TAB_SWITCH_PASS`; Res `--commit` `PREPARED_VALIDATION_FAILURES_PASS`, `TERRAIN_TARGET_LIFECYCLE_PASS`; Dlg `--invalidation` | Map Undo/Redo after Preview, then Place (→ I77) |
-| 12 | Transaction failure | Dlg `--refusals` cases 0–5; Res `--commit` `PREPARATION_FAILURES_PASS`, `TERRAIN_COMMIT_FAILURES_PASS`, `TERRAIN_SURFACE_HISTORY_FAILURES_PASS`; Rob `R9_*` | Failed Place → next manual edit has its own Undo (→ I77) |
-| 13 | Footprint/mask | Res `--commit` `PREVIEW_EXCLUDED_PASS` (border needs a cell outside the mask → `OutOfMask`), `PREVIEW_SELECTED_BORDER_REFUSAL_PASS`, `PREVIEW_MASK_EPOCH_PASS` | Multi-tile doodad across an irregular hole or protected tile (→ I77) |
-| 14 | Resource limits | ctest `test_procedural_core` (height `UINT32_MAX`, Z −1/16, area overflow), `test_procedural_candidate_series` (17 variants, budget overflow); Res `--commit` `TERRAIN_COMMIT_FAILURES_PASS` (zero Undo memory); Dlg `--cancel-preview` `RESOURCE_CANCEL_RETRY_PASS`, Dlg `--invalidation` | Forced order: cancelled A delivers after B is published (→ I77) |
+| 8 | Novelty | ctest `test_procedural_copy_guard` (16 windows / 100 ‰ threshold, uniform windows excluded, 8 orientations), `test_procedural_similarity`; Res `--learn --visible` `I57_COPY_BLOCKED_PASS`, `I58_COPY_REPORT_PASS` | Closed in I77: ctest `test_procedural_copy_guard` (`I77_EMBEDDED_ROTATION_PASS`, `I77_EMBEDDED_MIRROR_PASS`), Res `--learn --visible` (`I77_LEARNED_ROTATION_BLOCKED_PASS`, `I77_LEARNED_MIRROR_BLOCKED_PASS`) |
+| 9 | Cancel | Rob `R1_CANCEL_STAGES_PASS`, `R3_CLOSE_PASS`, `R4_CANCEL_CYCLES_PASS`; Dlg `--cancel-preview` | Closed in I77: Rob `I77_PLACE_CANCEL_CLOSE_DEFERRED_PASS` (Place is synchronous; Cancel/Close queued before and during apply run only after it, full result and one Undo) |
+| 10 | Scale | Res `--capacity 1000` `CAPACITY_PASS`, Rob `R5_AREA_LIMIT_PASS`, G8 benchmark (not rerun in I76) | Closed in I77: Rob `I77_PREVIEW_PROGRESS_PASS` (1000², several floors, 3 candidates: every step 0, 1, 2, 3 observed) |
+| 11 | Stale preview | Rob `R11_STALE_PASS`, `R11_ASSET_RELOAD_PASS`, `R3_TAB_SWITCH_PASS`; Res `--commit` `PREPARED_VALIDATION_FAILURES_PASS`, `TERRAIN_TARGET_LIFECYCLE_PASS`; Dlg `--invalidation` | Closed in I77: Rob `I77_UNDO_REDO_STALE_PASS` |
+| 12 | Transaction failure | Dlg `--refusals` cases 0–5; Res `--commit` `PREPARATION_FAILURES_PASS`, `TERRAIN_COMMIT_FAILURES_PASS`, `TERRAIN_SURFACE_HISTORY_FAILURES_PASS`; Rob `R9_*` | Closed in I77: Rob `I77_FAILED_PLACE_MANUAL_UNDO_PASS` (manual edit through `DrawOperations`) |
+| 13 | Footprint/mask | Res `--commit` `PREVIEW_EXCLUDED_PASS` (border needs a cell outside the mask → `OutOfMask`), `PREVIEW_SELECTED_BORDER_REFUSAL_PASS`, `PREVIEW_MASK_EPOCH_PASS` | Closed in I77: Res `--surface` `I77_COMPOSITE_SELECTION_HOLE_PASS` (hole from a captured editor selection), `I77_COMPOSITE_PROTECTED_TILE_PASS`. The generator places multi-tile objects only as profile structures, not doodad-brush composites |
+| 14 | Resource limits | ctest `test_procedural_core` (height `UINT32_MAX`, Z −1/16, area overflow), `test_procedural_candidate_series` (17 variants, budget overflow); Res `--commit` `TERRAIN_COMMIT_FAILURES_PASS` (zero Undo memory); Dlg `--cancel-preview` `RESOURCE_CANCEL_RETRY_PASS`, Dlg `--invalidation` | Closed in I77: Rob `I77_CANCELLED_PREVIEW_ORDER_PASS`. "A after B" cannot occur: Cancel stops and joins A before it returns (asserted); B stays published for 3 s of event loop |
 
 ## I76 — index types and scenario coverage (2026-11-30)
 
@@ -93,3 +93,15 @@ Not verified:
 - Exp ran on the BlackTek `forgotten.otbm` that now holds the G8 generated map (read and copied only, server untouched), so its area and counts differ from I75.
 - Native input, the native file picker and the Preferences UI (replaced by programmatic equivalents in the probes).
 - Benchmark and the leak-trend probe were not rerun.
+
+## I77 — section 8 gaps (2026-11-30)
+
+1. **Tests** (delegated to Codex, cherry-picked): `680a4e3` (test hook: one-shot surface worker completion gate in `terrain_preparation.cpp`, null by default), `619657d` (learned profile, two processes), `65acab3` (resolver runner import under `py -I`), `ac600a3` (embedded rotation and mirror), `f7b0946` (composite footprint), `82cdc8a` (Place atomicity and preview lifecycle). No generator bug found.
+2. **Review (Codex, medium): 7 findings**, fixed by me after Codex hit its usage limit: `a9b3cf4` (the hook setter refuses a non-GUI thread), `add8155` (tests): 14 was not exercising a late A (High); 9 queued requests only after apply; 3 had no control showing the tile would be written; 13 used a raw mask; 12 bypassed `DrawOperations`; 10 sampled progress. Changes per scenario are in the coverage table above.
+3. **Broken-variant check:** `wxYield()` inserted at the start of `OnPlace` makes scenario 9 fail ("Place did not complete synchronously before the queued requests"); restored, it passes. No broken variant was run for 3, 10, 12, 13 and 14.
+4. **Verification on `add8155`:** build PASS; `ctest -R ^test_procedural_` 29/29; SUITE_PASS (Commit and Surface probes); LEARNING_DIALOG_PASS with both I77 learned-copy markers, stderr empty; G5 `--i47` `G5_GATE_PASS`, 16/16 logs identical to the I76 baseline; Rob all R1–R11 and six I77 scenarios (`G8_ROBUSTNESS_PASS`); Res `--surface` with both composite markers; changed-line format check PASS; no RME or probe process left running.
+
+Not verified:
+- Review of the fixes in `a9b3cf4` and `add8155` (Codex usage limit; requested after it resets).
+- Broken variants for scenarios 3, 10, 12, 13 and 14; for 14 the late-A order is excluded by the join, not by forcing it.
+- Progress values between two observations are inferred from the +1 rule, not hooked.
