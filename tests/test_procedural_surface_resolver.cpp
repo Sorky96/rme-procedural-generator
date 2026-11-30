@@ -436,6 +436,77 @@ void structures(uint32_t side, std::ostream& report) {
 	report << "SURFACE_STRUCTURES_E2E_PASS" << '\t' << side << '\t' << "walls=" << plannedWalls << '\t' << "changes=" << receipt->changes << '\n';
 }
 
+void compositeFootprint(std::ostream& report)
+{
+    UndoLimits undoLimits;
+    check(g_gui.NewMap(), "Composite footprint fixture requires a map");
+    auto& editor = *g_gui.GetCurrentEditor();
+    auto& map = editor.map;
+    const auto* brush = g_brushes.getBrush("brick wall arch");
+    const auto* doodad = brush ? brush->as<DoodadBrush>() : nullptr;
+    check(doodad && doodad->hasCompositeObjects(0) && !doodad->hasSingleObjects(0), "Expected a composite-only arch");
+    const auto& composite = doodad->getComposite(0, 1);
+    check(composite.size() == 2, "Expected the two-tile arch");
+
+    GenerationConfig config {{100, 100, 7, 4, 3}, 1729};
+    config.algorithm = GenerationAlgorithm::Surface;
+    config.surface.lakePermille = config.surface.riverCount = config.surface.rockPermille = config.surface.dirtPermille = 0;
+    GroundProfile profile {{"grass", "dirt", "rocky ground", "sand", "sea", "sea"}, GroundProfile::surfaceCount};
+    GroundProfile::Structure arch {1000000, 2, 1, {}, {}};
+    std::array<uint16_t, 2> ids {};
+    for (const auto& [offset, items] : composite) {
+        check((offset.x == 0 || offset.x == 1) && offset.y == 0 && offset.z == 0 && items.size() == 1, "Unexpected arch footprint");
+        const auto id = items.front()->getID();
+        check(!ids[offset.x] && id > 0 && id <= UINT16_MAX, "Invalid arch item for the structure palette");
+        ids[offset.x] = uint16_t(id);
+        arch.cells.push_back({uint8_t(offset.x), 0, 0, {ids[offset.x]}});
+    }
+    profile.structures.push_back(arch);
+    constexpr PreparationBudget preparation {64, 128, 64, 8u << 20};
+    constexpr TerrainCommitBudget commit {64, 8u << 20};
+    const Position left(101, 101, 7), right(102, 101, 7);
+    const auto hasItem = [](const Tile* tile, uint16_t id) {
+        return tile && std::ranges::any_of(tile->items, [id](const auto& item) { return item->getID() == id; });
+    };
+    const auto [leftId, rightId] = ids;
+    {
+        const auto control = prepareTerrain(map, config, profile, preparation);
+        check(
+            control && hasItem(control->preview.getBuffer().getTile(left), leftId)
+                && hasItem(control->preview.getBuffer().getTile(right), rightId),
+            "Unmasked preview must place both halves"
+        );
+    }
+    // A 4x3 region has room for exactly one 2x1 footprint and its one-cell clearance.
+    std::array<uint8_t, 12> mask;
+    mask.fill(1);
+    mask[6] = 0; // Irregular interior hole at the right half's only possible position.
+    const auto verifyBlocked = [&](std::span<const uint8_t> cells, const Tile* preserved) {
+        const auto blocked = prepareTerrain(map, config, profile, preparation, cells);
+        check(
+            blocked && !blocked->preview.getChanges().empty() && blocked->plan.structure.empty()
+                && std::ranges::find(blocked->preview.getChanges(), right) == blocked->preview.getChanges().end()
+                && !hasItem(blocked->preview.getBuffer().getTile(left), leftId),
+            "Preview wrote into a blocked footprint"
+        );
+        check(bool(DrawOperations::commitTerrainPreview(*blocked, config, profile, commit, cells)), "Place of the remaining ground failed");
+        check(snapshotTilesEqual(map.getTile(right), preserved), "Place modified the blocked tile");
+        check(!hasItem(map.getTile(left), leftId), "Place wrote half of a blocked doodad");
+        for (const auto& at : blocked->preview.getChanges()) {
+            check(snapshotTilesEqual(map.getTile(at), blocked->preview.getBuffer().getTile(at)), "Place differed from the clipped preview");
+        }
+        check(editor.actionQueue->undo() && snapshotTilesEqual(map.getTile(right), preserved), "Undo changed the blocked tile");
+    };
+    verifyBlocked(mask, nullptr);
+    report << "I77_COMPOSITE_SELECTION_HOLE_PASS\n";
+    auto* protectedTile = map.createTile(right.x, right.y, right.z);
+    protectedTile->setGround(Item::Create(g_brushes.getBrush("grass")->as<GroundBrush>()->getPlacementItemId()));
+    const auto original = protectedTile->deepCopy();
+    verifyBlocked({}, original.get());
+    report << "I77_COMPOSITE_PROTECTED_TILE_PASS\n";
+    map.clearChanges();
+}
+
 // Doors on top of the walls (G4 iteration 12e): one door item per planned door after Commit, none after Undo, again after
 // Redo; a door kind without a wall brush or an unknown kind is refused, and a plan without doors keeps its fingerprint.
 void doors(uint32_t side, std::ostream& report) {
@@ -3483,8 +3554,9 @@ void run() {
 		endToEnd(250, report, true);
 		structures(100, report);
 		structures(250, report);
-		doors(100, report);
-		doors(250, report);
+        compositeFootprint(report);
+        doors(100, report);
+        doors(250, report);
 		ruinsAndCamps(250, report);
 		campfires(250, report);
 		guiCaves(report);
