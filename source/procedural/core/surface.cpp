@@ -358,8 +358,10 @@ std::expected<void, SurfaceError> placeFords(std::vector<SurfaceKind>& kinds, ui
 	uint32_t token = 0;
 	queue.reserve(count);
 	const auto isWater = [&](size_t i) { return kinds[i] == SurfaceKind::River || kinds[i] == SurfaceKind::Lake; };
-	std::optional<uint32_t> repairStart;  // the fixed start, taken from the first labelling (repair mode)
-	for (;;) {
+    // The fixed start, taken from the first labelling (repair mode). size_t, not uint32_t: MSVC 14.52 (x64 Release) loaded
+    // the whole 8-byte std::optional<uint32_t>, flag included, as the index in labels->label[*repairStart].
+    std::optional<size_t> repairStart;
+    for (;;) {
 		auto labels = walkableLabelsOf(kinds, width, height, doors, true, stop);
 		if (!labels) {
 			if (labels.error() == ReachabilityError::Cancelled) return std::unexpected(SurfaceError::Cancelled);
@@ -370,9 +372,15 @@ std::expected<void, SurfaceError> placeFords(std::vector<SurfaceKind>& kinds, ui
 		// Repair mode: the components that hold a door or an exit and are not the start's component.
 		std::vector<uint8_t> needsFord;
 		if (shape.repair) {
-			if (!repairStart) repairStart = fixedStartOf(*labels, width, height);
-			if (!repairStart) return {};
-			needsFord.assign(components, 0);
+            if (!repairStart) {
+                if (const auto start = fixedStartOf(*labels, width, height)) {
+                    repairStart = *start;
+                }
+            }
+            if (!repairStart) {
+                return {};
+            }
+            needsFord.assign(components, 0);
 			for (const uint32_t door : doors) needsFord[labels->label[door]] = 1;
 			for (const uint32_t site : shape.sites) needsFord[labels->label[site]] = 1;
 			for (const uint32_t cell : exitCellsOf(*labels, width, height)) needsFord[labels->label[cell]] = 1;

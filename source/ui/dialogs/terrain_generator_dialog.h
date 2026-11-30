@@ -9,9 +9,10 @@
 #include "procedural/adapter/generation_selection.h"
 #include "procedural/adapter/style_profile_store.h"
 #include "procedural/adapter/terrain_preparation.h"
+#include "procedural/adapter/terrain_target.h"
 #include "procedural/core/candidate_series.h"
-#include "procedural/core/terrain_preset.h"
 #include "procedural/core/preview_viewport.h"
+#include "procedural/core/terrain_preset.h"
 
 #include <array>
 #include <chrono>
@@ -53,30 +54,40 @@ public:
 	~TerrainGeneratorDialog() override = default;
 
 private:
-	struct Request {
-		rme::procedural::GenerationConfig config;
-		rme::procedural::GroundProfile profile;
-	};
+    friend struct TerrainBenchmarkProbe; // Private application-entry probe reads completed preview metrics.
+    struct Request {
+        rme::procedural::GenerationConfig config;
+        rme::procedural::GroundProfile profile;
+    };
 
-	void OnInputChanged(wxCommandEvent& event);
-	void OnProfileChosen(wxCommandEvent& event);
-	void OnFeedback(rme::procedural::FeedbackAction action);
-	void OnRollback(wxCommandEvent& event);
-	void RefreshHistoryChoices();
-	std::optional<rme::procedural::StyleHistoryStore> style_history_;
-	std::string history_error_;
-	wxTextCtrl* feedback_note_ = nullptr;
-	wxButton *approve_button_ = nullptr, *reject_button_ = nullptr, *adjust_button_ = nullptr, *rollback_button_ = nullptr;
-	wxChoice* history_choice_ = nullptr;
+    void OnInputChanged(wxCommandEvent& event);
+    void OnProfileChosen(wxCommandEvent& event);
+    void OnFeedback(rme::procedural::FeedbackAction action);
+    void OnRollback(wxCommandEvent& event);
+    void RefreshHistoryChoices();
+    std::optional<rme::procedural::StyleHistoryStore> style_history_;
+    std::string history_error_;
+    wxTextCtrl* feedback_note_ = nullptr;
+    wxButton *approve_button_ = nullptr, *reject_button_ = nullptr, *adjust_button_ = nullptr, *rollback_button_ = nullptr;
+    wxChoice* history_choice_ = nullptr;
 	std::vector<std::string> history_ids_;
 	rme::procedural::StyleAdjustment default_adjustment_ {};
 	void OnPreview(wxCommandEvent& event);
 	void OnPreviewTick(wxTimerEvent& event);
+    void DeferRelease();
+    void Discard(rme::procedural::PreparedTerrain&& result);
+    void OnReleaseTick(wxTimerEvent& event);
     void OnCandidateSelected(wxListEvent& event);
     bool StartCandidate(uint64_t seed);
     void SelectCandidate(uint32_t index);
     void UpdateCandidateLabels();
     bool SeriesCurrent();
+    // True while a result is prepared or validated in steps.
+    bool PreviewRunning() const
+    {
+        return preview_steps_ || validation_steps_ || completing_;
+    }
+    void FinishCandidate(rme::procedural::PreparedTerrain& result, const Request& request);
     bool CandidateAllowed() const;
     struct Candidate {
         rme::procedural::CandidateScore score;
@@ -128,6 +139,8 @@ private:
     // I61: GUI-thread steps of the running preparation and the longest one.
     uint64_t preview_step_count_ = 0;
     std::chrono::steady_clock::duration preview_longest_step_ {};
+    // Longest whole timer handler since Preview was pressed (I73), for the G8 benchmark.
+    std::chrono::steady_clock::duration preview_longest_tick_ {};
     // Fills both lists; returns the number of {blocking, other} warnings.
     std::pair<size_t, size_t> ShowReport(const Request& request, const Candidate& row);
     // I59: named settings in the local profile folder's "presets" subfolder, and a random seed.
@@ -209,14 +222,27 @@ private:
 	bool has_source_map_ = false;
 
 	std::optional<rme::procedural::PreparedTerrain> prepared_;
-	std::optional<rme::procedural::GenerationSelection> selection_;
-	std::optional<Request> pending_request_;
-	std::optional<rme::procedural::TerrainPreparationSteps> preview_steps_;
-	wxTimer preview_timer_{this};
-	wxBitmap preview_bitmap_;
-	wxString status_message_;
+    // Results no longer needed, freed in parts by the preview ticks before the next step runs (I74).
+    std::vector<rme::procedural::PreparedTerrain> releasing_;
+    // Drains releasing_ when no preview job runs (after Cancel or a candidate switch).
+    wxTimer release_timer_ {this};
+    std::optional<rme::procedural::GenerationSelection> selection_;
+    std::optional<Request> pending_request_;
+    std::optional<rme::procedural::TerrainPreparationSteps> preview_steps_;
+    // A prepared result and its request while its target validation runs in steps (I74); the steps borrow them.
+    struct Completing {
+        rme::procedural::PreparedTerrain result;
+        Request request;
+        bool validated = false; // FinishCandidate runs in the next tick, apart from the last validation step.
+        uint64_t registers = 0; // locationRegistersFingerprint() when the validation started, checked before finishing.
+    };
+    std::optional<Completing> completing_;
+    std::optional<rme::procedural::TargetValidationSteps> validation_steps_;
+    wxTimer preview_timer_ {this};
+    wxBitmap preview_bitmap_;
+    wxString status_message_;
 
-	wxChoice* scope_choice_ = nullptr;
+    wxChoice* scope_choice_ = nullptr;
 	wxSpinCtrl* x_spin_ = nullptr;
 	wxSpinCtrl* y_spin_ = nullptr;
 	wxSpinCtrl* z_spin_ = nullptr;

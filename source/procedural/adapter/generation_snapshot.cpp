@@ -153,33 +153,58 @@ bool snapshotMatchesMap(const Map& map, const GenerationSnapshot& snapshot) noex
 }
 
 bool snapshotMatchesMapAtRevision(const Map& map, const GenerationSnapshot& snapshot, uint64_t revision) noexcept {
-	if (!wxIsMainThread() || map.getGeneration() != snapshot.input.mapGeneration ||
-		map.getChangeTracker().getGeneration() != revision ||
-		g_version.GetAssetRevision() != snapshot.input.assetRevision ||
-		uint32_t(map.getWidth()) != snapshot.mapWidth || uint32_t(map.getHeight()) != snapshot.mapHeight ||
-		uint32_t(map.getVersion().otbm) != snapshot.mapFormat || uint32_t(map.getVersion().client) != snapshot.mapClientVersion) return false;
-	const auto& context = snapshot.context;
-	if (context.x < 0 || context.y < 0 || context.z < 0 || context.z >= MAP_LAYERS || !context.width || !context.height ||
-		uint64_t(context.x) + context.width > uint64_t(MAP_MAX_WIDTH) + 1 ||
-		uint64_t(context.y) + context.height > uint64_t(MAP_MAX_HEIGHT) + 1 ||
-		uint64_t(context.width) * context.height != snapshot.cells.size()) return false;
-	for (uint32_t y = 0; y < context.height; ++y) {
-		for (uint32_t x = 0; x < context.width; ++x) {
-			const Position position(int(context.x + x), int(context.y + y), context.z);
-			const auto* location = map.getTileL(position);
-			const auto& cell = snapshot.cells[size_t(y) * context.width + x];
-			if (cell.original && cell.original->getPosition() != position) return false;
-			if (!snapshotTilesEqual(location ? location->get() : nullptr, cell.original.get())) return false;
-			if (cell.spawnCount != (location ? location->getSpawnCount() : 0) ||
-				cell.waypointCount != (location ? location->getWaypointCount() : 0) ||
-				cell.townCount != (location ? location->getTownCount() : 0)) return false;
-			const auto* exits = location ? location->getHouseExits() : nullptr;
-			if ((!exits && !cell.houseExits.empty()) || (exits && *exits != cell.houseExits)) return false;
-		}
-	}
-	return true;
+    return snapshotHeaderMatchesMap(map, snapshot, revision) && snapshotRowsMatchMap(map, snapshot, 0, snapshot.context.height);
 }
 
+bool snapshotHeaderMatchesMap(const Map& map, const GenerationSnapshot& snapshot, uint64_t revision) noexcept
+{
+    if (!wxIsMainThread() || map.getGeneration() != snapshot.input.mapGeneration || map.getChangeTracker().getGeneration() != revision
+        || g_version.GetAssetRevision() != snapshot.input.assetRevision || uint32_t(map.getWidth()) != snapshot.mapWidth
+        || uint32_t(map.getHeight()) != snapshot.mapHeight || uint32_t(map.getVersion().otbm) != snapshot.mapFormat
+        || uint32_t(map.getVersion().client) != snapshot.mapClientVersion) {
+        return false;
+    }
+    const auto& context = snapshot.context;
+    if (context.x < 0 || context.y < 0 || context.z < 0 || context.z >= MAP_LAYERS || !context.width || !context.height
+        || uint64_t(context.x) + context.width > uint64_t(MAP_MAX_WIDTH) + 1
+        || uint64_t(context.y) + context.height > uint64_t(MAP_MAX_HEIGHT) + 1
+        || uint64_t(context.width) * context.height != snapshot.cells.size()) {
+        return false;
+    }
+    return true;
+}
+
+bool snapshotRowsMatchMap(const Map& map, const GenerationSnapshot& snapshot, uint32_t firstRow, uint32_t rowCount) noexcept
+{
+    const auto& context = snapshot.context;
+    if (!wxIsMainThread() || uint64_t(context.width) * context.height != snapshot.cells.size()) {
+        return false;
+    }
+    const uint32_t end = firstRow + std::min(rowCount, context.height - std::min(firstRow, context.height));
+    for (uint32_t y = firstRow; y < end; ++y) {
+        for (uint32_t x = 0; x < context.width; ++x) {
+            const Position position(int(context.x + x), int(context.y + y), context.z);
+            const auto* location = map.getTileL(position);
+            const auto& cell = snapshot.cells[size_t(y) * context.width + x];
+            if (cell.original && cell.original->getPosition() != position) {
+                return false;
+            }
+            if (!snapshotTilesEqual(location ? location->get() : nullptr, cell.original.get())) {
+                return false;
+            }
+            if (cell.spawnCount != (location ? location->getSpawnCount() : 0)
+                || cell.waypointCount != (location ? location->getWaypointCount() : 0)
+                || cell.townCount != (location ? location->getTownCount() : 0)) {
+                return false;
+            }
+            const auto* exits = location ? location->getHouseExits() : nullptr;
+            if ((!exits && !cell.houseExits.empty()) || (exits && *exits != cell.houseExits)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 std::vector<uint8_t> surfaceKeepClear(const GenerationSnapshot& snapshot, bool outerBorderBrushes) {
 	const auto& input = snapshot.input;

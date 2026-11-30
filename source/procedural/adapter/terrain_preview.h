@@ -29,14 +29,29 @@ public:
 	// fingerprint only; source payload/revision still need snapshotMatchesMap.
 	[[nodiscard]] bool matchesSource(const GenerationSnapshot&, const GroundPlan&) const noexcept;
 	[[nodiscard]] std::expected<bool, AssetFingerprintError> matchesAssets(std::stop_token stop = {}) const noexcept;
+    // The same check against a catalog fingerprint computed by the caller, so several floors can share one.
+    [[nodiscard]] bool matchesAssets(uint64_t current) const noexcept;
+    // Frees up to count changed tiles, last first, so a large preview can be released over several GUI-thread steps
+    // (Tile and Item destructors notify the Lua registry, so this stays on the GUI thread). The preview is unusable
+    // afterwards. Returns the number of tiles left.
+    size_t releaseTiles(size_t count);
+    // currentFingerprint() in parts, so a caller can spread the scan over several GUI-thread steps.
+    struct FingerprintScan {
+        uint64_t hash = 0;
+        size_t next = 0;
+    };
+    [[nodiscard]] std::optional<FingerprintScan> beginFingerprint() const noexcept;
+    // Hashes up to count further changes; false when a change is invalid or the preview went stale.
+    [[nodiscard]] bool continueFingerprint(FingerprintScan& scan, size_t count) const noexcept;
+
 private:
 	friend class ::DrawOperations;
 	TerrainPreview() = default;
-	GenerationConfig config_;
-	uint64_t mapGeneration_ = 0, mapRevision_ = 0, assetRevision_ = 0, planFingerprint_ = 0;
-	uint64_t fingerprint_ = 0, estimatedPeakBytes_ = 0;
-	uint64_t sourceFingerprint_ = 0;
-	uint64_t assetsFingerprint_ = 0;
+    GenerationConfig config_;
+    uint64_t mapGeneration_ = 0, mapRevision_ = 0, assetRevision_ = 0, planFingerprint_ = 0;
+    uint64_t fingerprint_ = 0, estimatedPeakBytes_ = 0;
+    uint64_t sourceFingerprint_ = 0;
+    uint64_t assetsFingerprint_ = 0;
 	std::unique_ptr<BaseMap> buffer_;
 	std::vector<Position> changes_;
 	// Sorted vegetation item IDs this preview may hold besides ground and borders.

@@ -4,19 +4,34 @@
 
 #include "app/client_version.h"
 #include "app/managers/version_manager.h"
-#include "procedural/core/reference_header.h"
+#include "brushes/brush.h"
+#include "rendering/core/graphics.h"
 #include "util/file_system.h"
+#include "item_definitions/core/item_definition_store.h"
+#include "procedural/core/reference_header.h"
 
-#include <algorithm>
 #include <fstream>
-#include <iterator>
-#include <system_error>
 #include <vector>
 
 namespace rme::procedural {
 namespace {
 
 std::filesystem::path toPath(const wxString& text) { return std::filesystem::path(std::wstring(text.wc_str())); }
+
+ProfileAssetLookup loadedAssets()
+{
+    return {
+        g_graphics.getItemSpriteMaxID(),
+        [](uint16_t id) -> std::optional<uint32_t> {
+            const auto item = g_item_definitions.get(id);
+            if (!item || item.isMetaItem()) {
+                return std::nullopt;
+            }
+            return item.clientId();
+        },
+        [](std::string_view name) { return g_brushes.getBrush(name) != nullptr; }
+    };
+}
 
 std::optional<std::string> sha256OfFile(const std::filesystem::path& file) {
 	std::ifstream in(file, std::ios::binary);
@@ -52,38 +67,23 @@ std::filesystem::path styleProfileDirectory() {
 
 void offerStyleHistory(ProfileOffer& offer, const StyleHistory& history, const ClientAssetIds& ids) {
 	for (auto& p : offer.offered) p.baseId = styleIdentity(p.profile);
-	for (const auto& v : history.versions) {
-		if (checkProfile(v.profile, ids.client, ids.otbSha256, ids.datSha256, 7) != ProfileCompatibility::Compatible) continue;
-		offer.offered.push_back({"Local " + v.id.substr(0, 8) + (v.parent.empty() ? " (base)" : " <- " + v.parent.substr(0, 8)),
-			v.profile, v.id, v.base, v.adjustment});
-	}
+    const auto assets = loadedAssets();
+    for (const auto& v : history.versions) {
+        if (checkProfile(v.profile, ids.client, ids.otbSha256, ids.datSha256, 7) != ProfileCompatibility::Compatible) {
+            continue;
+        }
+        const auto name = "Local " + v.id.substr(0, 8) + (v.parent.empty() ? " (base)" : " <- " + v.parent.substr(0, 8));
+        if (auto problem = profileAssetProblem(v.profile, assets)) {
+            offer.problems.push_back(name + ": " + *problem);
+            ++offer.notUsable;
+            continue;
+        }
+        offer.offered.push_back({name, v.profile, v.id, v.base, v.adjustment});
+    }
 }
 
 StyleProfileFolder scanStyleProfiles(const std::filesystem::path& folder, const ClientAssetIds& ids, size_t maxFiles, size_t maxFileBytes) {
-	StyleProfileFolder result;
-	result.path = folder;
-	std::error_code ec;
-	result.exists = std::filesystem::is_directory(folder, ec);
-	if (!result.exists) return result;
-
-	std::vector<std::filesystem::path> files;
-	for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
-		std::error_code fileEc;
-		if (it->is_regular_file(fileEc) && !fileEc && it->path().extension() == ".profile") files.push_back(it->path());
-	}
-	std::sort(files.begin(), files.end());
-	if (files.size() > maxFiles) files.resize(maxFiles);
-
-	std::vector<NamedProfileText> texts;
-	for (const auto& file : files) {
-		std::error_code sizeEc;
-		const auto size = std::filesystem::file_size(file, sizeEc);
-		std::ifstream in(file, std::ios::binary);
-		if (sizeEc || size > maxFileBytes || !in) { ++result.unreadable; continue; }
-		texts.push_back({file.stem().string(), std::string(std::istreambuf_iterator<char>(in), {})});
-	}
-	result.offer = offerProfiles(texts, ids.client, ids.otbSha256, ids.datSha256);
-	return result;
+    return scanStyleProfiles(folder, ids.client, ids.otbSha256, ids.datSha256, loadedAssets(), maxFiles, maxFileBytes);
 }
 
 } // namespace rme::procedural

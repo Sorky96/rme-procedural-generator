@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "procedural/core/terrain_preset.h"
+#include "procedural/core/atomic_save_lock.h"
 #include "procedural/core/style_learning.h"
 
 #include <algorithm>
@@ -102,14 +103,15 @@ std::expected<void, PresetSaveError> saveTerrainPreset(
     std::error_code ec;
     std::filesystem::create_directories(directory, ec);
     if (ec) return std::unexpected(PresetSaveError::WriteFailed);
-    const auto lock = directory / ".preset-save.lock";
-    if (!std::filesystem::create_directory(lock, ec)) return std::unexpected(PresetSaveError::Busy);
-    struct Cleanup { std::filesystem::path path; ~Cleanup() { std::error_code e; std::filesystem::remove_all(path, e); } } cleanup {lock};
+    const AtomicSaveLock lock(directory / ".preset-save.lock");
+    if (!lock) {
+        return std::unexpected(PresetSaveError::Busy);
+    }
     const auto path = directory / (std::string(name) + std::string(terrainPresetExtension));
     const bool exists = std::filesystem::exists(path, ec);
     if (ec) return std::unexpected(PresetSaveError::WriteFailed);
     if (exists && !overwrite) return std::unexpected(PresetSaveError::Exists);
-    const auto temporary = lock / "pending";
+    const auto& temporary = lock.pending();
     {
         std::ofstream out(temporary, std::ios::binary);
         out.write(text->data(), std::streamsize(text->size()));

@@ -4,6 +4,7 @@ target_sources(rme_procedural_core PRIVATE core/candidate_score.cpp core/candida
 find_package(nlohmann_json CONFIG REQUIRED)
 target_sources(rme_procedural_core PRIVATE core/style_history.cpp)
 target_sources(rme_procedural_core PRIVATE core/style_learning.cpp)
+target_sources(rme_procedural_core PRIVATE core/atomic_save_lock.cpp)
 target_sources(rme PRIVATE adapter/open_map_learning.cpp adapter/decor_source.cpp
     ${PROJECT_SOURCE_DIR}/source/ui/dialogs/style_learning_dialog.cpp)
 add_executable(test_procedural_style_learning ${PROJECT_SOURCE_DIR}/tests/test_procedural_style_learning.cpp)
@@ -171,6 +172,14 @@ add_executable(test_procedural_terrain_preset ${PROJECT_SOURCE_DIR}/tests/test_p
 target_link_libraries(test_procedural_terrain_preset PRIVATE rme_procedural_core)
 add_test(NAME test_procedural_terrain_preset COMMAND test_procedural_terrain_preset)
 
+add_executable(test_procedural_robustness ${PROJECT_SOURCE_DIR}/tests/test_procedural_robustness.cpp)
+target_link_libraries(test_procedural_robustness PRIVATE rme_procedural_core)
+add_test(NAME test_procedural_robustness COMMAND test_procedural_robustness)
+
 add_executable(test_procedural_preview_viewport ${PROJECT_SOURCE_DIR}/tests/test_procedural_preview_viewport.cpp)
 target_link_libraries(test_procedural_preview_viewport PRIVATE rme_procedural_core)
 add_test(NAME test_procedural_preview_viewport COMMAND test_procedural_preview_viewport)
+
+add_executable(test_procedural_ci_smoke ${PROJECT_SOURCE_DIR}/tests/test_procedural_ci_smoke.cpp)
+target_link_libraries(test_procedural_ci_smoke PRIVATE rme_procedural_core)
+add_test(NAME test_procedural_ci_smoke COMMAND test_procedural_ci_smoke)

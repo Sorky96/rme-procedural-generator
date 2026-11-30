@@ -56,4 +56,16 @@ std::expected<Editor*, TargetValidationError> validateSelectedTerrainTarget(
 	const PreparedTerrain& prepared, const GenerationSelection& selection, const GenerationConfig& currentConfig,
 	const GroundProfile& currentProfile, std::stop_token stop = {});
 
+// validateTerrainTarget() (selection == nullptr) or validateSelectedTerrainTarget() with the scans of
+// validatePreparedTerrainSteps() spread over GUI-thread steps (I74). The target is looked up again before every
+// resume, so a closed editor or another map fails before the borrowed map is read, and the preflight and selection
+// checks run again after the last step: the result describes that last step only, with the same limits as above.
+// prepared and selection are borrowed until the steps finish or are destroyed. Not for Place: a commit still calls
+// the synchronous functions directly before mutating.
+using TargetValidationSteps = PreparationSteps<std::expected<Editor*, TargetValidationError>>;
+TargetValidationSteps validateTerrainTargetSteps(
+    const PreparedTerrain& prepared, const GenerationSelection* selection, GenerationConfig currentConfig, GroundProfile currentProfile,
+    std::stop_token stop = {}
+);
+
 } // namespace rme::procedural

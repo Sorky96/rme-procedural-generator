@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "procedural/core/style_learning.h"
-#include "procedural/core/doodad_class.h"
-#include "procedural/core/style_profile_set.h"
-#include "procedural/core/style_history.h"
-#include "procedural/core/candidate_series.h"
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <optional>
-#include <iostream>
+#include "procedural/core/atomic_save_lock.h"
+#include "procedural/core/candidate_series.h"
+#include "procedural/core/doodad_class.h"
+#include "procedural/core/style_history.h"
+#include "procedural/core/style_learning.h"
+#include "procedural/core/style_profile_set.h"
 
 using namespace rme::procedural;
 namespace {
@@ -366,9 +367,11 @@ int main(int argc, char** argv) {
     check(!std::filesystem::exists(overflow), "no extra profile created");
     const auto blocker = dir / "file-not-folder"; { std::ofstream out(blocker); out << "block"; }
     check(!saveLearnedProfile(blocker, "forest", *a, false), "write failure visible");
-    std::filesystem::create_directory(unique / ".learning-save.lock", ec);
-    check(!saveLearnedProfile(unique, "locked", *a, true), "concurrent save conflict");
-    std::filesystem::remove(unique / ".learning-save.lock", ec);
+    {
+        const AtomicSaveLock lock(unique / ".learning-save.lock");
+        check(bool(lock), "hold profile save lock");
+        check(!saveLearnedProfile(unique, "locked", *a, true), "concurrent save conflict");
+    }
     auto history = StyleHistoryStore::open(dir / "history.json");
     check(bool(history), "I54 store opens");
     if (!failures) std::cout << "STYLE_LEARNING_PASS\n";

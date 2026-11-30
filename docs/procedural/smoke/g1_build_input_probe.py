@@ -50,7 +50,7 @@ entry_compile = '' if args.application_entry else compile_command(app_record, ap
 cmd.write_text('@echo off\ncall "C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvarsall.bat" x64 >nul\n'
     f'cd /d "{build}"\n' + entry_compile + compile_command(template, probe_source, probe_obj) +
     '\nif errorlevel 1 exit /b 1\n' +
-    f'link /nologo @"{rsp}" /out:"{out / "snapshot_probe.exe"}" /machine:x64 /INCREMENTAL:NO /subsystem:console /LTCG{symbol_options}\nexit /b %errorlevel%\n', encoding='utf-8')
+    f'link /nologo @"{rsp}" /out:"{out / "snapshot_probe.exe"}" /machine:x64 /INCREMENTAL:NO /MANIFEST:EMBED /subsystem:console /LTCG{symbol_options}\nexit /b %errorlevel%\n', encoding='utf-8')
 with (out / 'build.log').open('w', encoding='utf-8') as log:
     subprocess.run(['cmd', '/c', str(cmd)], stdout=log, stderr=subprocess.STDOUT, check=True)
 if hashlib.sha256(probe_source.read_bytes()).hexdigest() != probe_hash or any(

@@ -1343,4 +1343,29 @@ std::expected<PreparedTerrain, PreparationError> prepareTerrain(
 	}
 }
 
+bool releasePreparedTiles(PreparedTerrain& prepared, std::chrono::steady_clock::time_point deadline)
+{
+    // The deadline is checked before every chunk, so a call overruns it by at most one chunk.
+    constexpr size_t chunk = 1024;
+    for (auto* level : {prepared.plateau.get(), prepared.cave.get()}) {
+        if (level && !releasePreparedTiles(*level, deadline)) {
+            return false;
+        }
+    }
+    while (!prepared.preview.getChanges().empty()) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        prepared.preview.releaseTiles(chunk);
+    }
+    auto& cells = prepared.snapshot.cells;
+    while (!cells.empty()) {
+        cells.resize(cells.size() - std::min(chunk, cells.size()));
+        if (!cells.empty() && std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace rme::procedural

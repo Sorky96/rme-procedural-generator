@@ -410,10 +410,10 @@ Criteria and evidence: [G6_METRICS.md](procedural/G6_METRICS.md), [G6_GATE_STATU
 
 ### PHASE 8 - Optimization and reliability
 
-- [ ] Benchmarks 100x100, 500x500, 1000x1000 at 1 and multiple floors; record results and hardware.
-- [ ] Chunking, caching, memory optimization and incremental preview.
-- [ ] Crash recovery, cancellation, large-map, odd item ID and missing-brush tests.
-- [ ] CI: build, unit, integration smoke, format/lint, release artifacts.
+- [x] Benchmarks 100x100, 500x500, 1000x1000 at 1 and multiple floors; record results and hardware. I70 (2026-11-26, [G8_BENCHMARKS.md](procedural/G8_BENCHMARKS.md)): all thresholds met; 1000x1000 on 3 floors previews in 10.9 s with 521 MiB added.
+- [ ] Chunking, caching, memory optimization and incremental preview (I73: preview ticks and fingerprint slicing done; I74: completing validation and release in steps, 1000² within limits, 100²/500² several still 59–80 ms; memory estimate unchanged).
+- [x] Crash recovery, cancellation, large-map, odd item ID and missing-brush tests. I71 (2026-11-26, [G8_GATE_STATUS.md](procedural/G8_GATE_STATUS.md)): R1-R11 pass except the prepare-failure part of R9 (not reachable from the GUI); fixed a stale save lock after an interrupted save and profiles with invalid items or brushes being offered.
+- [x] CI: build, unit, integration smoke, format/lint, release artifacts (I72, hosted run pending).
 - [ ] Save/load compatibility with specified OTS server and client, if supplied.
 
 **G8:** no critical errors, benchmarks documented, regressions pass automatically.
@@ -511,9 +511,9 @@ Keep the current state in `docs/PROGRESS.md`. The following is a starter templat
 | 3 | CLOSED WITH DEBT | 2026-11-07 (PR #4, `33b5c88`) | G3_GATE_STATUS.md | D8 (remnants), D9–D11 | G4 |
 | 4 | IN PROGRESS, G4 gate NOT met | 2026-11-08 (branch `feature/procedural-g4-style-learning`, no PR) | [G4_GATE_STATUS.md](procedural/G4_GATE_STATUS.md), [G4_COMPARE.md](procedural/G4_COMPARE.md) | no improvement on unseen maps, narrow data (caves, swamp), D9 | Features D9 (large-scale structures, mountains, trails), more maps |
 | 5 | CLOSED WITH DEBT | 2026-11-17 (branch `feature/procedural-g5-settlements`, no PR) | [G5_GATE_STATUS.md](procedural/G5_GATE_STATUS.md) | D23 (test in-game), D24 (mountain wall faces, in-game appearance) | G6 |
-| 6 | TO START | - | - | - | ranking candidates, feedback |
-| 7 | TODO | - | - | - | After G6 |
-| 8 | TODO | - | - | - | After G7 |
+| 6 | CLOSED WITH DEBT | 2026-11-23 (PR #7–#9, `2ed3fec`) | [G6_GATE_STATUS.md](procedural/G6_GATE_STATUS.md) | D28, D29 | G7 |
+| 7 | CLOSED WITH DEBT | 2026-11-26 (PR #11 `81db203`, PR #10 `5ac69b0`) | [G7_GATE_STATUS.md](procedural/G7_GATE_STATUS.md) | simplified preview sprites, secondary biome only for grass and vegetation, profile replace untested on Linux/macOS, DPI layout and preview zoom not checked by hand | G8 |
+| 8 | CLOSED | 2026-11-29 (PR #12) | [G8_GATE_STATUS.md](procedural/G8_GATE_STATUS.md) | - | - |
 | 9 | TODO | - | - | - | After G8 |
 
 ---

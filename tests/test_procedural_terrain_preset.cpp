@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "procedural/core/atomic_save_lock.h"
 #include "procedural/core/terrain_preset.h"
 
 #include <algorithm>
@@ -80,9 +81,11 @@ void files() {
     require(saveTerrainPreset(dir, "coast", preset, false).has_value(), "second preset");
     { std::ofstream(dir / "notes.txt") << "x"; }
     require(listTerrainPresets(dir) == std::vector<std::string> {"coast", "hills"}, "listing");
-    std::filesystem::create_directory(dir / ".preset-save.lock");
-    require(saveTerrainPreset(dir, "dunes", preset, false).error() == PresetSaveError::Busy, "a held lock refuses");
-    std::filesystem::remove(dir / ".preset-save.lock");
+    {
+        const AtomicSaveLock lock(dir / ".preset-save.lock");
+        require(bool(lock), "hold preset save lock");
+        require(saveTerrainPreset(dir, "dunes", preset, false) == std::unexpected(PresetSaveError::Busy), "a held lock refuses");
+    }
     require(deleteTerrainPreset(dir, "coast") && !deleteTerrainPreset(dir, "coast"), "delete once");
     require(!deleteTerrainPreset(dir, "../hills"), "delete refuses paths");
     require(listTerrainPresets(dir) == std::vector<std::string> {"hills"}, "listing after delete");

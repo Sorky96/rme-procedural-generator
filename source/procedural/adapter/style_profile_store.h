@@ -30,13 +30,6 @@ struct ClientAssetIds {
 // Add compatible local snapshots without modifying the read-only source profiles.
 void offerStyleHistory(ProfileOffer& offer, const StyleHistory& history, const ClientAssetIds& ids);
 
-struct StyleProfileFolder {
-	std::filesystem::path path;
-	bool exists = false;
-	size_t unreadable = 0;      // files over the size limit or that could not be read
-	ProfileOffer offer;
-};
-
 // Reads at most maxFiles files of at most maxFileBytes each, in name order, and offers the compatible ones.
 [[nodiscard]] StyleProfileFolder scanStyleProfiles(const std::filesystem::path& folder, const ClientAssetIds& ids,
 	size_t maxFiles = 64, size_t maxFileBytes = 1u << 20);
