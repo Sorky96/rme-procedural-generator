@@ -10,6 +10,10 @@ target_sources(rme PRIVATE adapter/open_map_learning.cpp adapter/decor_source.cp
 add_executable(test_procedural_style_learning ${PROJECT_SOURCE_DIR}/tests/test_procedural_style_learning.cpp)
 target_link_libraries(test_procedural_style_learning PRIVATE rme_procedural_core)
 add_test(NAME test_procedural_style_learning COMMAND test_procedural_style_learning "${PROJECT_SOURCE_DIR}/scratchpad/style-learning-tests")
+add_test(NAME test_procedural_learned_determinism
+    COMMAND "${CMAKE_COMMAND}" "-DPROBE=$<TARGET_FILE:test_procedural_style_learning>"
+        "-DPROFILE=${CMAKE_CURRENT_BINARY_DIR}/learned-determinism/fixture.profile"
+        -P "${PROJECT_SOURCE_DIR}/tests/procedural_learned_determinism.cmake")
 target_link_libraries(rme_procedural_core PRIVATE nlohmann_json::nlohmann_json)
 add_executable(test_procedural_style_history ${PROJECT_SOURCE_DIR}/tests/test_procedural_style_history.cpp)
 target_link_libraries(test_procedural_style_history PRIVATE rme_procedural_core)

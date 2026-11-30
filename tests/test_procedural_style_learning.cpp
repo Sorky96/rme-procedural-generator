@@ -3,12 +3,14 @@
 #include <iostream>
 #include <iterator>
 #include <optional>
+#include <string_view>
 #include "procedural/core/atomic_save_lock.h"
 #include "procedural/core/candidate_series.h"
 #include "procedural/core/doodad_class.h"
 #include "procedural/core/style_history.h"
 #include "procedural/core/style_learning.h"
 #include "procedural/core/style_profile_set.h"
+#include "procedural/core/surface.h"
 
 using namespace rme::procedural;
 namespace {
@@ -23,8 +25,39 @@ SemanticMap fixture(int natural, int unknown = 0) {
         check(bool(m.set(10 + i % 64, 20 + i / 64, 7, i < natural ? grass : mystery, bit(Trait::HasGround))), "fixture cell");
     return m;
 }
+
+int runDeterminism(std::string_view mode, const std::filesystem::path& path)
+{
+    if (mode == "--write-determinism-profile") {
+        const auto map = fixture(2048, 2048);
+        auto mapping = proposeKeyMap(map.groundKeys(), defaultKeyRules());
+        mapping.back().kind = StyleKind::Dirt;
+        const auto sample = inspectLearningSample(map, mapping, {}, true);
+        if (!sample || failures) {
+            return 1;
+        }
+        const auto profile = fitLearningSample(*sample, mapping, "10.98", "otb", "dat");
+        return profile && saveLearnedProfile(path.parent_path(), path.stem().string(), *profile, true) ? 0 : 1;
+    }
+    std::ifstream file(path, std::ios::binary);
+    const std::string text(std::istreambuf_iterator<char> {file}, {});
+    const auto profile = parseProfile(text);
+    if (!profile || !profile->tuning || !profile->tuning->dirtPermille) {
+        return 1;
+    }
+    const auto surface = generateSurface({{100, 100, 7, 128, 96}, 1729, *profile->tuning}, {512, 512, 16}, {16384, 1u << 20, 64u << 20});
+    if (!surface || !surface->valid() || std::ranges::find(surface->cells, SurfaceKind::Dirt) == surface->cells.end()
+        || std::ranges::find(surface->cells, SurfaceKind::Grass) == surface->cells.end()) {
+        return 1;
+    }
+    std::cout << surface->fingerprint() << '\n';
+    return 0;
+}
 }
 int main(int argc, char** argv) {
+    if (argc == 3 && (std::string_view(argv[1]) == "--write-determinism-profile" || std::string_view(argv[1]) == "--fingerprint")) {
+        return runDeterminism(argv[1], argv[2]);
+    }
     auto m = fixture(1024, 1024);
     auto mapping = proposeKeyMap(m.groundKeys(), defaultKeyRules());
     check(mapping.back().kind == StyleKind::Unmapped, "unknown names not guessed");
