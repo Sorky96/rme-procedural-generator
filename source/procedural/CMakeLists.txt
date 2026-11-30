@@ -174,7 +174,8 @@ add_test(NAME test_procedural_terrain_report COMMAND test_procedural_terrain_rep
 
 add_executable(test_procedural_terrain_preset ${PROJECT_SOURCE_DIR}/tests/test_procedural_terrain_preset.cpp)
 target_link_libraries(test_procedural_terrain_preset PRIVATE rme_procedural_core)
-add_test(NAME test_procedural_terrain_preset COMMAND test_procedural_terrain_preset)
+add_test(NAME test_procedural_terrain_preset
+    COMMAND test_procedural_terrain_preset "${PROJECT_SOURCE_DIR}/data/procedural/samples/presets")
 
 add_executable(test_procedural_robustness ${PROJECT_SOURCE_DIR}/tests/test_procedural_robustness.cpp)
 target_link_libraries(test_procedural_robustness PRIVATE rme_procedural_core)

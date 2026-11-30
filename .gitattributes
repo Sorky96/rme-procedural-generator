@@ -18,3 +18,10 @@
 *.ico    binary
 *.exe    binary
 *.dll    binary
+
+# Preserve the generated sample bytes across checkouts.
+/data/procedural/samples/*.profile text eol=lf
+/data/procedural/samples/presets/*.preset text eol=lf
+/data/procedural/samples/demo-*.xml text eol=lf
+/data/procedural/samples/PROVENANCE.md text eol=lf
+/data/procedural/samples/demo.otbm binary
