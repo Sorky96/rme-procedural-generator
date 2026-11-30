@@ -394,7 +394,11 @@ private:
                         GetWindowTextW(window, title, std::size(title));
                         if (std::wstring_view(title) == L"Missing creatures") {
                             if (auto button = GetDlgItem(window, IDNO)) {
-                                PostMessageW(button, BM_CLICK, 0, 0);
+                                PostMessageW(window, WM_COMMAND, MAKEWPARAM(IDNO, BN_CLICKED), reinterpret_cast<LPARAM>(button));
+                            } else {
+                                // The SDK hides TDM_CLICK_BUTTON at RME's Windows target level.
+                                constexpr UINT taskDialogClickButton = WM_USER + 102;
+                                PostMessageW(window, taskDialogClickButton, IDNO, 0);
                             }
                         }
                         return TRUE;
@@ -465,10 +469,11 @@ private:
             } else if (phase == 5 && map.getGeneration() != sourceGeneration && map.getTileCount() > fixtureTiles) {
                 require(
                     map.getVersion().otbm == MAP_OTBM_5 && !map.hasChanged() && history.getSize() == 0,
-                    "Reopened map version, dirty state or history unexpected");
-				checkTerrain(map, true);
-				timer.Stop();
-				report << "ROUNDTRIP_REOPEN_PASS\nROUNDTRIP_PASS\n";
+                    "Reopened map version, dirty state or history unexpected"
+                );
+                checkTerrain(map, true);
+                timer.Stop();
+                report << "ROUNDTRIP_REOPEN_PASS\nROUNDTRIP_PASS\n";
                 wxTheApp->CallAfter([] { g_gui.root->Close(); });
             }
         } catch (const std::exception& error) {
