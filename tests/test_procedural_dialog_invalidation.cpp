@@ -54,11 +54,15 @@ public:
         openGenerator();
     }
 
-    ~InvalidationProbe() override { wxEvtHandler::RemoveFilter(this); }
+    ~InvalidationProbe() override
+    {
+        wxEvtHandler::RemoveFilter(this);
+    }
 
-	int FilterEvent(wxEvent& event) override {
-		try {
-			auto* control = dynamic_cast<wxWindow*>(event.GetEventObject());
+    int FilterEvent(wxEvent& event) override
+    {
+        try {
+            auto* control = dynamic_cast<wxWindow*>(event.GetEventObject());
 			if (!control) return Event_Skip;
             auto* dialog = dynamic_cast<TerrainGeneratorDialog*>(wxGetTopLevelParent(control));
             if (phase == Phase::Edit && event.GetEventType() == wxEVT_TEXT && control->GetName() == "terrain-seed" && dialog
@@ -78,11 +82,11 @@ public:
 					require(spin && spin->GetValue() == side, "Unexpected Preview dimensions");
 				}
 			}
-		} catch (const std::exception& error) {
-			fail(error.what());
-		}
-		return Event_Skip;
-	}
+        } catch (const std::exception& error) {
+            fail(error.what());
+        }
+        return Event_Skip;
+    }
 
 private:
 	enum class Phase { Edit, WaitAfterEdit, Retry, CloseRetry, Close, WaitAfterClose, Reopen, Finish };

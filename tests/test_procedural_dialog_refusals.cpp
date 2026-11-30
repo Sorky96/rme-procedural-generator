@@ -80,11 +80,17 @@ public:
         openGenerator();
     }
 
-    ~RefusalProbe() override { wxEvtHandler::RemoveFilter(this); }
+    ~RefusalProbe() override
+    {
+        wxEvtHandler::RemoveFilter(this);
+    }
 
-	int FilterEvent(wxEvent& event) override {
-		if (done || event.GetEventType() != wxEVT_BUTTON) return Event_Skip;
-		auto* control = dynamic_cast<wxWindow*>(event.GetEventObject());
+    int FilterEvent(wxEvent& event) override
+    {
+        if (done || event.GetEventType() != wxEVT_BUTTON) {
+            return Event_Skip;
+        }
+        auto* control = dynamic_cast<wxWindow*>(event.GetEventObject());
 		if (!control || control->GetName() != "terrain-preview") return Event_Skip;
 		try {
 			auto* dialog = control->GetParent();
@@ -110,7 +116,7 @@ public:
 			fail(error.what());
 		}
 		return Event_Skip;
-	}
+    }
 
 private:
 	static void loadClient() {

@@ -107,8 +107,9 @@ public:
 		report << "ROUNDTRIP_FIXTURE_READY\n";
         openGenerator();
     }
-    ~RoundtripProbe() override {
-		timer.Stop();
+    ~RoundtripProbe() override
+    {
+        timer.Stop();
 		if (timing) wxEvtHandler::RemoveFilter(this);
 	}
 
@@ -417,8 +418,10 @@ private:
                 return;
             }
             if (timing) {
-                if (!timingDone) tickTiming();
-				return;
+                if (!timingDone) {
+                    tickTiming();
+                }
+                return;
             }
             // LoadMap can pump timer events while its modal import prompt is open.
 			// Wait for the frame to be interactive before observing a reopened map.
@@ -431,8 +434,10 @@ private:
                 reopen();
                 return;
             }
-            if (!editor) return;
-			auto& map = editor->map;
+            if (!editor) {
+                return;
+            }
+            auto& map = editor->map;
 			auto& history = *editor->actionQueue;
 			if (phase == 0 && history.canUndo()) {
 				require(history.getSize() == 1 && map.hasChanged(), "Place is not one dirty action");
@@ -458,8 +463,9 @@ private:
 				report << "ROUNDTRIP_SAVED\n";
                 driveMenu();
             } else if (phase == 5 && map.getGeneration() != sourceGeneration && map.getTileCount() > fixtureTiles) {
-                require(map.getVersion().otbm == MAP_OTBM_5 && !map.hasChanged() && history.getSize() == 0,
-					"Reopened map version, dirty state or history unexpected");
+                require(
+                    map.getVersion().otbm == MAP_OTBM_5 && !map.hasChanged() && history.getSize() == 0,
+                    "Reopened map version, dirty state or history unexpected");
 				checkTerrain(map, true);
 				timer.Stop();
 				report << "ROUNDTRIP_REOPEN_PASS\nROUNDTRIP_PASS\n";

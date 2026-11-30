@@ -140,10 +140,12 @@ void assetRevision(std::ostream& report) {
 	const auto refreshed = captureGenerationInput(map, config, budget, 4096);
 	check(bool(refreshed), "Refreshed capture failed");
     const auto repeated = resolveGroundPlan(*refreshed, *semantic, profile, planBudget);
-    check(repeated && original->items == repeated->items && original->fingerprint() == repeated->fingerprint(),
-		"Same assets changed deterministic placements after reload");
-	// Both absolute paths are explicit children of the checked private probe directory.
-	const auto root = std::filesystem::current_path();
+    check(
+        repeated && original->items == repeated->items && original->fingerprint() == repeated->fingerprint(),
+        "Same assets changed deterministic placements after reload"
+    );
+    // Both absolute paths are explicit children of the checked private probe directory.
+    const auto root = std::filesystem::current_path();
 	check(std::filesystem::is_regular_file(root / ".g1-resolver-probe"), "Private reload directory required");
 	const auto assets = root / "data" / "1098", held = root / "data" / "1098.g1-hold";
 	check(assets.is_absolute() && held.is_absolute() && assets.parent_path() == root / "data" &&
