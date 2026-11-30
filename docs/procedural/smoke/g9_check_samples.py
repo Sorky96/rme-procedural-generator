@@ -1,7 +1,9 @@
 """Check the published G9 sample package against private reference data."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
+from itertools import batched, islice
 import json
 import os
 from pathlib import Path
@@ -24,27 +26,43 @@ def sha256(path):
         return hashlib.file_digest(data, "sha256").hexdigest()
 
 
+def private_files(root):
+    pending = [root]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False) and not Path(entry.path).is_junction():
+                    pending.append(entry.path)
+                elif entry.is_file():
+                    yield entry.path
+
+
 def check_hashes(samples, roots):
     shipped = {sha256(sample): sample for sample in samples}
-    buffer = memoryview(bytearray(1 << 20))
-    for root in roots:
-        print(f"Comparing SHA-256 below {root}", flush=True)
-        count = 0
-        pending = [root]
-        while pending:
-            with os.scandir(pending.pop()) as entries:
-                for entry in entries:
-                    if entry.is_dir(follow_symlinks=False) and not Path(entry.path).is_junction():
-                        pending.append(entry.path)
-                    elif entry.is_file():
-                        count += 1
-                        digest = hashlib.sha256()
-                        with open(entry.path, "rb", buffering=0) as data:
-                            while size := data.readinto(buffer):
-                                digest.update(buffer[:size])
-                        if (sample := shipped.get(digest.hexdigest())) is not None:
-                            raise ValueError(f"Sample {sample.name} duplicates a private file: {entry.path}")
-        print(f"Checked {count} private files under {root}", flush=True)
+
+    def compare(paths):
+        buffer = memoryview(bytearray(1 << 20))
+        for path in paths:
+            digest = hashlib.sha256()
+            with open(path, "rb", buffering=0) as data:
+                while size := data.readinto(buffer):
+                    digest.update(buffer[:size])
+            if (sample := shipped.get(digest.hexdigest())) is not None:
+                raise ValueError(f"Sample {sample.name} duplicates a private file: {path}")
+        return len(paths)
+
+    workers = 24
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for root in roots:
+            print(f"Comparing SHA-256 below {root}", flush=True)
+            count = reported = 0
+            batches = batched(private_files(root), 512)
+            while group := list(islice(batches, 2 * workers)):
+                count += sum(pool.map(compare, group))
+                if count - reported >= 250_000:
+                    print(f"  {count:,} files checked", flush=True)
+                    reported = count
+            print(f"Checked {count:,} private files under {root}", flush=True)
 
 
 def windows(exe, raster):
