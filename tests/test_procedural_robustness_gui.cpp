@@ -4,6 +4,9 @@
 #include "app/main.h"
 #include "app/managers/version_manager.h"
 #include "app/settings.h"
+#include "brushes/doodad/doodad_brush.h"
+#include "brushes/ground/ground_brush.h"
+#include "brushes/managers/brush_manager.h"
 #include "editor/action_queue.h"
 #include "editor/editor.h"
 #include "ui/dialogs/terrain_generator_dialog.h"
@@ -14,18 +17,25 @@
 #include "procedural_probe_warnings.h"
 
 #include <wx/choice.h>
+#include <wx/gauge.h>
 #include <wx/module.h>
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
 
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <semaphore>
 #include <string>
+
+namespace rme::procedural::testing {
+    void setSurfaceWorkerCompletionProbe(void (*probe)(std::stop_token));
+} // namespace rme::procedural::testing
 
 // The dialog declares this name a friend so private probes can read the finished series.
 struct TerrainBenchmarkProbe {
@@ -36,6 +46,11 @@ struct TerrainBenchmarkProbe {
             text += std::format("{:016x}:", value);
         }
         return text;
+    }
+
+    static const rme::procedural::PreparedTerrain& prepared(const TerrainGeneratorDialog& dialog)
+    {
+        return *dialog.prepared_;
     }
 };
 
@@ -133,6 +148,18 @@ namespace {
         waitFor([&] { return previewIdle(dialog); });
         check(button(dialog, "terrain-place").IsEnabled(), "Preview did not finish placeable: " + status(dialog));
         return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    }
+
+    void manualDraw(Editor& editor, const Position& at)
+    {
+        const auto* brush = g_brushes.getBrush("grass");
+        check(brush && brush->is<GroundBrush>(), "Manual draw fixture requires grass");
+        auto tile = std::make_unique<Tile>(at.x, at.y, at.z);
+        tile->setGround(Item::Create(brush->as<GroundBrush>()->getPlacementItemId()));
+        check(tile->ground != nullptr, "Manual draw ground missing");
+        auto action = editor.actionQueue->createAction(ACTION_DRAW);
+        action->addChange(std::make_unique<Change>(std::move(tile), at));
+        editor.actionQueue->addAction(std::move(action));
     }
 
     void pause(double ms)
@@ -296,6 +323,141 @@ namespace {
         });
     }
 
+    void progress(std::ostream& report)
+    {
+        const auto fixture = openMap(1000);
+        TerrainGeneratorDialog dialog(g_gui.root);
+        configure(dialog, 1000, true, 3);
+        modal(dialog, report, [&] {
+            auto& gauge = field<wxGauge>(dialog, "terrain-candidate-progress");
+            click(dialog, "terrain-preview");
+            check(gauge.GetRange() == 3 && gauge.GetValue() == 0 && !previewIdle(dialog), "Progress did not start at 0/3");
+            int previous = 0;
+            int advances = 0;
+            waitFor([&] {
+                const int current = gauge.GetValue();
+                check(current >= previous && current <= gauge.GetRange(), "Candidate progress went backwards or exceeded its range");
+                advances += current > previous;
+                previous = current;
+                return previewIdle(dialog);
+            });
+            check(
+                previous == gauge.GetRange() && advances >= 2 && button(dialog, "terrain-place").IsEnabled(),
+                "Scale preview did not report intermediate and complete progress: " + status(dialog)
+            );
+            const auto& prepared = TerrainBenchmarkProbe::prepared(dialog);
+            const auto& region = prepared.snapshot.input.config.region;
+            check(
+                region.width == 1000 && region.height == 1000 && !prepared.preview.getChanges().empty() && prepared.plateau
+                    && !prepared.plateau->preview.getChanges().empty() && prepared.cave && !prepared.cave->preview.getChanges().empty(),
+                "Scale preview did not produce surface, upper and lower floors"
+            );
+            unchanged(fixture, "I77 progress");
+            report << "I77_PREVIEW_PROGRESS_PASS\t" << advances << " advances\n";
+        });
+    }
+
+    void atomicPlace(std::ostream& report)
+    {
+        const auto fixture = openMap(100);
+        auto& map = fixture.editor->map;
+        auto& queue = *fixture.editor->actionQueue;
+        const Position protectedAt(150, 150, 7);
+        auto* tile = map.createTile(protectedAt.x, protectedAt.y, protectedAt.z);
+        const auto* brush = g_brushes.getBrush("grass tufts");
+        const auto* tufts = brush ? brush->as<DoodadBrush>() : nullptr;
+        check(tufts && tufts->getPlacementItemId(0), "AID fixture requires a grass tuft item");
+        auto item = Item::Create(tufts->getPlacementItemId(0));
+        check(item && item->typeExists() && !item->isGroundTile(), "AID fixture item missing");
+        item->setActionID(6001);
+        tile->addItem(std::move(item));
+        const auto original = tile->deepCopy();
+        const auto baseline = map.getTileCount();
+        const auto kept = [&] {
+            const auto* current = map.getTile(protectedAt);
+            return rme::procedural::snapshotTilesEqual(current, original.get()) && current->items.size() == 1
+                && current->items.front()->getActionID() == 6001 && !current->items.front()->getUniqueID() && !current->ground
+                && !current->house_id && !current->mapflags && !current->spawn;
+        };
+        check(kept(), "AID-only fixture has other protected content");
+        TerrainGeneratorDialog dialog(g_gui.root);
+        configure(dialog, 100, false);
+        bool requested = false;
+        int delivered = 0;
+        bool deliveredDuringPlace = false;
+        bool completed = false;
+        std::vector<std::pair<Position, std::unique_ptr<Tile>>> expected;
+        modal(dialog, report, [&] {
+            const auto revision = map.getChangeTracker().getGeneration();
+            previewMs(dialog);
+            const auto& prepared = TerrainBenchmarkProbe::prepared(dialog);
+            const auto changes = prepared.preview.getChanges();
+            check(
+                kept() && map.getTileCount() == baseline && queue.getSize() == 0 && map.getChangeTracker().getGeneration() == revision
+                    && std::ranges::find(changes, protectedAt) == changes.end(),
+                "Preview changed or included the AID tile"
+            );
+            check(!changes.empty(), "Place fixture has no changes");
+            // The next UI tick may invalidate the dialog's preview after Place advances the map revision.
+            expected.reserve(changes.size());
+            for (const auto& at : changes) {
+                expected.emplace_back(at, prepared.preview.getBuffer().getTile(at)->deepCopy());
+            }
+
+            // The tracker notifies while ActionQueue still owns the terrain transition. Queue user
+            // events in that callback and detect any event-loop reentry before the handler returns.
+            bool historyWasBusy = false;
+            const auto listener = map.getChangeTracker().addListener([&](const auto&) {
+                if (requested) {
+                    return;
+                }
+                requested = true;
+                historyWasBusy = !queue.undo();
+                for (bool close : {false, true}) {
+                    wxTheApp->CallAfter([&, close] {
+                        ++delivered;
+                        if (dialog.IsShown()) {
+                            deliveredDuringPlace = true;
+                            if (close) {
+                                dialog.Close();
+                            } else {
+                                click(dialog, "terrain-cancel");
+                            }
+                        }
+                    });
+                }
+            });
+            click(dialog, "terrain-place");
+            map.getChangeTracker().removeListener(listener);
+            completed = requested && historyWasBusy && delivered == 0 && placed(dialog);
+        });
+        if (requested) {
+            waitFor([&] { return delivered == 2; });
+        }
+        check(completed, "Place did not complete synchronously before the queued requests: " + status(dialog));
+        check(
+            !deliveredDuringPlace && placed(dialog) && queue.getSize() == 1 && queue.getCurrentIndex() == 1,
+            "Deferred request disturbed the completed Place"
+        );
+        const auto matchesPreview = [&] {
+            return map.getTileCount() == baseline + expected.size() && std::ranges::all_of(expected, [&](const auto& entry) {
+                       return rme::procedural::snapshotTilesEqual(map.getTile(entry.first), entry.second.get());
+                   });
+        };
+        check(kept() && matchesPreview(), "Place changed the AID tile or applied a partial result");
+        check(
+            queue.undo() && queue.getCurrentIndex() == 0 && kept() && sentinelKept(fixture) && map.getTileCount() == baseline
+                && std::ranges::none_of(expected, [&](const auto& entry) { return map.getTile(entry.first) != nullptr; }),
+            "One Undo did not restore the exact fixture"
+        );
+        check(
+            queue.redo() && queue.getCurrentIndex() == 1 && kept() && matchesPreview() && sentinelKept(fixture),
+            "Redo differs from Preview or changed the AID tile"
+        );
+        report << "I77_AID_PREVIEW_PLACE_UNDO_REDO_PASS\n";
+        report << "I77_PLACE_CANCEL_CLOSE_DEFERRED_PASS\n";
+    }
+
     // R9: a controlled apply failure. Place refused by the Undo memory limit, then Place within the limit gives one Undo.
     // Prepare failures and faults during apply are covered by the G1 allocator-injection probes
     // (test_procedural_dialog_refusals.cpp, test_procedural_preview.cpp).
@@ -313,6 +475,21 @@ namespace {
             unchanged(fixture, "R9 apply");
             report << "R9_APPLY_REFUSED_PASS\t" << status(dialog) << '\n';
             g_settings.setInteger(Config::UNDO_MEM_SIZE, 8192);
+            const Position at(150, 150, 7);
+            auto& queue = *fixture.editor->actionQueue;
+            auto& map = fixture.editor->map;
+            manualDraw(*fixture.editor, at);
+            check(
+                queue.getSize() == 1 && queue.getCurrentIndex() == 1 && map.getTile(at) && map.getTile(at)->ground
+                    && map.getTileCount() == fixture.tiles + 1 && sentinelKept(fixture),
+                "Manual edit was not the sole change after failed Place"
+            );
+            check(
+                queue.undo() && queue.getCurrentIndex() == 0 && queue.getSize() == 1 && !map.getTile(at)
+                    && map.getTileCount() == fixture.tiles && sentinelKept(fixture),
+                "Undo after failed Place touched more than the manual edit"
+            );
+            report << "I77_FAILED_PLACE_MANUAL_UNDO_PASS\n";
             report << std::format("R9_AFTER_REFUSAL\tplace enabled {}\n", button(dialog, "terrain-place").IsEnabled());
             if (!button(dialog, "terrain-place").IsEnabled()) {
                 previewMs(dialog);
@@ -362,6 +539,97 @@ namespace {
         });
     }
 
+    void staleHistory(std::ostream& report)
+    {
+        const auto fixture = openMap(100);
+        auto& map = fixture.editor->map;
+        auto& queue = *fixture.editor->actionQueue;
+        const Position at(150, 150, 7);
+        manualDraw(*fixture.editor, at);
+        const auto original = map.getTile(at)->deepCopy();
+        const auto baseline = map.getTileCount();
+        TerrainGeneratorDialog dialog(g_gui.root);
+        configure(dialog, 100, false);
+        modal(dialog, report, [&] {
+            previewMs(dialog);
+            const auto revision = map.getChangeTracker().getGeneration();
+            check(queue.undo() && queue.getCurrentIndex() == 0 && !map.getTile(at), "Manual edit Undo failed");
+            check(
+                queue.redo() && queue.getCurrentIndex() == 1 && rme::procedural::snapshotTilesEqual(map.getTile(at), original.get()),
+                "Manual edit Redo failed"
+            );
+            const auto redoneRevision = map.getChangeTracker().getGeneration();
+            check(redoneRevision != revision, "Undo and Redo did not advance the map revision");
+            click(dialog, "terrain-place");
+            check(
+                !placed(dialog) && !button(dialog, "terrain-place").IsEnabled()
+                    && status(dialog).starts_with("Map, selection or client data changed."),
+                "Place was not refused as stale: " + status(dialog)
+            );
+            check(
+                map.getTileCount() == baseline && queue.getSize() == 1 && queue.getCurrentIndex() == 1
+                    && map.getChangeTracker().getGeneration() == redoneRevision && sentinelKept(fixture)
+                    && rme::procedural::snapshotTilesEqual(map.getTile(at), original.get()),
+                "Stale Place changed the redone map or history"
+            );
+            report << "I77_UNDO_REDO_STALE_PASS\n";
+        });
+    }
+
+    void cancelledOrdering(std::ostream& report)
+    {
+        static std::atomic_bool ready = false;
+        static std::atomic_bool finished = false;
+        static std::binary_semaphore stopped(0);
+        static std::binary_semaphore release(0);
+        static std::atomic_bool workerTimedOut = false;
+        const auto fixture = openMap(100);
+        TerrainGeneratorDialog dialog(g_gui.root);
+        configure(dialog, 100, false);
+        modal(dialog, report, [&] {
+            previewMs(dialog);
+            const auto first = TerrainBenchmarkProbe::fingerprint(dialog);
+            setSeed(dialog, 1730);
+            rme::procedural::testing::setSurfaceWorkerCompletionProbe(+[](std::stop_token token) {
+                const std::stop_callback signal(token, [] { stopped.release(); });
+                ready.store(true);
+                workerTimedOut.store(!release.try_acquire_for(30s));
+                finished.store(true);
+            });
+            click(dialog, "terrain-preview");
+            waitFor([&] { return ready.load(); });
+            check(!finished.load() && !previewIdle(dialog), "A escaped the completion gate");
+
+            bool bStarted = false;
+            bool aFinishedBeforeB = false;
+            wxTheApp->CallAfter([&] {
+                aFinishedBeforeB = finished.load();
+                setSeed(dialog, 1729);
+                click(dialog, "terrain-preview");
+                bStarted = true;
+            });
+            {
+                std::jthread unblock([] {
+                    if (stopped.try_acquire_for(10s)) {
+                        release.release();
+                    }
+                });
+                click(dialog, "terrain-cancel");
+            }
+            const bool drainedAtCancel
+                = finished.load() && !workerTimedOut.load() && !bStarted && status(dialog).starts_with("Preview cancelled.");
+            waitFor([&] { return bStarted && previewIdle(dialog); });
+            check(drainedAtCancel, "Cancel did not join A before returning to the event loop");
+            check(
+                aFinishedBeforeB && button(dialog, "terrain-place").IsEnabled() && TerrainBenchmarkProbe::fingerprint(dialog) == first,
+                "Cancelled A replaced B"
+            );
+            unchanged(fixture, "I77 ordering");
+            report << "I77_CANCELLED_PREVIEW_ORDER_PASS\n";
+        });
+        rme::procedural::testing::setSurfaceWorkerCompletionProbe(nullptr);
+    }
+
     void run()
     {
         std::ofstream report("robustness-probe.tsv");
@@ -370,13 +638,17 @@ namespace {
             check(std::filesystem::is_regular_file(".g8-robustness-probe"), "Private robustness marker required");
             std::string scenario;
             check(bool(std::ifstream("robustness-case.txt") >> scenario), "Missing robustness case");
-            const std::array<std::pair<const char*, void (*)(std::ostream&)>, 6> scenarios {{
+            const std::array<std::pair<const char*, void (*)(std::ostream&)>, 10> scenarios {{
                 {"R1", cancelStages},
                 {"R3", closeDuring},
                 {"R4", cancelCycles},
                 {"R5", areaLimit},
                 {"R9", controlledFailures},
                 {"R11", stale},
+                {"I77-progress", progress},
+                {"I77-place", atomicPlace},
+                {"I77-stale-history", staleHistory},
+                {"I77-ordering", cancelledOrdering},
             }};
             const auto found = std::ranges::find(scenarios, scenario, [](const auto& entry) { return std::string(entry.first); });
             check(found != scenarios.end(), "Unknown robustness case " + scenario);
