@@ -23,6 +23,19 @@
 #include <wx/thread.h>
 
 namespace rme::procedural {
+    namespace {
+        using SurfaceWorkerCompletionProbe = void (*)(std::stop_token);
+        SurfaceWorkerCompletionProbe surfaceWorkerCompletionProbe = nullptr;
+    } // namespace
+
+    namespace testing {
+        // The application-entry probe installs this on the GUI thread for one surface worker.
+        void setSurfaceWorkerCompletionProbe(SurfaceWorkerCompletionProbe probe)
+        {
+            surfaceWorkerCompletionProbe = probe;
+        }
+    } // namespace testing
+
 namespace {
 
 constexpr uint64_t maxNameBytes = 256;
@@ -473,11 +486,16 @@ TerrainPreparationSteps runPreparation(
 				const SurfaceBudget surfaceBudget{budget.maxCells, semanticBytes, semanticBytes};
 				SurfaceResult generated = std::unexpected(SurfaceError::Cancelled);
 				if (background) {
-					CoreTask<SurfaceResult> task([config = input.config, extent = input.extent, surfaceBudget,
-						mask = input.mask, protection = std::move(protection)](std::stop_token token) {
-						return buildSurface(config, extent, surfaceBudget, mask, protection, token);
-					});
-					while (!task.done()) {
+                    const auto completion = std::exchange(surfaceWorkerCompletionProbe, nullptr);
+                    CoreTask<SurfaceResult> task([config = input.config, extent = input.extent, surfaceBudget, mask = input.mask,
+                                                  protection = std::move(protection), completion](std::stop_token token) {
+                        auto result = buildSurface(config, extent, surfaceBudget, mask, protection, token);
+                        if (completion) {
+                            completion(token);
+                        }
+                        return result;
+                    });
+                    while (!task.done()) {
 						if (stop.stop_requested()) co_return fail(PreparationInputError::Cancelled);
 						co_await std::suspend_always{};
 					}
