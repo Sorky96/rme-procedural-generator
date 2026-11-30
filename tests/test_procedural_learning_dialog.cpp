@@ -121,14 +121,9 @@ TerrainGeneratorDialog* naturalGenerator(const char* seed) {
     field<wxSpinCtrl>(*d, "terrain-width").SetValue(128); field<wxSpinCtrl>(*d, "terrain-height").SetValue(128);
     return d;
 }
-// I57: Learn adds a varied area to a new copy index; the generator lists it; generating the same
-// terrain again is blocked at Place, while other terrain places with one Undo and an exact Redo.
-void i57CopyIndex(std::ofstream& report, const std::filesystem::path& dir) {
-    check(g_gui.NewMap(), "I57 source map"); auto& source = *g_gui.GetCurrentEditor();
-    auto* fixture = naturalGenerator("1729"); fixture->Show(); preview(*fixture);
-    report << "I57_STAGE source preview\n";
-    place(*fixture); fixture->Destroy();
-    report << "I57_STAGE source placed\n";
+void learnCopyIndex(std::ofstream& report, const std::filesystem::path& dir, const char* alias, const char* stem, bool checkInvalidName)
+{
+    auto& source = *g_gui.GetCurrentEditor();
     const auto sourceHash = contents(source.map), undoSize = source.actionQueue->getSize();
     auto* generator = new TerrainGeneratorDialog(g_gui.root); generator->Show();
     std::exception_ptr learningError;
@@ -147,27 +142,66 @@ void i57CopyIndex(std::ofstream& report, const std::filesystem::path& dir) {
             report << "I57_STAGE analyzed\n";
             check(field<wxButton>(*d, "learn-save").IsEnabled(), "I57 fit failed: " + field<wxStaticText>(*d, "learn-status").GetLabel().ToStdString());
             field<wxCheckBox>(*d, "learn-protect").SetValue(true);
-            field<wxTextCtrl>(*d, "learn-index-name").SetValue("../escape");
-            field<wxTextCtrl>(*d, "learn-name").SetValue("i57-source"); click(*d, "learn-save");
-            check(!std::filesystem::exists(dir / "i57-source.profile") && !std::filesystem::exists(dir.parent_path() / "escape.i53"),
-                "Refused index name saved something");
-            report << "I57_STAGE refused name checked\n";
-            field<wxTextCtrl>(*d, "learn-index-name").SetValue("i57-fixture"); click(*d, "learn-save");
+            field<wxTextCtrl>(*d, "learn-name").SetValue(alias);
+            if (checkInvalidName) {
+                field<wxTextCtrl>(*d, "learn-index-name").SetValue("../escape");
+                click(*d, "learn-save");
+                check(
+                    !std::filesystem::exists(dir / (std::string(alias) + ".profile"))
+                        && !std::filesystem::exists(dir.parent_path() / "escape.i53"),
+                    "Refused index name saved something"
+                );
+                report << "I57_STAGE refused name checked\n";
+            }
+            field<wxTextCtrl>(*d, "learn-index-name").SetValue(stem);
+            click(*d, "learn-save");
             // A refused save keeps the modal dialog open; report it instead of waiting forever.
-            check(std::filesystem::exists(dir / "i57-fixture.i53"),
-                "I57 save refused: " + field<wxStaticText>(*d, "learn-status").GetLabel().ToStdString() +
-                "\nmapping:\n" + field<wxTextCtrl>(*d, "learn-mapping").GetValue().ToStdString());
+            check(
+                std::filesystem::exists(dir / (std::string(stem) + ".i53")),
+                "I57 save refused: " + field<wxStaticText>(*d, "learn-status").GetLabel().ToStdString() + "\nmapping:\n"
+                    + field<wxTextCtrl>(*d, "learn-mapping").GetValue().ToStdString()
+            );
         } catch (...) { learningError = std::current_exception(); if (d) d->EndModal(wxID_CANCEL); }
     });
     click(*generator, "terrain-learn");
     if (learningError) std::rethrow_exception(learningError);
     check(contents(source.map) == sourceHash && source.actionQueue->getSize() == undoSize, "I57 learning modified map or Undo");
     const auto ids = loadedClientAssetIds();
-    const auto index = readCopyIndex(dir / "i57-fixture.i53", ids->client, ids->otbSha256, ids->datSha256);
-    check(index && index->references.size() == 1 && index->references[0].alias == "i57-source", "I57 index written with one area");
-    check(field<wxChoice>(*generator, "terrain-copy-index-choice").FindString("i57-fixture (1 area)") != wxNOT_FOUND,
-        "I57 index not listed after learning");
-    generator->Destroy(); source.map.clearChanges(); g_gui.CloseCurrentEditor();
+    check(bool(ids), "Loaded client IDs unavailable");
+    const auto index = readCopyIndex(dir / (std::string(stem) + ".i53"), ids->client, ids->otbSha256, ids->datSha256);
+    check(index && index->references.size() == 1 && index->references[0].alias == alias, "I57 index written with one area");
+    check(
+        field<wxChoice>(*generator, "terrain-copy-index-choice").FindString(wxstr(std::string(stem) + " (1 area)")) != wxNOT_FOUND,
+        "I57 index not listed after learning"
+    );
+    generator->Destroy();
+}
+
+// I57: Learn adds a varied area to a new copy index; the generator lists it; generating the same
+// terrain again is blocked at Place, while other terrain places with one Undo and an exact Redo.
+void i57CopyIndex(std::ofstream& report, const std::filesystem::path& dir)
+{
+    check(g_gui.NewMap(), "I57 source map");
+    auto& source = *g_gui.GetCurrentEditor();
+    auto* fixture = naturalGenerator("1729");
+    fixture->Show();
+    preview(*fixture);
+    report << "I57_STAGE source preview\n";
+    place(*fixture);
+    fixture->Destroy();
+    report << "I57_STAGE source placed\n";
+    constexpr int side = 128, fragmentWidth = 112, fragmentHeight = 104;
+    std::array<uint16_t, fragmentWidth * fragmentHeight> fragment;
+    for (int y = 0; y < fragmentHeight; ++y) {
+        for (int x = 0; x < fragmentWidth; ++x) {
+            const auto* tile = source.map.getTile(107 + x, 111 + y, 7);
+            check(tile && tile->ground, "Missing source fragment ground");
+            fragment[y * fragmentWidth + x] = tile->ground->getID();
+        }
+    }
+    learnCopyIndex(report, dir, "i57-source", "i57-fixture", true);
+    source.map.clearChanges();
+    g_gui.CloseCurrentEditor();
     report << "I57_LEARN_ADDS_INDEX_NO_MUTATION_PASS\n";
 
     check(g_gui.NewMap(), "I57 target map"); auto& target = *g_gui.GetCurrentEditor();
@@ -212,6 +246,51 @@ void i57CopyIndex(std::ofstream& report, const std::filesystem::path& dir) {
     check(target.actionQueue->redo() && contents(target.map) == placed, "I57 Redo exact payload");
     other->Destroy(); target.map.clearChanges(); g_gui.CloseCurrentEditor();
     report << "I57_OTHER_TERRAIN_PLACE_UNDO_REDO_PASS\n";
+
+    for (bool rotate : {true, false}) {
+        const char* name = rotate ? "i77-rotation" : "i77-mirror";
+        check(g_gui.NewMap(), "I77 transformed source map");
+        auto& transformed = g_gui.GetCurrentEditor()->map;
+        const auto* dirt = g_brushes.getBrush("dirt")->as<GroundBrush>();
+        check(dirt && dirt->getPlacementItemId(), "I77 different surroundings require dirt");
+        const auto background = dirt->getPlacementItemId();
+        const int w = rotate ? fragmentHeight : fragmentWidth;
+        const int h = rotate ? fragmentWidth : fragmentHeight;
+        for (int y = 0; y < side; ++y) {
+            for (int x = 0; x < side; ++x) {
+                const int dx = x - 9, dy = y - 10;
+                uint16_t id = background;
+                if (dx >= 0 && dx < w && dy >= 0 && dy < h) {
+                    const int sx = rotate ? dy : fragmentWidth - 1 - dx;
+                    const int sy = rotate ? fragmentHeight - 1 - dx : dy;
+                    id = fragment[sy * fragmentWidth + sx];
+                }
+                transformed.createTile(100 + x, 100 + y, 7)->setGround(Item::Create(id));
+            }
+        }
+        learnCopyIndex(report, dir, name, name, false);
+        transformed.clearChanges();
+        g_gui.CloseCurrentEditor();
+
+        check(g_gui.NewMap(), "I77 novelty target map");
+        auto& testTarget = *g_gui.GetCurrentEditor();
+        auto* candidate = naturalGenerator("1729");
+        auto& local = field<wxChoice>(*candidate, "terrain-copy-index-choice");
+        check(local.SetStringSelection(wxstr(std::string(name) + " (1 area)")), "I77 transformed index missing");
+        changed(local);
+        candidate->Show();
+        click(*candidate, "terrain-preview");
+        until([&] { return field<wxButton>(*candidate, "terrain-preview").IsEnabled(); });
+        check(
+            !field<wxButton>(*candidate, "terrain-place").IsEnabled() && statusText(*candidate).find("Place blocked") != std::string::npos
+                && hasRow(rows(*candidate, "terrain-warnings"), "Blocking", std::string("Copies ") + name),
+            "I77 transformed fragment was not blocked by its local index: " + statusText(*candidate)
+        );
+        check(testTarget.map.getTileCount() == 0 && testTarget.actionQueue->getSize() == 0, "I77 blocked copy modified target");
+        candidate->Destroy();
+        g_gui.CloseCurrentEditor();
+        report << (rotate ? "I77_LEARNED_ROTATION_BLOCKED_PASS\n" : "I77_LEARNED_MIRROR_BLOCKED_PASS\n");
+    }
 }
 // I58: two candidates; selecting the other one refreshes both lists; the lists never touch the map or Undo.
 void i58Report(std::ofstream& report) {

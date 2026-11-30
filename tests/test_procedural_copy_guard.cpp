@@ -117,6 +117,38 @@ void symmetries() {
     const auto clear = assessCopy(*independent, index);
     require(clear && clear->state == CopyState::Clear && clear->shared[1] < 16, "independent terrain not a copy");
 }
+
+void embeddedCopies()
+{
+    constexpr uint32_t width = 96, height = 80, fragmentWidth = 52, fragmentHeight = 44;
+    const auto learned = noise(width, height, 777);
+    std::vector<uint8_t> fragment(fragmentWidth * fragmentHeight);
+    for (uint32_t y = 0; y < fragmentHeight; ++y) {
+        std::ranges::copy_n(learned.begin() + (y + 14) * width + 11, fragmentWidth, fragment.begin() + y * fragmentWidth);
+    }
+    auto index = fixture();
+    index.references.resize(1);
+    index.references.front().fingerprint = classFingerprint(width, height, learned).value();
+    index.generic.clear();
+    const auto surroundings = noise(width, height, 31);
+    const auto independent = assessCopy(classFingerprint(width, height, surroundings).value(), index);
+    require(independent && independent->state == CopyState::Clear, "different surroundings alone clear");
+    for (int symmetry : {5, 1}) {
+        uint32_t w = 0, h = 0;
+        const auto fragmentCopy = transformed(fragment, fragmentWidth, fragmentHeight, symmetry, w, h);
+        auto embedded = surroundings;
+        for (uint32_t y = 0; y < h; ++y) {
+            std::ranges::copy_n(fragmentCopy.begin() + y * w, w, embedded.begin() + (y + 19) * width + 26);
+        }
+        const auto result = assessCopy(classFingerprint(width, height, embedded).value(), index);
+        require(
+            result && result->hardFail() && result->shared[0] >= 16 && result->permille[0] >= 100
+                && result->shared[0] < index.references.front().fingerprint.hashes.size() && result->shared[0] < result->after,
+            "embedded fragment alone crosses the copy threshold"
+        );
+        std::cout << (symmetry == 5 ? "I77_EMBEDDED_ROTATION_PASS\n" : "I77_EMBEDDED_MIRROR_PASS\n");
+    }
+}
 void legacy() {
     const auto good = serializeCopyIndex(fixture());
     require(good.starts_with("i53-index/3 g4-natural-v1 d4-canonical-v1\n"), "current schema written");
@@ -242,5 +274,17 @@ void i57() {
     require(foreign.size() == 2 && !foreign[1].problem.empty(), "index of another client cannot be chosen");
     std::filesystem::remove_all(dir);
 }
-int main() try { arithmetic(); projection(); symmetries(); legacy(); corrupt(); i57(); std::cout << "COPY_GUARD_PASS\n"; }
-catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+int main()
+try {
+    arithmetic();
+    projection();
+    symmetries();
+    embeddedCopies();
+    legacy();
+    corrupt();
+    i57();
+    std::cout << "COPY_GUARD_PASS\n";
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}
