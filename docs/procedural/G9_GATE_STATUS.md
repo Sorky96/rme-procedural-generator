@@ -62,21 +62,34 @@ V1 `build_ninja.bat` / mainbuild `--target rme` exit 0 · V2 `g5_run_suite.py --
 
 ## Section 8 scenarios — coverage
 
-Status from earlier gate reports and test names; I76 confirms each row by running it and fixes the "Gap" rows.
+Confirmed in I76 (2026-11-30) by reading the assertions (Codex research) and running every listed test on `feature/procedural-g9`. Runners: **ctest** (`ctest -R ^test_procedural_`), **Res** (`g1_run_resolver_probe.py OUT DATA CONFIG [mode]`), **Dlg** (`g1_run_dialog_probe.py OUT DATA CONFIG mode` + `g1_verify_dialog_probe.py OUT mode --current-only`), **Rob** (`g8_robustness.py`), **Exp** (`g8_ots_export.py`), **Suite** (`g5_run_suite.py --probes`). All runners are unattended since I76.
 
-| # | Scenario | Covered by | Gap |
+| # | Scenario | Evidence (I76 run) | Gap (→ iteration) |
 |---|---|---|---|
-| 1 | Determinism | `test_procedural_ci_smoke` (committed fingerprints), `test_procedural_core`, benchmark B3 | Same seed across a profile version change not asserted as one test. |
-| 2 | Undo 500² | `test_procedural_dialog_roundtrip`, `test_procedural_preview`, benchmark (Undo/Redo) | Redo compared by fingerprint, not by full map snapshot, at 500². |
-| 3 | Protected objects | `test_procedural_dialog_matrix`, `test_procedural_dialog_resources`, G6_D23 fixtures | UID/AID on items inside the area: verify an explicit case exists. |
-| 4 | Neighbor blending | `test_procedural_border_order`, `test_procedural_surface` (halo), `test_procedural_ots_export` (outside-area compare) | D5 seam is known debt. |
-| 5 | OTBM round-trip | `test_procedural_ots_export` (`ROUNDTRIP_PASS`), `test_procedural_dialog_roundtrip`, BlackTek probe | House/spawn/zone records only via tiles. |
-| 6 | Reachability | `test_procedural_reachability`, `test_procedural_underground`, `test_procedural_region_graph` | No independent walker on a saved file → E3. |
-| 7 | Reference learning A/B→C | G4_SPLIT / G4_COMPARE scripts, I55 | **Gap**: not a test; G4 unseen criteria unmet (D14) → E5. |
-| 8 | Novelty | `test_procedural_copy_guard`, `test_procedural_similarity` (rotation/mirror, D10) | Not run on I56 locally learned maps (D10). |
-| 9 | Cancel | `test_procedural_robustness_gui` R1/R3/R4, `test_procedural_dialog_leak` | — |
-| 10 | Scale | `test_procedural_scale`, benchmark 1000²/2000², R5 | — |
-| 11 | Stale preview | `test_procedural_dialog_invalidation`, R3/R11, `stepped_validation_registers` | — |
-| 12 | Transaction failure | `test_procedural_dialog_refusals`, `test_procedural_preview` (allocator injection), R9 | Prepare failure not reachable from GUI (G8); injection probes not rerun since G1. |
-| 13 | Footprint/mask | `test_procedural_dialog_matrix`, `test_procedural_resolver`, G1_MASK | Confirm the "border exit beyond mask → refusal or approved wider diff" case exists. |
-| 14 | Resource limits | `test_procedural_capacity`, `test_procedural_robustness` (R6–R8), R5, `test_procedural_candidate_series` | Delayed cancelled-task result vs new preview: confirm explicit case. |
+| 1 | Determinism | ctest `test_procedural_core` (100², 500² repeated, semantic hash), `test_procedural_ci_smoke` (golden fingerprints); G5 `--i47` 16/16 logs identical | One fixed learned profile version, semantic hash compared across separate processes (→ I77) |
+| 2 | Undo 500² | Dlg `--matrix` `MATRIX_500_{COMMIT,UNDO,REDO}_PASS` (every tile compared), Dlg `--roundtrip --roundtrip-side 500` `ROUNDTRIP_{PLACE,UNDO,REDO}_PASS` | — |
+| 3 | Protected objects | Res (no mode) `RESOLVER_SIZE_PASS` (UID 7001, AID 6001, PZ inside the area), Dlg `--matrix` `MATRIX_SELECTION_PROTECTED_UID_*_INTACT`, Res `--surface` `OCCUPIED_Z1_FIXTURE_PASS` (house, PZ, AID, spawn, waypoint) | AID alone on an otherwise writable tile (→ I77) |
+| 4 | Neighbor blending | Res `--surface` `SURFACE_NEXT_TO_TERRAIN_PASS`, ctest `test_procedural_border_order`, Exp `ROUNDTRIP_PASS` (outside tiles both ways) | Smooth join: the one-tile seam is debt D5 (recorded, not fixed in G9) |
+| 5 | OTBM | Dlg `--roundtrip` `ROUNDTRIP_REOPEN_PASS` (250 000 tiles, protected fixtures, 5 XML companions), Exp `G8_OTS_EXPORT_PASS` | Real-map companion registries field by field (→ E2/E4) |
+| 6 | Reachability | ctest `test_procedural_reachability` (`LEVEL_REACHABILITY_PASS randomPlans=100`, independent walker on plans), `test_procedural_region_graph`; Res `--surface` `LEVEL_REACHABILITY_E2E_PASS` | Independent walker on the reopened OTBM incl. z-link landings (→ E3, I81) |
+| 7 | Reference learning A/B→C | Historical only: `style_styles` leave-one-out, `g4_reproduce_iter34.py` (`D21_PASS`) | Current-build A/B→C on an unseen family (→ E5, I82; BLOCKED without new maps) |
+| 8 | Novelty | ctest `test_procedural_copy_guard` (16 windows / 100 ‰ threshold, uniform windows excluded, 8 orientations), `test_procedural_similarity`; Res `--learn --visible` `I57_COPY_BLOCKED_PASS`, `I58_COPY_REPORT_PASS` | Rotated/mirrored fragment inside different surroundings, in the local-learning GUI (→ I77) |
+| 9 | Cancel | Rob `R1_CANCEL_STAGES_PASS`, `R3_CLOSE_PASS`, `R4_CANCEL_CYCLES_PASS`; Dlg `--cancel-preview` | Cancel during Place/apply (→ I77) |
+| 10 | Scale | Res `--capacity 1000` `CAPACITY_PASS`, Rob `R5_AREA_LIMIT_PASS`, G8 benchmark (not rerun in I76) | Progress is not asserted (→ I77) |
+| 11 | Stale preview | Rob `R11_STALE_PASS`, `R11_ASSET_RELOAD_PASS`, `R3_TAB_SWITCH_PASS`; Res `--commit` `PREPARED_VALIDATION_FAILURES_PASS`, `TERRAIN_TARGET_LIFECYCLE_PASS`; Dlg `--invalidation` | Map Undo/Redo after Preview, then Place (→ I77) |
+| 12 | Transaction failure | Dlg `--refusals` cases 0–5; Res `--commit` `PREPARATION_FAILURES_PASS`, `TERRAIN_COMMIT_FAILURES_PASS`, `TERRAIN_SURFACE_HISTORY_FAILURES_PASS`; Rob `R9_*` | Failed Place → next manual edit has its own Undo (→ I77) |
+| 13 | Footprint/mask | Res `--commit` `PREVIEW_EXCLUDED_PASS` (border needs a cell outside the mask → `OutOfMask`), `PREVIEW_SELECTED_BORDER_REFUSAL_PASS`, `PREVIEW_MASK_EPOCH_PASS` | Multi-tile doodad across an irregular hole or protected tile (→ I77) |
+| 14 | Resource limits | ctest `test_procedural_core` (height `UINT32_MAX`, Z −1/16, area overflow), `test_procedural_candidate_series` (17 variants, budget overflow); Res `--commit` `TERRAIN_COMMIT_FAILURES_PASS` (zero Undo memory); Dlg `--cancel-preview` `RESOURCE_CANCEL_RETRY_PASS`, Dlg `--invalidation` | Forced order: cancelled A delivers after B is published (→ I77) |
+
+## I76 — index types and scenario coverage (2026-11-30)
+
+1. **`std::optional` indices** (G8 lesson, MSVC 14.52): `6fff737` (fix), `146d19f` (style), `5e977db` (review fix: dialog selected/compared candidate, `recommendedCandidate`, one test). Every `std::optional` of a 32-bit integer that is dereferenced as an index now holds `size_t`. Review (Codex, medium): 2 findings, both fixed in `5e977db`.
+2. **Unattended G1 probes** (user decision 2026-11-30: no operator). Delegated to Codex, cherry-picked: `0af28c4` (resolver: the startup Warnings dialog kept the frame disabled; the observer now closes it), `be1cce9` (dialog probes drive Preview/Validate/Place/Undo/Redo/Save/Close through the dialog and menu handlers in-process), `428a5d3` (style), `1b7173c` (answers No at the native creature-import prompt). Test code, runners and docs only. Programmatic equivalents: the matrix injects an invalid brush entry and sets the private Undo limit directly; round-trip passes the file name to the load handler; invalidation calls the Close handler for Alt+F4.
+3. **Scenario run (my run, unattended):** Dlg `--matrix` 117 s, `--refusals` 102 s, `--cancel-preview` 106 s, `--invalidation` 102 s, `--roundtrip --roundtrip-side 500` 99 s, every verifier PASS (`PASS_G1_NATIVE_DIALOG_UX_MATRIX_ONLY`, `PASS_G1_GUI_PREVIEW_REFUSALS_ONLY`, `PASS_G1_GUI_IN_FLIGHT_CANCEL_ONLY`, `PASS_G1_GUI_PREVIEW_INVALIDATION_ONLY`, `PASS_G1_GUI_OTBM5_ROUNDTRIP_ONLY`); Res (no mode) `RESOLVER_PASS`, `ASSET_REVISION_PASS`; Res `--commit`, `--surface`, `--capacity 1000` PASS; Rob `G8_ROBUSTNESS_PASS`; Exp `G8_OTS_EXPORT_PASS`.
+4. **Per-iteration checks** (on `5e977db`; the probe commits do not touch production code): build PASS, SUITE_PASS, LEARNING_DIALOG_PASS, G5 `--i47` 16/16 logs identical to a baseline built from the same tree without the fix, `ctest` 28/28 (also after the probe commits), changed-line format check PASS.
+
+Not verified:
+- MSVC 14.52 on the size_t change (needs the hosted CI run).
+- Exp ran on the BlackTek `forgotten.otbm` that now holds the G8 generated map (read and copied only, server untouched), so its area and counts differ from I75.
+- Native input, the native file picker and the Preferences UI (replaced by programmatic equivalents in the probes).
+- Benchmark and the leak-trend probe were not rerun.
