@@ -648,13 +648,13 @@ void testLevelCrossCheck() {
 			open[i] = p.floors[i / 42].walkable[i % 42] && !mask[i];
 			p.pois.push_back({LevelPoiKind(i % levelPoiKindCount), {uint32_t(i / 42), uint32_t(i % 42)}});
 		}
-		std::optional<uint32_t> start;
+		std::optional<size_t> start;
 		int best = std::numeric_limits<int>::max();
 		for (uint32_t i = 0; i < 42; ++i) if (open[i]) {
 			const int x = 2 * int(i % 7) - 6, y = 2 * int(i / 7) - 5;
 			if (x*x + y*y < best) { best = x*x + y*y; start = i; }
 		}
-		std::vector<uint32_t> queue;
+		std::vector<size_t> queue;
 		if (start) { queue.push_back(*start); seen[*start] = 1; }
 		for (size_t h = 0; h < queue.size(); ++h) for (uint32_t j = 0; j < 210; ++j) {
 			if (!open[j] || seen[j]) continue;

@@ -1512,7 +1512,8 @@ void TerrainGeneratorDialog::OnFeedback(FeedbackAction action) try {
     f.version=p ? p->versionId : "";
     f.policy=ranking_bands_.empty() ? "unranked/I54-v1" : ranking_learned_ ? "learned-bands/A/I54-v1" : "g6-bands-v1/A/I54-v1";
     const auto& c=candidates_[*selected_candidate_];
-    f.candidate=*selected_candidate_; f.userSeed=series_request_->config.seed;
+    f.candidate = static_cast<uint32_t>(*selected_candidate_);
+    f.userSeed = series_request_->config.seed;
     f.initialSeed=c.initialSeed; f.actualSeed=c.seed; f.fingerprints=c.fingerprints; f.hardFail=c.score.hardFail;
     const auto saved=style_history_->record(std::move(f), p ? &p->profile : nullptr, p ? p->versionId : "");
     if (!saved) { SetStatus(wxstr(saved.error()),true); return; }
@@ -2503,7 +2504,7 @@ void TerrainGeneratorDialog::FinishCandidate(rme::procedural::PreparedTerrain& r
     recommended_candidate_ = recommendedCandidate(std::span(scores).first(candidates_.size()), !ranking_bands_.empty());
     selected_candidate_ = recommended_candidate_.value_or(0);
     RefreshCompareChoice();
-    const uint32_t initial = recommended_candidate_.value_or(0);
+    const size_t initial = recommended_candidate_.value_or(0);
     updating_candidates_ = true;
     candidate_list_->SetItemState(
         long(initial), wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED, wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED
@@ -2908,7 +2909,8 @@ rme::procedural::PreviewArea TerrainGeneratorDialog::PreviewAreaSize() const {
     return {};
 }
 
-std::optional<uint32_t> TerrainGeneratorDialog::ComparedCandidate() const {
+std::optional<size_t> TerrainGeneratorDialog::ComparedCandidate() const
+{
     const int entry = compare_choice_->GetSelection();
     // The comparison shows Surface images, so it is off while a lower or upper floor is shown.
     if (entry <= 0 || size_t(entry) > compare_entries_.size() || preview_floor_choice_->GetSelection() > 0) return std::nullopt;
