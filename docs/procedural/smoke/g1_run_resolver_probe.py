@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 
+from g1_probe_process import build_probe, read_report, wait_for_probe
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--preview', action='store_true', help='Run the owned sandbox/diff probe instead of resolver-only checks')
 parser.add_argument('--surface', action='store_true', help='Run the surface v2 resolver and border probe')
@@ -32,9 +34,9 @@ repo = Path(__file__).resolve().parents[3]
 if not (args.output.is_relative_to(repo / 'local-data/procedural-smoke') or args.output.is_relative_to(repo / 'scratchpad')):
     parser.error('A private output inside local-data/procedural-smoke or scratchpad is required')
 args.output.mkdir(parents=True, exist_ok=False)
-subprocess.run([sys.executable, str(Path(__file__).with_name('g1_build_input_probe.py')),
+build_probe([sys.executable, str(Path(__file__).with_name('g1_build_input_probe.py')),
               str(args.output), '--source', str(repo / ('tests/test_procedural_learning_dialog.cpp' if args.learn else 'tests/test_procedural_candidate_dialog.cpp' if args.series else 'tests/test_procedural_capacity.cpp' if args.capacity else 'tests/test_procedural_preview.cpp' if args.preview else 'tests/test_procedural_surface_resolver.cpp' if args.surface else 'tests/test_procedural_resolver.cpp')),
-                '--application-entry'], cwd=repo, check=True)
+                '--application-entry'], repo, args.output)
 run = args.output / 'run'
 data = run / 'data'
 data.mkdir(parents=True)
@@ -75,8 +77,8 @@ with (args.output / 'stdout.log').open('w', encoding='utf-8') as stdout, \
     process = subprocess.Popen([str(args.output / 'snapshot_probe.exe')], cwd=run, env=env,
                                stdout=stdout, stderr=stderr, startupinfo=startup)
     (args.output / 'probe-pid.txt').write_text(str(process.pid), encoding='utf-8')
-    code = process.wait(timeout=1800 if args.surface or args.capacity or args.series or args.learn else 180)  # Timeout leaves the same child alive for inspection.
-report = (run / 'resolver-probe.log').read_text(encoding='utf-8')
+    code = wait_for_probe(process, 1800 if args.surface or args.capacity or args.series or args.learn else 180, args.output)
+report = read_report(run / 'resolver-probe.log', code)
 unchanged = all(hashlib.sha256(Path(path).read_bytes()).hexdigest() == value for path, value in original.items())
 stderr_empty = (args.output / 'stderr.log').stat().st_size == 0
 stderr_lines = [line for line in (args.output / 'stderr.log').read_text(encoding='utf-8', errors='replace').splitlines() if line.strip()]
@@ -102,4 +104,5 @@ if args.capacity:
     verification['known_focus_warnings'] = sum("'SetFocus' failed" in line for line in stderr_lines)
 (args.output / 'verification.json').write_text(json.dumps(verification, indent=2), encoding='utf-8')
 print(json.dumps({key: value for key, value in verification.items() if key != 'source_assets'}, indent=2))
-sys.exit(0 if passed else 1)
+if not passed:
+    raise SystemExit(f'Resolver probe failed (RME exit {code}). See {args.output / "verification.json"} and stderr.log.')
