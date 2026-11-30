@@ -18,6 +18,7 @@
 #include <limits>
 #include <new>
 #include <optional>
+#include <stdexcept>
 #include <system_error>
 #include <thread>
 #include <wx/thread.h>
@@ -29,9 +30,13 @@ namespace rme::procedural {
     } // namespace
 
     namespace testing {
-        // The application-entry probe installs this on the GUI thread for one surface worker.
+        // Test-only, one-shot. Only the GUI thread sets it, and the GUI-thread preparation step takes it before the worker
+        // starts (the worker runs a copy), so the pointer itself is never shared between threads. Null by default.
         void setSurfaceWorkerCompletionProbe(SurfaceWorkerCompletionProbe probe)
         {
+            if (!wxIsMainThread()) {
+                throw std::logic_error("The surface worker completion probe may only be set on the GUI thread");
+            }
             surfaceWorkerCompletionProbe = probe;
         }
     } // namespace testing
