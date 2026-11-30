@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Private normal-entry observer. UI commands come exclusively from native operator input.
+// Private normal-entry observer. The observer dispatches the dialog commands.
 // The sampler reads only this process' memory counters; it never accesses RME/GUI objects.
 #include "app/main.h"
 #include "app/managers/version_manager.h"
-#include "brushes/managers/brush_manager.h"
 #include "brushes/ground/ground_brush.h"
-#include "editor/editor.h"
+#include "brushes/managers/brush_manager.h"
 #include "editor/action_queue.h"
+#include "editor/editor.h"
 #include "map/map.h"
-#include "procedural/adapter/snapshot_equal.h"
 #include "ui/dialogs/terrain_generator_dialog.h"
 #include "ui/gui.h"
 #include "ui/main_frame.h"
 #include <wx/eventfilter.h>
+#include <wx/listctrl.h>
 #include <wx/module.h>
 #include <wx/spinctrl.h>
 #include <wx/timer.h>
-#include <windows.h>
 #include <psapi.h>
+#include <windows.h>
+#include "procedural/adapter/snapshot_equal.h"
+#include "procedural_g1_dialog_driver.h"
 #pragma comment(lib,"psapi.lib")
 #include <algorithm>
 #include <atomic>
@@ -31,9 +33,15 @@
 #include <thread>
 
 namespace {
-using Clock=std::chrono::steady_clock;
-using namespace rme::procedural;
-void check(bool value,const char* message) {if(!value)throw std::runtime_error(message);}
+    using namespace procedural_g1_dialog_driver;
+    using Clock = std::chrono::steady_clock;
+    using namespace rme::procedural;
+    void check(bool value, const char* message)
+    {
+        if (!value) {
+            throw std::runtime_error(message);
+        }
+    }
 double millis(Clock::duration value) {return std::chrono::duration<double,std::milli>(value).count();}
 struct Memory {uint64_t ws=0,committed=0;};
 Memory memory() {
@@ -87,6 +95,7 @@ public:
             } catch(...) {samplerFailed=true;}
         });
         readyMarker();
+        openGenerator();
     }
     ~ResourceObservation() override {timer.Stop();wxEvtHandler::RemoveFilter(this);}
     int FilterEvent(wxEvent& event) override {
@@ -106,8 +115,7 @@ public:
                 check(phase==2,"Validate requires observed Preview");begin();phase=3;
             } else if(name=="terrain-cancel") {
                 if(cancelDuringPreview && cycle==0 && phase==1 && !cancelObserved) {
-                    auto* status=wxWindow::FindWindowByName("terrain-status",control->GetParent());
-                    check(status && status->GetLabel().StartsWith("Preparing preview"),"Cancel missed active Preview");
+                    check(previewRunning(*control->GetParent()), "Cancel missed active Preview");
                     finish("interrupted-preview");begin();phase=7;
                 } else {
                     check(phase==4,"Cancel requires observed Validate");begin();phase=5;
@@ -157,9 +165,17 @@ private:
             {std::scoped_lock lock(metricsMutex);if(active)metrics.maxHeartbeatGap=std::max(metrics.maxHeartbeatGap,gap);}
             check(!samplerFailed,"Memory sampling failed");
             check(now-started<std::chrono::minutes(25),"Resource UI run timed out");unchanged();
-            TerrainGeneratorDialog* dialog=nullptr;
-            for(auto* window:wxTopLevelWindows)if(auto* candidate=dynamic_cast<TerrainGeneratorDialog*>(window);candidate && candidate->IsShown())dialog=candidate;
+            auto* dialog = activeDialog();
             auto* status=dialog?wxWindow::FindWindowByName("terrain-status",dialog):nullptr;
+            if (phase == 0 && dialog) {
+                setSide(*dialog, side());
+                click(*dialog, "terrain-preview");
+                return;
+            }
+            if (phase == 1 && dialog && cancelDuringPreview && cycle == 0 && !cancelObserved) {
+                click(*dialog, "terrain-cancel");
+                return;
+            }
             if(phase==7 && status && status->GetLabel().StartsWith("Preview cancelled.")) {
                 for(const auto* field:{"terrain-validate","terrain-place"}) {
                     auto* button=wxWindow::FindWindowByName(field,dialog);
@@ -167,23 +183,42 @@ private:
                 }
                 finish("interrupt");phase=0;cancelObserved=true;
                 report<<"RESOURCE_IN_FLIGHT_CANCEL_PASS\n";
-            } else if(phase==1 && status && status->GetLabel().StartsWith("Preview ready:")) {
-                check(requestedSide?status->GetLabel().Contains(wxstr(std::format("{} x {} area",side(),side())))
-                    :status->GetLabel().Contains(side()==100?"10000 tiles":"250000 tiles"),"Wrong preview size");
+                setSeed(*dialog, "1728");
+            } else if (phase == 1 && dialog && previewReady(*dialog)) {
+                auto& statistics = field<wxListCtrl>(*dialog, "terrain-statistics");
+                const auto area = statistics.FindItem(-1, "Area");
+                const auto estimate = statistics.FindItem(-1, "Memory estimate");
+                check(estimate != wxNOT_FOUND, "Missing Preview memory estimate");
+                if (requestedSide) {
+                    check(
+                        area != wxNOT_FOUND && statistics.GetItemText(area, 1).StartsWith(wxstr(std::format("{} x {} (", side(), side()))),
+                        "Wrong preview area"
+                    );
+                } else {
+                    check(TerrainBenchmarkProbe::changedTiles(*dialog) == size_t(side()) * side(), "Wrong preview size");
+                }
                 if(cancelDuringPreview && cycle==0) {
-                    check(cancelObserved && status->GetLabel().Contains("(seed 1728)"),"Retry did not publish the new seed");
+                    check(cancelObserved && status->GetLabel().Contains("; seed 1728,"), "Retry did not publish the new seed");
                     report<<"RESOURCE_CANCEL_RETRY_PASS\n";
                 }
-                finish("preview");phase=2;report<<"RESOURCE_PREVIEW_ESTIMATE\t"<<cycle+1<<'\t'<<status->GetLabel().ToStdString()<<'\n';
+                finish("preview");
+                phase = 2;
+                report << "RESOURCE_PREVIEW_ESTIMATE\t" << cycle + 1 << '\t' << statistics.GetItemText(estimate, 1).ToStdString() << '\n';
                 report<<"RESOURCE_PREVIEW_READY\t"<<cycle+1<<'\n';
-            } else if(phase==3 && status && status->GetLabel().StartsWith("Preview validated.")) {
+                click(*dialog, "terrain-validate");
+            } else if (phase == 3 && status && status->GetLabel().StartsWith("Preview validated.")) {
                 finish("validate");phase=4;report<<"RESOURCE_VALIDATE_PASS\t"<<cycle+1<<'\n';
-            } else if(phase==5 && !dialog) {
+                click(*dialog, "terrain-cancel");
+            } else if (phase == 5 && !dialog) {
                 finish("cancel");begin();settleStarted=now;phase=6;
-            } else if(phase==6 && now-settleStarted>=std::chrono::seconds(1)) {
+            } else if (phase == 6 && now - settleStarted >= std::chrono::seconds(1)) {
                 finish("settled");report<<"RESOURCE_CANCEL_PASS\t"<<cycle+1<<'\n';
                 ++cycle;phase=0;
-                if(cycle<(requestedSide?1:(cancelDuringPreview?3:6))){readyMarker();return;}
+                if (cycle < (requestedSide ? 1 : (cancelDuringPreview ? 3 : 6))) {
+                    readyMarker();
+                    openGenerator();
+                    return;
+                }
                 done=true;timer.Stop();report<<"RESOURCE_PASS\n";csv.close();report.close();
                 editor->map.clearChanges();editor=nullptr;
                 check(g_gui.CloseAllEditors(),"Private editor close failed");
@@ -214,6 +249,9 @@ public:
     void OnExit() override {observation.reset();}
     void idle(wxIdleEvent& event) {
         event.Skip();
+        if (dismissStartupWarningsDialog()) {
+            return;
+        }
         if(!g_gui.root || !wxApp::IsMainLoopRunning() || !g_gui.root->IsEnabled() || observation)return;
         try{observation=std::make_unique<ResourceObservation>();}
         catch(const std::exception& error){std::ofstream("dialog-probe.log")<<"FAILED\t"<<error.what()<<'\n';std::_Exit(8);}

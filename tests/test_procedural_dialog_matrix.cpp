@@ -1,20 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Private native-UI observer. Commands are performed by the operator, never dispatched here.
+// Private application-entry observer that dispatches the production menu and dialog commands.
 #include "app/main.h"
-#include "app/settings.h"
 #include "app/managers/version_manager.h"
-#include "brushes/managers/brush_manager.h"
+#include "app/settings.h"
 #include "brushes/ground/ground_brush.h"
-#include "editor/editor.h"
+#include "brushes/managers/brush_manager.h"
 #include "editor/action_queue.h"
+#include "editor/editor.h"
 #include "map/map.h"
-#include "procedural/adapter/terrain_preparation.h"
-#include "procedural/adapter/generation_selection.h"
-#include "procedural/adapter/snapshot_equal.h"
 #include "ui/dialogs/terrain_generator_dialog.h"
 #include "ui/gui.h"
 #include "ui/main_frame.h"
 #include "ui/theme.h"
+#include <wx/combobox.h>
 #include <wx/module.h>
 #include <wx/timer.h>
 #include <algorithm>
@@ -24,9 +22,14 @@
 #include <fstream>
 #include <optional>
 #include <stdexcept>
+#include "procedural/adapter/generation_selection.h"
+#include "procedural/adapter/snapshot_equal.h"
+#include "procedural/adapter/terrain_preparation.h"
+#include "procedural_g1_dialog_driver.h"
 
 namespace {
 using namespace rme::procedural;
+using namespace procedural_g1_dialog_driver;
 void check(bool ok,const char* message) { if (!ok) throw std::runtime_error(message); }
 const GroundProfile profile {{{"grass","dirt","clear water"}}};
 const std::array<Position,5> members {{{200,200,7},{203,200,7},{200,203,7},{203,203,7},{201,201,7}}};
@@ -83,6 +86,8 @@ private:
         sourceCount=editor->map.getTileCount();
         phase=0;opened=false;preview=false;validated=false;
         report<<(selected?"MATRIX_SELECTION_READY\t":"MATRIX_500_READY\t")<<expected->preview.getFingerprint()<<'\n';
+        step = selected ? Step::OpenSelection : Step::OpenRectangle;
+        openGenerator();
     }
     void payloadOriginal() {
         check(editor->map.getTileCount()==sourceCount,"Original tile count changed");
@@ -134,12 +139,116 @@ private:
         editor->actionQueue->clear();editor->map.clearChanges();editor=nullptr;
         check(g_gui.CloseAllEditors(),"Private matrix tabs failed to close");
     }
+    enum class Step {
+        OpenRectangle,
+        EmptySelection,
+        InvalidBrush,
+        ZeroWeights,
+        Bounds,
+        OpenSelection,
+        CloseForRetry,
+        OpenRetry,
+        Preview,
+        Validate,
+        StalePlace,
+        Placing
+    };
+
+    void previewRectangle(TerrainGeneratorDialog& dialog)
+    {
+        setSide(dialog, 500);
+        step = Step::Preview;
+        click(dialog, "terrain-preview");
+    }
+
+    void drive(TerrainGeneratorDialog& dialog)
+    {
+        switch (step) {
+            case Step::OpenRectangle:
+                g_settings.setInteger(Config::UNDO_MEM_SIZE, 40);
+                g_settings.setInteger(Config::UNDO_SIZE, 400);
+                setScope(dialog, true);
+                step = Step::EmptySelection;
+                click(dialog, "terrain-preview");
+                break;
+            case Step::EmptySelection: {
+                check(emptyRefused, "Empty selection was not refused");
+                setScope(dialog, false);
+                // The brush dropdown is read-only. Inject a stale entry and select it.
+                auto& grass = field<wxComboBox>(dialog, "terrain-grass-brush");
+                grass.SetSelection(grass.Append("__missing_g1_brush__"));
+                procedural_gui_probe::command(grass, wxEVT_COMBOBOX);
+                step = Step::InvalidBrush;
+                click(dialog, "terrain-preview");
+                break;
+            }
+            case Step::InvalidBrush:
+                if (!brushRefused) {
+                    break;
+                }
+                check(field<wxComboBox>(dialog, "terrain-grass-brush").SetStringSelection("grass"), "Cannot restore grass brush");
+                for (const auto* name : {"terrain-grass-weight", "terrain-dirt-weight", "terrain-water-weight"}) {
+                    setSpin(dialog, name, 0);
+                }
+                step = Step::ZeroWeights;
+                click(dialog, "terrain-preview");
+                break;
+            case Step::ZeroWeights:
+                check(weightsRefused, "Zero weights were not refused");
+                setSpin(dialog, "terrain-grass-weight", 3);
+                setSpin(dialog, "terrain-dirt-weight", 2);
+                setSpin(dialog, "terrain-water-weight", 1);
+                setSpin(dialog, "terrain-x", 65535);
+                step = Step::Bounds;
+                click(dialog, "terrain-preview");
+                break;
+            case Step::Bounds:
+                check(boundsRefused, "Out-of-bounds area was not refused");
+                setSpin(dialog, "terrain-x", 100);
+                previewRectangle(dialog);
+                break;
+            case Step::OpenSelection:
+                setScope(dialog, true);
+                setSpin(dialog, "terrain-grass-weight", 1);
+                setSpin(dialog, "terrain-dirt-weight", 0);
+                setSpin(dialog, "terrain-water-weight", 0);
+                step = Step::Preview;
+                click(dialog, "terrain-preview");
+                break;
+            case Step::OpenRetry:
+                previewRectangle(dialog);
+                break;
+            case Step::Preview:
+                if (preview) {
+                    step = Step::Validate;
+                    click(dialog, "terrain-validate");
+                }
+                break;
+            case Step::Validate:
+                check(validated, "Preview did not validate");
+                step = selection && !staleRefused ? Step::StalePlace : Step::Placing;
+                click(dialog, "terrain-place");
+                break;
+            case Step::StalePlace:
+                check(staleRefused, "Stale selection was not refused");
+                step = Step::Preview;
+                click(dialog, "terrain-preview");
+                break;
+            case Step::Placing:
+                check(!selection && historyRefused && !preview, "Place did not close the dialog");
+                step = Step::CloseForRetry;
+                click(dialog, "terrain-cancel");
+                break;
+            case Step::CloseForRetry:
+                break;
+        }
+    }
+
     void tick(wxTimerEvent&) {
         try {
             if(done)return;
             check(std::chrono::steady_clock::now()-started<std::chrono::minutes(25),"Native matrix timed out");
-            TerrainGeneratorDialog* dialog=nullptr;
-            for(auto* window:wxTopLevelWindows)if(auto* candidate=dynamic_cast<TerrainGeneratorDialog*>(window);candidate && candidate->IsShown())dialog=candidate;
+            auto* dialog = activeDialog();
             if(phase==0 && opened && !dialog && editor->actionQueue->getCurrentIndex()==1) {
                 check(preview && validated,"Place without required Preview/Validate observation");
                 if(!selection)check(emptyRefused && brushRefused && weightsRefused && boundsRefused && historyRefused,"500 refusal sequence incomplete");
@@ -147,10 +256,19 @@ private:
                 placed();phase=1;
                 if(selection)report<<"MATRIX_SELECTION_PROTECTED_UID_PLACE_INTACT\t"<<protectedUid<<'\n';
                 report<<(selection?"MATRIX_SELECTION_COMMIT_PASS\n":"MATRIX_500_COMMIT_PASS\n");
+                menu(MenuBar::UNDO);
+                return;
             }
             if(phase==0) {
                 unchanged();
-                if(!dialog)return;
+                if (!dialog) {
+                    if (step == Step::CloseForRetry) {
+                        g_settings.setInteger(Config::UNDO_MEM_SIZE, 512);
+                        step = Step::OpenRetry;
+                        openGenerator();
+                    }
+                    return;
+                }
                 opened=true;
                 auto* status=wxWindow::FindWindowByName("terrain-status",dialog);
                 auto* place=wxWindow::FindWindowByName("terrain-place",dialog);
@@ -178,8 +296,8 @@ private:
                     }
                 }
                 // Place can only be enabled by a complete production Preview; exact result is checked on Place.
-                if(!preview && place->IsEnabled() && text.StartsWith("Preview ready:") &&
-                    text.Find(selection?"4 tiles":"250000 tiles")!=wxNOT_FOUND) {
+                if (!preview && step == Step::Preview && previewReady(*dialog)) {
+                    check(TerrainBenchmarkProbe::changedTiles(*dialog) == (selection ? 4 : 250000), "Unexpected matrix Preview tile count");
                     if(selection) {
                         auto* region=wxWindow::FindWindowByName("terrain-region",dialog);
                         check(region && region->GetLabel()=="Selection: 4 x 4 at (200, 200, 7)\n5 selected tiles.",
@@ -202,6 +320,7 @@ private:
                         staleInjected=true;report<<"MATRIX_STALE_MEMBERSHIP_INJECTED\n";
                     }
                 }
+                drive(*dialog);
                 return;
             }
             if(phase==1 && editor->actionQueue->getCurrentIndex()==0) {
@@ -209,7 +328,10 @@ private:
                 if(selection)for(size_t i=0;i<members.size();++i)check(editor->map.getTile(members[i])==originals[i],"Undo lost original tile identity");
                 protectedIntact();
                 if(selection)report<<"MATRIX_SELECTION_PROTECTED_UID_UNDO_INTACT\t"<<protectedUid<<'\n';
-                phase=2;report<<(selection?"MATRIX_SELECTION_UNDO_PASS\n":"MATRIX_500_UNDO_PASS\n");return;
+                phase = 2;
+                report << (selection ? "MATRIX_SELECTION_UNDO_PASS\n" : "MATRIX_500_UNDO_PASS\n");
+                menu(MenuBar::REDO);
+                return;
             }
             if(phase==2 && editor->actionQueue->getCurrentIndex()==1) {
                 placed();
@@ -236,6 +358,7 @@ private:
     GenerationConfig config;
     uint64_t generation=0,revision=0,sourceCount=0;
     int phase=0;
+    Step step = Step::OpenRectangle;
     bool done=false,opened=false,preview=false,validated=false;
     bool emptyRefused=false,brushRefused=false,weightsRefused=false,boundsRefused=false;
     bool staleInjected=false,staleRefused=false;
@@ -248,6 +371,9 @@ public:
     void OnExit() override {observation.reset();}
     void idle(wxIdleEvent& event) {
         event.Skip();
+        if (dismissStartupWarningsDialog()) {
+            return;
+        }
         if(!g_gui.root || !wxApp::IsMainLoopRunning() || !g_gui.root->IsEnabled() || observation)return;
         try{observation=std::make_unique<MatrixObservation>();}
         catch(const std::exception& error){std::ofstream("dialog-probe.log")<<"FAILED\t"<<error.what()<<'\n';std::_Exit(8);}

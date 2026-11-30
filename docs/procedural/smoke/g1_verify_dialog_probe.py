@@ -27,6 +27,8 @@ parser.add_argument('--roundtrip-timing',action='store_true',
 parser.add_argument('--archived-harness-root',type=lambda value:Path(value).resolve(),
                     help='Timing only: source root holding the exact recorded runner and observer bytes of an older run')
 parser.add_argument('--invalidation',action='store_true')
+parser.add_argument('--current-only',action='store_true',
+                    help='Verify the current run without reusing the archived November 2026 evidence')
 parser.add_argument('run',type=lambda value:Path(value).resolve())
 args=parser.parse_args()
 if args.archived_harness_root and not args.roundtrip_timing:
@@ -129,41 +131,42 @@ require(not stderr or partial_focus_warning,'Unexpected runtime stderr')
 for name,value in run['source_assets'].items():
     require(sha(Path(name))==value,'Changed curated input: '+name)
 
-prior=base/'g1-commit-complete-rme-20261103'
-# Explicit-size resource runs verify every current object/source above. They do not reuse
-# historical G1 core evidence (which may not exist in a fresh worktree).
-old=json.loads((prior/'build-manifest.json').read_text()) if args.resource_side is None else {'sources':{}}
-changes=sorted(name.replace('\\','/') for name,value in old['sources'].items() if sha(repo/name)!=value)
-expected_changes=['source/ui/main_menubar.cpp','source/ui/menubar/menubar_action_manager.cpp']
-staged_cpp=['source/editor/operations/procedural_draw_operations.cpp',
-            'source/procedural/adapter/terrain_preparation.cpp']
-if staged_preview:
-    expected_changes += staged_cpp
-require(args.resource_side is not None or changes==sorted(expected_changes),
-        'Unexpected production CPP change since accepted core probe: '+str(changes))
-core=json.loads((prior/'current-verification.json').read_text()) if args.resource_side is None else {'sources':{}}
-core_changes=sorted(name for name,value in core['sources'].items() if sha(repo/name)!=value)
-expected_core_changes=['source/procedural/CMakeLists.txt']
-if staged_preview:
-    expected_core_changes += ['docs/procedural/smoke/g1_build_input_probe.py',
-                              'source/editor/operations/draw_operations.h',
-                              'source/editor/operations/procedural_draw_operations.cpp',
-                              'source/procedural/adapter/terrain_preparation.cpp',
-                              'source/procedural/adapter/terrain_preparation.h']
-require(args.resource_side is not None or core_changes==sorted(expected_core_changes),
-        'Core evidence inputs changed: '+str(core_changes))
-if args.matrix:
-    previous=json.loads((base/'g1-dialog-matrix-rme-20261103'/'build-manifest.json').read_text())
-    ui_changes=sorted(name.replace('\\','/') for name,value in previous['sources'].items() if sha(repo/name)!=value)
-    expected_ui_changes=['source/ui/dialogs/terrain_generator_dialog.cpp']
-    if args.protected_selection:
-        # Staged Preview CPPs may differ only where the GUI matrix still had the historical core hash.
-        normalized=lambda sources:{name.replace('\\','/'):value for name,value in sources.items()}
-        matrix_sources,core_sources=normalized(previous['sources']),normalized(old['sources'])
-        expected_ui_changes += [name for name in staged_cpp
-                                if name in matrix_sources and matrix_sources[name]==core_sources[name]]
-    require(ui_changes==sorted(expected_ui_changes),
-            'Unexpected production CPP change since GUI matrix: '+str(ui_changes))
+# Current-run provenance and all scenario checks apply in either mode.
+changes,core_changes,ui_changes=[],[],[]
+if not args.current_only and args.resource_side is None:
+    prior=base/'g1-commit-complete-rme-20261103'
+    old=json.loads((prior/'build-manifest.json').read_text())
+    changes=sorted(name.replace('\\','/') for name,value in old['sources'].items() if sha(repo/name)!=value)
+    expected_changes=['source/ui/main_menubar.cpp','source/ui/menubar/menubar_action_manager.cpp']
+    staged_cpp=['source/editor/operations/procedural_draw_operations.cpp',
+                'source/procedural/adapter/terrain_preparation.cpp']
+    if staged_preview:
+        expected_changes += staged_cpp
+    require(changes==sorted(expected_changes),
+            'Unexpected production CPP change since accepted core probe: '+str(changes))
+    core=json.loads((prior/'current-verification.json').read_text())
+    core_changes=sorted(name for name,value in core['sources'].items() if sha(repo/name)!=value)
+    expected_core_changes=['source/procedural/CMakeLists.txt']
+    if staged_preview:
+        expected_core_changes += ['docs/procedural/smoke/g1_build_input_probe.py',
+                                  'source/editor/operations/draw_operations.h',
+                                  'source/editor/operations/procedural_draw_operations.cpp',
+                                  'source/procedural/adapter/terrain_preparation.cpp',
+                                  'source/procedural/adapter/terrain_preparation.h']
+    require(core_changes==sorted(expected_core_changes),
+            'Core evidence inputs changed: '+str(core_changes))
+    if args.matrix:
+        previous=json.loads((base/'g1-dialog-matrix-rme-20261103'/'build-manifest.json').read_text())
+        ui_changes=sorted(name.replace('\\','/') for name,value in previous['sources'].items() if sha(repo/name)!=value)
+        expected_ui_changes=['source/ui/dialogs/terrain_generator_dialog.cpp']
+        if args.protected_selection:
+            # Staged Preview CPPs may differ only where the GUI matrix still had the historical core hash.
+            normalized=lambda sources:{name.replace('\\','/'):value for name,value in sources.items()}
+            matrix_sources,core_sources=normalized(previous['sources']),normalized(old['sources'])
+            expected_ui_changes += [name for name in staged_cpp
+                                    if name in matrix_sources and matrix_sources[name]==core_sources[name]]
+        require(ui_changes==sorted(expected_ui_changes),
+                'Unexpected production CPP change since GUI matrix: '+str(ui_changes))
 protection=[]
 if args.protected_selection:
     report=(args.run/'run/dialog-probe.log').read_text(encoding='utf-8')
@@ -353,5 +356,7 @@ if args.roundtrip and not args.roundtrip_timing:
         result['runtime_stderr']=stderr
 if ignored_external:
     result['ignored_external_stderr']=ignored_external
+if args.current_only:
+    result['historical_core_evidence']='Current run only; archived G1 evidence was not used'
 (args.run/'current-verification.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
 print(json.dumps(result,indent=2))
