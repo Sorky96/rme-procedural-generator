@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from g5_local_data import main_checkout_local_data
 from g8_benchmark import BUILD, REPO, SMOKE, prepare_profile
 

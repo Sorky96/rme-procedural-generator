@@ -9,6 +9,9 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from g5_local_data import main_checkout_local_data
 from g6_build_copy_index import INDEX_HEADER, build, copy_index_fp, indexed_png
