@@ -106,3 +106,17 @@ Not verified:
 - Broken variants for scenarios 3, 10, 12, 13 and 14; for 14 the late-A order is excluded by the join, not by forcing it.
 - Progress values between two observations are inferred from the +1 rule, not hooked.
 - Second review (Codex, medium) of `a9b3cf4`/`add8155`: 5 findings. Fixed: scenario 14 did not prove the join (the helper thread was joined before the check; A now finishes 500 ms after release and is read before the helper is joined) and its queued callback borrowed locals (now static). Recorded as limits in the table: 10 samples progress, 13 bypasses the dialog's selection wiring, 9 wording corrected.
+
+## I78 — samples, presets, demo (2026-12-01)
+
+1. **Package** (delegated to Codex): `5817a3d` (generation and copy checks), `5aa820a` (two profiles learned from generator-produced maps, five biome presets and a multi-floor preset, `demo.otbm` 742,294 bytes with house and spawn companions, `PROVENANCE.md`), `bd0d3cf` (hardened validation). Details in `G9_SAMPLES.md`.
+2. **Review (Codex, medium): 7 findings**, fixed by Codex: `9afe4ce` (`g9_check_samples.py` imports under `py -I`), `7c89452` (regeneration goes to a separate directory and every artifact is compared byte for byte; `--repeat` compares all 12 package files), `66319ce` (all demo floors 6, 7, 8 and the four profile source windows are checked by default; an independent Python OTBM reader checks header, dimensions and tile counts per floor), `1342b16` (copy guard covers every reference map, not only M01–M19; fails below 16 usable reference windows or on empty references; an explicit `--blacktek-world` that is missing is an error, an omitted one is reported as skipped), `349af17` (docs). Codex showed that each new guard fails on a broken input (empty references, 15 windows, a copied raster under an added reference alias, truncated OTBM, changed floor count, missing raster, changed preset, missing companion, missing BlackTek path).
+3. **Fix found during verification:** `7c6036d`. The duplicate scan flagged a package copy left by an earlier interrupted checker run, and `copy_index` is not built by default. Earlier regenerated outputs are now skipped and the checker builds `copy_index` itself.
+4. **Verification on `7c6036d`:** build PASS; `ctest -R ^test_procedural_` 29/29; SUITE_PASS (Commit and Surface probes); LEARNING_DIALOG_PASS; Rob `G8_ROBUSTNESS_PASS`; G5 `--i47` `G5_GATE_PASS`; `g9_check_samples.py --regenerate` `G9_SAMPLES_PASS` (200,038 `local-data` files hashed, demo fingerprint equal to provenance, independent OTBM read 216 / 65,536 / 12,292 tiles on floors 6 / 7 / 8, 19 reference maps with 468,819 usable windows, 0 suspicious windows in demo floor 7 and the four source windows).
+
+Not verified:
+- G5 logs were not compared with an earlier baseline: the I76 baseline was lost with the session scratchpad. This run is the new baseline; I78 changes only scripts, tests and data, not the generator.
+- Floors 6 and 8 of the demo have 0 usable I53 windows, so for them only OTBM structure and tile counts are checked.
+- The BlackTek world hash scan was not run (it is optional, and the server data is not touched without consent).
+- Loading `demo.otbm` in the original RME (only the independent reader).
+- Review of `7c6036d`.
