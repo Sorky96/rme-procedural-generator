@@ -90,6 +90,8 @@ const wxString tooLargeMessage = wxstr(std::format(
     maxSide, maxSide, maxChanges
 ));
 const wxString cancelledMessage = "The operation was cancelled. Nothing was changed.";
+const wxString selectionTooLargeMessage
+    = wxstr(std::format("The selection is too large. Select an area of at most {} x {} tiles.", maxSide, maxSide));
 std::array<uint64_t, 5> candidateFingerprints(const PreparedTerrain& prepared) {
     std::array<uint64_t, 5> result {};
     size_t i = 0;
@@ -151,7 +153,7 @@ wxString describe(SelectionMaskError error) {
 			return "The selection spans several floors. Select tiles on one floor only.";
 		case SelectionMaskError::CellLimit:
 		case SelectionMaskError::MemoryLimit:
-			return "The selection is too large. Select an area of at most 500 x 500 tiles.";
+			return selectionTooLargeMessage;
 		case SelectionMaskError::Cancelled:
 			return cancelledMessage;
 		case SelectionMaskError::AllocationFailed:
@@ -281,7 +283,12 @@ wxString describe(PreviewError error) {
 wxString describe(TerrainCommitFailure error) {
 	switch (error) {
 		case TerrainCommitFailure::MemoryLimit:
-			return "Placing needs more memory than the 768 MiB limit. Choose a smaller area.";
+            return wxstr(
+                std::format(
+                    "Placing needs more memory than the {} GiB limit. Choose a smaller area.",
+                    commitBudget.maxBytes / static_cast<double>(GiB)
+                )
+            );
 		case TerrainCommitFailure::ChangeLimit:
 			return tooLargeMessage;
 		case TerrainCommitFailure::BusyHistory:
@@ -2091,7 +2098,7 @@ void TerrainGeneratorDialog::OnPreview(wxCommandEvent&) {
 				return;
 			}
 			if (captured->region.width > uint32_t(maxSide) || captured->region.height > uint32_t(maxSide)) {
-				SetStatus(wxstr(std::format("The selection is too large. Select an area of at most {} x {} tiles.", maxSide, maxSide)), true);
+				SetStatus(selectionTooLargeMessage, true);
 				return;
 			}
 			selection_ = std::move(*captured);
