@@ -188,3 +188,18 @@ add_test(NAME test_procedural_preview_viewport COMMAND test_procedural_preview_v
 add_executable(test_procedural_ci_smoke ${PROJECT_SOURCE_DIR}/tests/test_procedural_ci_smoke.cpp)
 target_link_libraries(test_procedural_ci_smoke PRIVATE rme_procedural_core)
 add_test(NAME test_procedural_ci_smoke COMMAND test_procedural_ci_smoke)
+
+# These checks read the source and Markdown directly and need no compiled target.
+find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    set(procedural_docs_python "${Python3_EXECUTABLE}")
+elseif(WIN32)
+    set(procedural_docs_python py)
+else()
+    set(procedural_docs_python python3)
+endif()
+foreach(check IN ITEMS formats configuration troubleshooting extending architecture)
+    add_test(NAME test_procedural_docs_${check}
+        COMMAND "${procedural_docs_python}" -I
+            "${PROJECT_SOURCE_DIR}/docs/procedural/smoke/check_reference_docs.py" "${check}")
+endforeach()
