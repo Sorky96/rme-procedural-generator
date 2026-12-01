@@ -353,7 +353,7 @@ def declares_symbol(source, symbol):
     prefix = rf'(?:{typed}{scoped}|{scoped}{name}\s*::\s*)'
     for match in re.finditer(rf'{boundary}{prefix}{name}\s*\(', code):
         end = matching_delimiter(code, match.end() - 1)
-        if re.match(r'\s*(?:(?:const|noexcept|try)\b\s*)*(?:[;{:]|=\s*(?:delete|default)\b)', code[end + 1:]):
+        if re.match(r'\s*(?:(?:const|try)\b\s*|noexcept\b\s*(?:\([^()]*\)\s*)?)*(?:[;{:]|=\s*(?:delete|default)\b)', code[end + 1:]):
             return True
     return False
 
@@ -363,8 +363,9 @@ def check_references(document, sections):
     parts = re.split(r'^## (.+)$', document, flags=re.MULTILINE)
     bodies = dict(zip(parts[1::2], parts[2::2]))
     for section in sections:
-        if not code_spans(bodies.get(section, "")):
-            errors.append(f"missing code references in section {section!r}")
+        # A bare identifier proves nothing; each section must anchor at least one path#symbol declaration.
+        if not any("#" in span for span in code_spans(bodies.get(section, ""))):
+            errors.append(f"missing path#symbol reference in section {section!r}")
     # Backticks are reserved for code references in these two documents.
     sources = [path for path in (ROOT / "source").rglob("*") if path.suffix in {".cpp", ".h", ".hpp"}]
     corpus = "\n".join(TOKEN.sub(" ", read(path)) for path in sources)
