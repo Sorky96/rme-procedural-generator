@@ -31,13 +31,15 @@ def timestamped_output(prefix):
     return PRIVATE / datetime.now().strftime(f"{prefix}-%Y%m%d-%H%M%S-%f")
 
 
-def run_probe(output, case, args, installed=None, demo=None):
+def run_probe(output, case, args, installed=None, demo=None, *, sources_only=False):
     run = output / case
     run.mkdir()
     default = main_checkout_local_data(REPO) / FIXTURE
     prepare_profile(run, args.profile_data or default / "data", args.config or default / "config.toml", None)
     shutil.copy2(run / "config-template.toml", run / "config.toml")
     (run / ".g9-samples-probe").touch()
+    if sources_only:
+        (run / ".g9-sources-only").touch()
     styles = run / "data/user/data/procedural/styles"
     if installed is not None:
         styles.mkdir(parents=True)

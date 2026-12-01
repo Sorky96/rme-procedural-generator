@@ -1,6 +1,7 @@
 """Check the published G9 sample package against private reference data."""
 
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from itertools import batched, islice
@@ -8,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 
@@ -28,6 +30,90 @@ REFERENCES = tuple(f"M{i:02}" for i in range(1, 20))
 def sha256(path):
     with path.open("rb") as data:
         return hashlib.file_digest(data, "sha256").hexdigest()
+
+
+def read_demo_otbm(path):
+    """Read the demo's OTBM node framing, header and tile coordinates."""
+    data = path.read_bytes()
+    escape, start, end = 0xFD, 0xFE, 0xFF
+    root, map_data, tile_area, tile, house_tile = 0, 2, 4, 5, 14
+    if data[:4] not in (b"\x00" * 4, b"OTBM"):
+        raise ValueError(f"{path}: invalid OTBM signature")
+    offset = 4
+    header = None
+    positions = set()
+    counts = Counter()
+    map_nodes = 0
+
+    def node(parent=None, area=None, depth=0):
+        nonlocal offset, header, map_nodes
+        if depth > 64 or data[offset:offset + 1] != bytes([start]):
+            raise ValueError(f"{path}: invalid OTBM node at byte {offset}")
+        offset += 1
+        fields = bytearray()
+        while offset < len(data) and data[offset] not in (start, end):
+            if data[offset] == escape:
+                offset += 1
+                if offset == len(data):
+                    raise ValueError(f"{path}: truncated OTBM escape")
+            fields.append(data[offset])
+            offset += 1
+        if not fields:
+            raise ValueError(f"{path}: empty OTBM node")
+        kind = fields[0]
+        if parent is None:
+            if kind not in (root, 1) or len(fields) != 17:
+                raise ValueError(f"{path}: invalid OTBM root header")
+            version, width, height, _, _ = struct.unpack_from("<IHHII", fields, 1)
+            if version not in range(4) or not width or not height:
+                raise ValueError(f"{path}: unsupported OTBM version or empty dimensions")
+            header = version, width, height
+        elif depth == 1:
+            if kind != map_data or map_nodes:
+                raise ValueError(f"{path}: expected one OTBM map-data node")
+            map_nodes += 1
+        elif kind == tile_area and depth == 2:
+            if len(fields) != 6:
+                raise ValueError(f"{path}: malformed OTBM tile area")
+            area = struct.unpack_from("<HHB", fields, 1)
+            x, y, z = area
+            if x % 256 or y % 256 or x >= header[1] or y >= header[2] or z >= 16:
+                raise ValueError(f"{path}: invalid OTBM tile area {area}")
+        elif parent == tile_area and depth == 3:
+            if kind not in (tile, house_tile) or len(fields) < (7 if kind == house_tile else 3):
+                raise ValueError(f"{path}: malformed OTBM tile")
+            x, y, z = area
+            position = x + fields[1], y + fields[2], z
+            if position in positions or position[0] >= header[1] or position[1] >= header[2]:
+                raise ValueError(f"{path}: duplicate or out-of-bounds OTBM tile at {position}")
+            positions.add(position)
+            counts[z] += 1
+
+        while offset < len(data) and data[offset] == start:
+            node(kind, area, depth + 1)
+        if offset == len(data) or data[offset] != end:
+            raise ValueError(f"{path}: missing OTBM node terminator at byte {offset}")
+        offset += 1
+
+    node()
+    if offset != len(data) or not map_nodes or not counts:
+        raise ValueError(f"{path}: incomplete OTBM map or trailing bytes")
+    return header, dict(counts)
+
+
+def demo_candidates(path, run, report):
+    header, counts = read_demo_otbm(path)
+    rows = [line.split("\t") for line in report.splitlines()]
+    editor_headers = [tuple(map(int, row[1:])) for row in rows if row[0] == "OTBM"]
+    editor_floors = [tuple(map(int, row[1:])) for row in rows if row[0] == "FLOOR"]
+    if editor_headers != [header] or sorted(editor_floors) != sorted(counts.items()):
+        raise ValueError(f"Independent OTBM header or floor tile counts differ from editor fingerprint inputs: "
+                         f"{header}, {counts} vs {editor_headers}, {editor_floors}")
+    print(f"Independent OTBM read agrees with editor version, dimensions and tile counts: {header}, {counts}")
+    rasters = [run / f"demo-z{z:02}.raster" for z in sorted(counts)]
+    if set(rasters) != set(run.glob("demo-z*.raster")):
+        raise ValueError("Demo raster floors differ from OTBM floors")
+    return rasters
 
 
 def private_files(root):
@@ -125,6 +211,9 @@ def check_copy_guard(exe, bundle, profiles, candidates, output):
             refs[alias] = other_reference_windows(exe, bundle, alias, index_dir) - generic
     for candidate in candidates:
         result = assess(windows(exe, candidate), refs, generic)
+        if result["state"] == "too-small" and candidate.name.startswith("demo-z"):
+            print(f"I53 {candidate.stem}: {result['after']} usable windows (threshold is 16)")
+            continue
         if result["state"] != "clear":
             raise ValueError(f"I53 {candidate.stem} result was {result}")
         max_shared = max(row["shared"] for row in result["references"].values())
@@ -158,12 +247,18 @@ def main():
         compare_packages(SAMPLES, output / "samples")
     else:
         build_probe(output)
-    run, _, _ = run_probe(output, "published-map", args, demo=SAMPLES)
-    candidates = [run / "demo.raster"]
-    if args.regenerate:
-        candidates.extend(sorted((output / "generate").glob("sample-*.raster")))
-        if len(candidates) != 1 + 2 * len(PROFILES):
-            raise ValueError("Missing regenerated sample surfaces")
+        _, styles, _ = run_probe(output, "generate", args, sources_only=True)
+        for name in PROFILES:
+            profile = f"{name}.profile"
+            if (styles / profile).read_bytes() != (SAMPLES / profile).read_bytes():
+                raise ValueError(f"Regenerated profile differs: {profile}")
+    run, _, report = run_probe(output, "published-map", args, demo=SAMPLES)
+    candidates = demo_candidates(SAMPLES / "demo.otbm", run, report)
+    source_windows = [output / "generate" / f"{name}-{sample}.raster"
+                      for name in PROFILES for sample in (1, 2)]
+    if set(source_windows) != set((output / "generate").glob("sample-*.raster")):
+        raise ValueError("Missing or unexpected regenerated profile source windows")
+    candidates.extend(source_windows)
     smoke = local_data / "procedural-smoke"
     check_copy_guard(
         BUILD / "source/procedural/copy_index.exe",

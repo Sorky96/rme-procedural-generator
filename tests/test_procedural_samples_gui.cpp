@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/main.h"
 #include "app/managers/version_manager.h"
+#include "brushes/ground/ground_brush.h"
 #include "editor/editor.h"
 #include "editor/persistence/editor_persistence.h"
 #include "game/item.h"
@@ -9,7 +10,6 @@
 #include "ui/dialogs/terrain_generator_dialog.h"
 #include "ui/gui.h"
 #include "ui/main_frame.h"
-#include "procedural/adapter/open_map_learning.h"
 #include "procedural/adapter/style_profile_store.h"
 #include "procedural/core/copy_guard.h"
 #include "procedural/core/terrain_preset.h"
@@ -98,27 +98,47 @@ namespace {
         }
     }
 
-    void surfaceRaster(const fs::path& output, int x, int y, int side, bool snow = false)
+    size_t groundRaster(const fs::path& output, int x, int y, int z, int side, bool snow = false)
     {
-        const FloorBounds bounds {Surface, x, y, side, side};
+        const FloorBounds bounds {z, x, y, side, side};
         auto area = SemanticMap::create(std::span(&bounds, 1), {SourceSide * SourceSide});
-        check(area.has_value(), "Cannot allocate surface raster");
-        SampleCounts counts;
-        for (int row = 0; row < side; ++row) {
-            const auto read = readLearningRow(editor().map, *area, counts, row);
-            check(read.has_value(), read ? "" : read.error());
+        check(area.has_value(), "Cannot allocate ground raster");
+        size_t count = 0;
+        const auto& map = editor().map;
+        for (int ty = y; ty < y + side; ++ty) {
+            for (int tx = x; tx < x + side; ++tx) {
+                const auto* tile = map.getTile(tx, ty, z);
+                if (!tile || tile->empty()) {
+                    continue;
+                }
+                ++count;
+                auto key = noGroundKey;
+                const auto* ground = tile->ground.get();
+                if (ground && ground->typeExists() && !ground->isInvalidOTBMItem()) {
+                    if (const auto* brush = ground->getGroundBrush()) {
+                        const auto interned = area->internGroundKey(brush->getName());
+                        check(interned.has_value(), "Cannot intern ground brush");
+                        key = *interned;
+                    }
+                }
+                check(area->set(tx, ty, z, key, 0).has_value(), "Invalid ground raster cell");
+            }
+        }
+        if (count == 0) {
+            return 0;
         }
         auto mapping = proposeKeyMap(area->groundKeys(), defaultKeyRules());
         if (snow) {
             classifySnow(mapping);
         }
         const auto raster = sampleClassRaster(*area, mapping);
-        check(raster.has_value(), "Cannot project I53 surface classes");
+        check(raster.has_value(), "Cannot project I53 ground classes");
         std::ofstream file(output, std::ios::binary);
         file << std::format("i53-raster/1 {} {}\n", side, side);
         file.write(reinterpret_cast<const char*>(raster->data()), std::streamsize(raster->size()));
         file.close();
-        check(bool(file), "Cannot write surface raster");
+        check(bool(file), "Cannot write ground raster");
+        return count;
     }
 
     void openDemo()
@@ -126,6 +146,18 @@ namespace {
         MapLoadOptions options;
         options.selected_client_id = Client;
         check(g_gui.LoadMap(FileName(wxString(fs::absolute("demo.otbm").wstring())), options), "Saved demo failed to open");
+    }
+
+    void fingerprintDemoInputs(std::ostream& report)
+    {
+        const auto& map = editor().map;
+        report << std::format("OTBM\t{}\t{}\t{}\n", int(map.getVersion().otbm), map.getWidth(), map.getHeight());
+        for (int z = 0; z < 16; ++z) {
+            const auto path = std::format("demo-z{:02}.raster", z);
+            if (const auto count = groundRaster(path, Origin, Origin, z, DemoSide)) {
+                report << std::format("FLOOR\t{}\t{}\n", z, count);
+            }
+        }
     }
 
     void area(TerrainGeneratorDialog& dialog, int side, const char* seed)
@@ -391,7 +423,7 @@ namespace {
             }
         });
         report << std::format("ROUNDTRIP\t{}\t{}\t{}\n", floors[6], floors[7], floors[8]);
-        surfaceRaster("demo.raster", Origin, Origin, DemoSide);
+        fingerprintDemoInputs(report);
         closeMap();
     }
 
@@ -438,7 +470,7 @@ namespace {
             const auto styles = styleProfileDirectory();
             if (fs::is_regular_file(".g9-check-map")) {
                 openDemo();
-                surfaceRaster("demo.raster", Origin, Origin, DemoSide);
+                fingerprintDemoInputs(report);
                 closeMap();
             } else if (fs::is_regular_file(".g9-verify-installed")) {
                 verifyInstalled(styles, *ids, report);
@@ -457,12 +489,19 @@ namespace {
                     learn(styles, Profiles[i], snow);
                     for (size_t sample = 0; sample < 2; ++sample) {
                         const int coordinate = Origin + int(sample) * 2 * SampleSide;
-                        surfaceRaster(std::format("{}-{}.raster", Profiles[i], sample + 1), coordinate, coordinate, SampleSide, snow);
+                        check(
+                            groundRaster(
+                                std::format("{}-{}.raster", Profiles[i], sample + 1), coordinate, coordinate, Surface, SampleSide, snow
+                            ) > 0,
+                            "Empty learning sample"
+                        );
                     }
                     closeMap();
                 }
-                savePresets(report);
-                demo(styles, report);
+                if (!fs::is_regular_file(".g9-sources-only")) {
+                    savePresets(report);
+                    demo(styles, report);
+                }
             }
             report << "DONE\n";
             g_gui.root->Close(true);
