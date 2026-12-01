@@ -116,12 +116,20 @@ def demo_candidates(path, run, report):
     return rasters
 
 
+# Earlier runs of this checker and of g9_generate_samples.py write regenerated copies of the package here. They
+# are not private data, so they are left out of the duplicate scan.
+SAMPLE_OUTPUT = re.compile(r"g9-(check|samples)-\d{8}-\d{6}(-\d+)?")
+
+
 def private_files(root):
     pending = [root]
     while pending:
         with os.scandir(pending.pop()) as entries:
             for entry in entries:
                 if entry.is_dir(follow_symlinks=False) and not Path(entry.path).is_junction():
+                    if Path(entry.path).parent.name == "procedural-smoke" and SAMPLE_OUTPUT.fullmatch(entry.name):
+                        print(f"  Skipping regenerated sample output {entry.path}", flush=True)
+                        continue
                     pending.append(entry.path)
                 elif entry.is_file():
                     yield entry.path
@@ -340,6 +348,8 @@ def main():
     if set(source_windows) != set((output / "generate").glob("sample-*.raster")):
         raise ValueError("Missing or unexpected regenerated profile source windows")
     candidates.extend(source_windows)
+    # copy_index is not part of the default build; build it so a fresh build-ninja works.
+    subprocess.run(["cmake", "--build", str(BUILD), "--target", "copy_index"], cwd=REPO, check=True)
     check_copy_guard(
         BUILD / "source/procedural/copy_index.exe", bundle, args.g4_profiles or smoke / "g4-profiles/10.98-v10",
         references, surfaces, candidates, output,
