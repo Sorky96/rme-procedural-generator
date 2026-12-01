@@ -28,7 +28,7 @@ Open **Map → Generate terrain…**. The tables give the initial dialog values 
 |---|---|---|
 | `terrain-path-length` | 0 | 0–400 skeleton cells per 65,536 cells. Zero disables trails. |
 | `terrain-path-brush` | cobblestone | Ground for trails and camp clearings. |
-| `terrain-ford-length` | 0 | 0–256 tiles. Maximum water span for a ford during access repair. |
+| `terrain-ford-length` | 0 | 0–256 tiles. Maximum water span for a ford. Applies during base Natural surface generation even with Repair off, and during access repair when enabled. |
 | `terrain-rock-passes` | Off | Allows paths to cross rock bands when path length is positive. |
 | `terrain-building-density`, `terrain-building-density-slider` | 0 | Linked 0–100 foundations per 65,536 cells. |
 | `terrain-floor-brush` | stone floor | Ground for building and camp floors. |
@@ -57,7 +57,7 @@ Open **Map → Generate terrain…**. The tables give the initial dialog values 
 | `terrain-vegetation` | Off | Enables trees, bushes and stones. |
 | `terrain-tree-brush`, `terrain-bush-brush`, `terrain-stone-brush` | trees, bushes, small rocks | Doodad brushes for eligible decoration cells. |
 | `terrain-repair`, `terrain-bridge-brush` | On, bridge | Repairs access across floors with up to 64 repairs. Optional bridge wall brush provides walkable crossing ground. Empty uses sand fords. |
-| `terrain-retry-seeds` | 0 | 0–16 total attempts per variant including the initial seed. Zero disables retries. If retries fail, the initial result is shown. |
+| `terrain-retry-seeds` | 0 | 0–16 seed attempts per variant including the initial seed. Zero disables retries. If all alternate seeds fail, the dialog rebuilds the initial seed once outside this limit, so the displayed attempt count can exceed it. |
 | `terrain-protection-margin` | 0 | 0–8 tiles by Chebyshev distance around existing protected tiles, which are kept even at zero. |
 
 ## Profiles, presets, gallery and actions

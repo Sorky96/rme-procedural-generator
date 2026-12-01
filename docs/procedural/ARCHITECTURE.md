@@ -12,7 +12,7 @@ The editor opens `source/ui/dialogs/terrain_generator_dialog.cpp#TerrainGenerato
 
 ## Validate, place and save
 
-`validatePreparedTerrainSteps` checks that the preview still matches the inputs, current map and assets. Place rechecks the target with `validateTerrainTarget` or `validateSelectedTerrainTarget`. The map must still be the original offline map and the prepared result must be admissible.
+`validatePreparedTerrainSteps` checks that the preview still matches the inputs, current map and assets. The preview source fingerprint from `source/editor/operations/procedural_draw_operations.cpp#hashPreviewSource` covers the inputs used to prepare its concrete changes. Place rechecks the target with `validateTerrainTarget` or `validateSelectedTerrainTarget`. The map must still be the original offline map and the prepared result must be admissible.
 
 `source/editor/operations/procedural_commit_operations.cpp#commitTerrainUnits` collects concrete changes across generated floors and applies them through the editor's undo history. `TileReservation` reserves tile locations before the swaps. `ActionQueue` publishes the result as one undoable change. Place uses the prepared changes without rerolling brushes or rerunning borders. Normal save continues through `EditorPersistence::saveMap` and the existing OTBM and companion-file writers.
 
