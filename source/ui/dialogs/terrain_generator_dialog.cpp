@@ -285,7 +285,7 @@ wxString describe(TerrainCommitFailure error) {
 		case TerrainCommitFailure::MemoryLimit:
             return wxstr(
                 std::format(
-                    "Placing needs more memory than the {} GiB limit. Choose a smaller area.",
+                    "Placing needs more memory than the {} GiB limit, or its undo step would exceed 4 GiB. Choose a smaller area.",
                     commitBudget.maxBytes / static_cast<double>(GiB)
                 )
             );
