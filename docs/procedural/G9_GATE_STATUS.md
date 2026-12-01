@@ -120,3 +120,17 @@ Not verified:
 - The BlackTek world hash scan was not run (it is optional, and the server data is not touched without consent).
 - Loading `demo.otbm` in the original RME (only the independent reader).
 - Review of `7c6036d`.
+
+## I79 — reference documentation (2026-12-01)
+
+1. **Docs and checks** (delegated to Codex): `c590c47` (`FORMATS.md`, `CONFIGURATION.md`, `TROUBLESHOOTING.md`, `EXTENDING.md`, current `ARCHITECTURE.md`), `2e6616e` (`docs/procedural/smoke/check_reference_docs.py`, five ctest checks `test_procedural_docs_{formats,configuration,troubleshooting,extending,architecture}` for F1–F5).
+2. **Review 1 (Codex, medium): 6 findings**, fixed by Codex: `976736a` (selection and Place refusals derived from the enforced limits: they said 500 × 500 and 768 MiB, the limits are 2000 per side and 24 GiB), `a0ed3db` (raw decoration references documented; token-aware field extraction including positional structure cells and metric names; diagnostics traced across lines and into dialog prompts and tool refusals; biome guide names the preset-count test; empty documents and call-site anchors refused; three configuration claims corrected).
+3. **Review 2 (Codex, medium): 1 Medium, 4 Low**, fixed by me: `983d45c` (the Place memory refusal also names the 4 GiB undo-step limit, which triggers the same error), `ef4d093` (each guide section needs a `path#symbol` anchor; `noexcept(expr)` accepted on anchors; both preview revalidation checks described; exact retry cap).
+4. **Broken-variant checks:** every extraction group and reference rule was shown to fail on a broken input (removed fields, `std::uint32_t` qualification, `spin (`, wrapped format call, removed prompt and tool refusal, empty and bare-token guides, call-site-only anchor, empty metric group).
+5. **Verification on `ef4d093`:** `rme` and all procedural targets build; `ctest -R test_procedural_` 34/34; SUITE_PASS; LEARNING_DIALOG_PASS; Rob `G8_ROBUSTNESS_PASS`; G5 `--i47` `G5_GATE_PASS`; changed-line format check PASS.
+
+Not verified:
+- The two changed refusal messages were not seen in the running dialog.
+- Review of `983d45c` and `ef4d093`.
+- `test_universal_rotator` does not link (the generator dialog is compiled only into `rme`, `source/procedural/CMakeLists.txt`); this predates G9 and CI does not build that target.
+- Hosted CI.
