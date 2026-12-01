@@ -35,3 +35,7 @@ Requested seed 1729, validated seed 1729. Preview fingerprint `8290807204fd9bb88
 The probe saved through the editor, reopened the OTBM and compared every tile in the
 area on all 16 floors. The packaged empty companion XMLs carry a generated-demo
 provenance comment.
+
+The [verification workflow](../../../docs/procedural/G9_SAMPLES.md#regenerate-and-verify)
+checks each populated demo floor and the four learning rectangles against the
+private reference corpus.

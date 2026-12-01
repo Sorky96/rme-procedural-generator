@@ -22,8 +22,8 @@ repository root, run:
 
 ```powershell
 cmake --build build-ninja --target copy_index
-python docs/procedural/smoke/g9_generate_samples.py --repeat --publish
-python docs/procedural/smoke/g9_check_samples.py --regenerate
+py -I docs/procedural/smoke/g9_generate_samples.py --repeat
+py -I docs/procedural/smoke/g9_check_samples.py --regenerate
 ```
 
 Generation defaults to the 10.98 client and config from the main checkout's
@@ -31,14 +31,32 @@ Generation defaults to the 10.98 client and config from the main checkout's
 `--profile-data` and `--config` options select another copy of that fixture.
 The runner saves the demo, reopens it, and compares the generated area tile by
 tile. A fresh editor process reads the copied profiles and presets, then
-previews every preset. Omit `--publish` to leave the package in the worktree's
-`local-data/procedural-smoke` for review.
+previews every preset. The verification commands write to fresh directories in
+the worktree's `local-data/procedural-smoke`. The generator's `--repeat`
+compares both runs' packages byte for byte, including provenance. The
+checker's `--regenerate` compares the profiles, presets, OTBM, and both XML
+companions byte for byte against the shipped package and checks the preview
+fingerprint recorded in provenance. The regenerated provenance records the
+current tool commit.
 
 The checker looks for SHA-256 matches anywhere in the main checkout's
-`local-data` and in the BlackTek world directory when present. It also runs I53
-copy-guard on the saved demo surface using the private G4 reference corpus
-(M01–M19) and the original M06/M19 `i53-index/2` generic-window filter.
-The check uses the verified G4 surface rasters, which cover floors of at
-least 4,000 cells. With `--regenerate`, it also checks the four profile
-source rectangles, compares the regenerated files, and requires the preview
-fingerprint from provenance. A successful check prints `G9_SAMPLES_PASS`.
+`local-data`. Pass `--blacktek-world <directory>` to include a BlackTek world
+directory in the hash scan. The checker reports when this optional scan is
+skipped and fails if a supplied directory is missing or empty.
+
+The checker always regenerates and checks the four learning rectangles. It
+fingerprints every populated demo floor and independently parses the OTBM
+header and tile areas to confirm the version, dimensions, and per-floor tile
+counts reported by the editor. I53 reports any demo floor with fewer than its
+16-window comparison threshold.
+
+I53 reads every verified map export in the G4 reference bundle and requires
+at least 16 distinct usable reference windows after applying the original
+M06/M19 generic-window filter. The default bundle must cover the G4 inventory
+in `local-data/procedural-smoke/g4-split/manifest.tsv`. When `local-data/maps`
+exists, or when `--reference-maps <directory>` is supplied, the checker also
+requires an export with matching SHA-256 for every OTBM in that directory
+tree. Add verified exports for any new source maps to the bundle, or select a
+bundle with `--g4-bundle`. The G4 projection uses the exported natural classes
+on surface floors with at least 4,000 cells. A successful check prints
+`G9_SAMPLES_PASS`.
