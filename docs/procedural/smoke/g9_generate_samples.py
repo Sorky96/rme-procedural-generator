@@ -18,6 +18,13 @@ PRIVATE = REPO / "local-data/procedural-smoke"
 FIXTURE = "procedural-smoke/suite-commit-20261118-090105/run"
 PROFILES = ("sample-temperate", "sample-snow")
 PRESETS = ("temperate", "snow", "desert", "jungle", "swamp", "multi-floor")
+MAP_FILES = ("demo.otbm", "demo-house.xml", "demo-spawn.xml")
+ARTIFACTS = {
+    *(f"{name}.profile" for name in PROFILES),
+    *(f"presets/{name}.preset" for name in PRESETS),
+    *MAP_FILES,
+}
+PROVENANCE = "PROVENANCE.md"
 
 
 def timestamped_output(prefix):
@@ -39,8 +46,8 @@ def run_probe(output, case, args, installed=None, demo=None):
         shutil.copytree(installed / "presets", styles / "presets")
         (run / ".g9-verify-installed").touch()
     if demo is not None:
-        for path in (demo / "demo.otbm", *demo.glob("demo-*.xml")):
-            shutil.copy2(path, run)
+        for name in MAP_FILES:
+            shutil.copy2(demo / name, run)
         (run / ".g9-check-map").touch()
     env = dict(os.environ, PATH=str(BUILD) + os.pathsep + os.environ.get("PATH", ""))
     with (run / "stdout.log").open("wb") as out, (run / "stderr.log").open("wb") as err:
@@ -71,7 +78,9 @@ def source_settings(report, name):
 
 
 def package(run, styles, report, destination, tool_commit):
-    map_files = [run / "demo.otbm", *sorted(run.glob("demo-*.xml"))]
+    map_files = [run / name for name in MAP_FILES]
+    if {path.name for path in run.glob("demo-*.xml")} != set(MAP_FILES[1:]):
+        raise ValueError(f"Unexpected set of demo XML companions in {run}")
     demo = preview_receipt(report, "DEMO")
     destination.mkdir()
     for name in PROFILES:
@@ -95,7 +104,7 @@ def package(run, styles, report, destination, tool_commit):
     snow = preview_receipt(report, "SOURCE\tsample-snow")
     temperate_settings = " | ".join(source_settings(report, PROFILES[0]))
     snow_settings = " | ".join(source_settings(report, PROFILES[1]))
-    (destination / "PROVENANCE.md").write_text(f"""# G9 sample provenance
+    (destination / PROVENANCE).write_text(f"""# G9 sample provenance
 
 All source maps were generated from empty maps in RME Redux. The source maps were used only to
 learn these workflow examples. Each user can learn a profile from their own maps.
@@ -136,6 +145,24 @@ provenance comment.
     return demo[2]
 
 
+def check_package(directory):
+    expected = ARTIFACTS | {PROVENANCE}
+    actual = {path.relative_to(directory).as_posix() for path in directory.rglob("*") if path.is_file()}
+    if actual != expected:
+        raise ValueError(f"Unexpected sample package contents in {directory}. "
+                         f"Missing {sorted(expected - actual)}, extra {sorted(actual - expected)}")
+
+
+def compare_packages(expected, actual, *, compare_provenance=False):
+    check_package(expected)
+    check_package(actual)
+    files = ARTIFACTS | {PROVENANCE} if compare_provenance else ARTIFACTS
+    for name in sorted(files):
+        if (expected / name).read_bytes() != (actual / name).read_bytes():
+            raise ValueError(f"Sample file differs: {name} ({expected} vs {actual})")
+    print(f"Compared {len(files)} sample files byte for byte", flush=True)
+
+
 def build_probe(output):
     output = output.resolve()
     if not output.is_relative_to(PRIVATE) or output == PRIVATE:
@@ -158,9 +185,12 @@ def generate(args, output, repeat=False):
     if tuple(line.split("\t")[1] for line in checked.splitlines() if line.startswith("PRESET\t")) != PRESETS:
         raise ValueError("Installed probe did not preview all presets")
     if repeat:
-        _, _, repeated = run_probe(output, "repeat", args)
+        repeated_run, repeated_styles, repeated = run_probe(output, "repeat", args)
         if preview_receipt(repeated, "DEMO") != preview_receipt(report, "DEMO"):
             raise ValueError("Demo preview fingerprint or seed changed on repetition")
+        repeated_samples = output / "repeat-samples"
+        package(repeated_run, repeated_styles, repeated, repeated_samples, tool_commit)
+        compare_packages(samples, repeated_samples, compare_provenance=True)
     if args.publish:
         shutil.copytree(samples, SAMPLES, dirs_exist_ok=True)
     print(f"G9_SAMPLE_PROBE_PASS {fingerprint} {samples}")
@@ -177,7 +207,7 @@ def main():
     add_fixture_args(parser)
     parser.add_argument("--output", type=Path, default=timestamped_output("g9-samples"))
     parser.add_argument("--publish", action="store_true", help="Copy the verified package into data/procedural/samples")
-    parser.add_argument("--repeat", action="store_true", help="Run generation again in a fresh editor and compare fingerprints")
+    parser.add_argument("--repeat", action="store_true", help="Run generation in a fresh editor and compare every packaged file")
     args = parser.parse_args()
     generate(args, args.output, args.repeat)
 

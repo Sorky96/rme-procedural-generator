@@ -17,7 +17,8 @@ from g5_local_data import main_checkout_local_data
 from g6_build_copy_index import INDEX_HEADER, build, copy_index_fp, indexed_png
 from g6_measure_d10 import assess, read_index
 from g9_generate_samples import (
-    BUILD, PRESETS, PROFILES, REPO, SAMPLES, add_fixture_args, build_probe, generate, run_probe, timestamped_output,
+    BUILD, MAP_FILES, PROFILES, PROVENANCE, REPO, SAMPLES, add_fixture_args, build_probe, check_package,
+    compare_packages, generate, run_probe, timestamped_output,
 )
 
 BLACKTEK_WORLD = Path("C:/repo/ProjectSorky/BlackTek-Server/data/world")
@@ -141,16 +142,10 @@ def main():
     local_data = main_checkout_local_data(REPO)
     if not local_data.is_dir():
         raise ValueError(f"Main checkout local-data directory is missing: {local_data}")
-    profiles_and_presets = [
-        *(SAMPLES / f"{name}.profile" for name in PROFILES),
-        *(SAMPLES / "presets" / f"{name}.preset" for name in PRESETS),
-    ]
-    map_files = [SAMPLES / "demo.otbm", *SAMPLES.glob("demo-*.xml")]
-    provenance = SAMPLES / "PROVENANCE.md"
-    if sum(path.stat().st_size for path in map_files) > 5_000_000:
+    check_package(SAMPLES)
+    provenance = SAMPLES / PROVENANCE
+    if sum((SAMPLES / name).stat().st_size for name in MAP_FILES) > 5_000_000:
         raise ValueError("Demo and companions exceed 5 MB")
-    if not all(path.is_file() for path in (*profiles_and_presets, provenance)):
-        raise ValueError("Sample package is incomplete")
     check_hashes([path for path in SAMPLES.rglob("*") if path.is_file()],
                  [local_data, *([BLACKTEK_WORLD] if BLACKTEK_WORLD.is_dir() else [])])
 
@@ -160,9 +155,7 @@ def main():
         expected = re.search(r"Preview fingerprint `([0-9a-f]+)`", provenance.read_text(encoding="utf-8"))
         if not expected or fingerprint != expected[1]:
             raise ValueError("Regenerated preview fingerprint differs from provenance")
-        for path in (*profiles_and_presets, *map_files):
-            if sha256(path) != sha256(output / "samples" / path.relative_to(SAMPLES)):
-                raise ValueError(f"Regenerated file differs: {path.name}")
+        compare_packages(SAMPLES, output / "samples")
     else:
         build_probe(output)
     run, _, _ = run_probe(output, "published-map", args, demo=SAMPLES)
