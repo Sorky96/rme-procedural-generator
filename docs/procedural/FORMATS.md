@@ -38,6 +38,8 @@ Kind columns use this order for vectors and matrix columns. Natural kinds are `G
 | `decor` `tuning` | Six u32 values in order `treeScalePermille`, `waterTreePermille`, `bushPermille`, `waterBushPermille`, `dirtStonePermille`, `rockStonePermille` | Optional once. Parser checks u32 syntax only. Usable generation values are 0–9000 for tree scale and 0–1000 for the other five. |
 | `decor` `shoretree` | Chance `shoreTreePermille` 1–1000‰ and nonempty brush name | Optional once after decor tuning. Invalid values give `BadFormat`. |
 | `decor` `clump` | Clumping `clumpPermille` 1–1000‰ | Optional once after decor tuning. Invalid values give `BadFormat`. |
+| `decor` | Natural kind, coverage 0–1000‰ of the cells of that kind | Optional once per natural kind. Zero coverage requires an empty palette, and positive coverage requires at least one pick. A missing row keeps legacy decoration for that kind. |
+| `decorpick` | Natural kind, weight 1–1000‰, nonempty doodad brush name or raw decoration reference | Up to eight distinct picks per kind, following its coverage row. Weights must sum to at most 1000‰. The generator chooses among the listed names in proportion to their weights after rolling for coverage. |
 | `tuning` | Eleven u32s in order `featureSize`, `lakePermille`, `minLakeCells`, `riverCount`, `minRiverLength`, `shoreWidth`, `rockPermille`, `minRockCells`, `dirtPermille`, `transitionWidth`, `meander` | Optional once for parsing. The dialog requires tuning and validates its ranges as listed in [Configuration](CONFIGURATION.md#core-generationconfig). |
 | `tuning` `cleanedges` | Literal 1 | Optional once after base tuning. Other values give `BadFormat`. |
 | `tuning` `dirtsize` | Moisture lattice step `dirtSize` 1–4096 | Optional once after base tuning. Out of range gives `BadFormat`. |
@@ -45,7 +47,9 @@ Kind columns use this order for vectors and matrix columns. Natural kinds are `G
 | `plateauEdge` | One ignored column | Legacy record accepted with two total columns. |
 | `walldecor` | Three ignored columns | Legacy record accepted with four total columns. |
 
-Raw decoration references have the form `raw:tree:<id>`, `raw:bush:<id>`, `raw:rock:<id>` or `raw:item:<id>`. Use a decimal server item ID from 1 to 65535 with no leading zeroes. The writer emits these references for raw items in learned profiles. Use them in the name column of `doodad`, Tree or Bush `mix`, `interior`, `overlay` and `decor` `shoretree`, or any of the three name columns of `mixdecor`. Ground palettes, Grass mixes, building floors and walls, and carpets use brush names.
+Raw decoration references have the form `raw:tree:<id>`, `raw:bush:<id>`, `raw:rock:<id>` or `raw:item:<id>`. Use a decimal server item ID from 1 to 65535 with no leading zeroes. The writer emits these references for raw items in learned profiles. Use them in the name column of `doodad`, Tree or Bush `mix`, `interior`, `overlay`, `decor` `shoretree` and `decorpick`, or any of the three name columns of `mixdecor`. Ground palettes, Grass mixes, building floors and walls, and carpets use brush names.
+
+Open-map learning measures coverage by counting each eligible decorated cell once. It ranks decoration names by how many cells of that class contain them and keeps up to eight names observed on at least 20 cells. A sampled class with no qualifying picks saves zero coverage. The ground-class palettes extend `g4-profile/6`, so profiles saved before these records were added still load with their original decoration.
 
 When checking assets before offering a profile, a malformed raw reference gives `Invalid raw item reference '{}'.` A well-formed reference gives `Item ID {} is unavailable in the loaded client.` if its ID is 65535 or fails to resolve to a valid client item. Load the matching client assets or correct the reference.
 

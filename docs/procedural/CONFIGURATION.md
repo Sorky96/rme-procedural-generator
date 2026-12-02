@@ -54,7 +54,7 @@ Open **Map → Generate terrain…**. The tables give the initial dialog values 
 | `terrain-mountain-passes` | 0 | 0–8 valleys through mountain rock. |
 | `terrain-plateau-ground`, `terrain-plateau-cliff`, `terrain-plateau-ramp` | grass, mountain, ramp | Cap ground, cliff ground and floor-changing ramp doodad. |
 | `terrain-plateau-levels` | 1 | 1–3 floors above the surface. |
-| `terrain-vegetation` | Off | Enables trees, bushes and stones. |
+| `terrain-vegetation` | Off | Enables trees, bushes and stones and applies the selected profile's decoration palettes for Grass, Dirt, Rock, Shore and Water where available. |
 | `terrain-tree-brush`, `terrain-bush-brush`, `terrain-stone-brush` | trees, bushes, small rocks | Doodad brushes for eligible decoration cells. |
 | `terrain-repair`, `terrain-bridge-brush` | On, bridge | Repairs access across floors with up to 64 repairs. Optional bridge wall brush provides walkable crossing ground. Empty uses sand fords. |
 | `terrain-retry-seeds` | 0 | Setting range 0–16. Attempts per variant before fallback are capped at max(1, setting), counting the initial seed, so 0 and 1 both run only the initial seed. Retries happen only while a completed attempt leaves places unreachable; a preparation error ends the series. If the last attempt still leaves places unreachable and an alternate seed was used, the dialog rebuilds the initial seed once outside the cap, so the displayed attempt count can exceed it. |
