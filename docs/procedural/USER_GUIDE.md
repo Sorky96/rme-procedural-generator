@@ -1,0 +1,109 @@
+# Procedural terrain user guide
+
+This Windows x64 walkthrough uses the shipped [G9 samples](G9_SAMPLES.md). You will import the demo into a new map, place another area of terrain alongside it, and save and reopen the result.
+
+## 1. Install
+
+- **From CI.** In GitHub, go to **Actions > Procedural CI**. Open a successful run for the revision you want and download **rme-windows-x64.zip** under **Artifacts**. Extract the entire ZIP into a writable folder. Keep `rme.exe`, the DLLs, and the `assets`, `data`, `brushes` and `extensions` folders together. The samples are under `data/procedural/samples`. [Packaging workflow](../../.github/workflows/procedural-ci.yml)
+- **From source.** Install Visual Studio with **Desktop development with C++**, the Windows SDK, CMake, Ninja, and a bootstrapped vcpkg. Put CMake and Ninja on `PATH` and set `VCPKG_ROOT` to the vcpkg directory. Run `cmd /c build_ninja.bat` from the repository root. The build produces `build-ninja/rme.exe` and stages `assets` and `data` beside it. Use `build-ninja/data/procedural/samples` for the steps below. [Build script](../../build_ninja.bat)
+
+For either installation, provide your own matching **1098-BlackTek** client asset folder containing `Tibia.dat` and `Tibia.spr`. The shipped `data/1098/items.otb` and your DAT must match the sample profile hashes. [Sample provenance](../../data/procedural/samples/PROVENANCE.md)
+
+## 2. Launch
+
+1. Start `rme.exe` from its folder. From PowerShell in that folder, run `.\rme.exe`.
+2. On the welcome screen, click **Preferences** and select **Client Version**. From the main editor, the same page is under **File > Preferences > Client Version**. Set **Default client version** to **1098-BlackTek**. Under **Client Versions**, expand the **10.x** group and select **1098-BlackTek**. Under **Files & Paths**, set **Client Path** to the folder containing the matching files. Keep **Metadata File (.dat)** and **Sprites File (.spr)** set to `Tibia.dat` and `Tibia.spr`. On **General**, keep **Show welcome dialog on startup** checked. Under **Performance**, set **Undo memory limit (MB)** to `512` so the editor can keep the placement in Undo history. Click **OK**.
+3. Click **New Map** on the welcome screen. From the main editor, choose **File > New...** after closing any startup map with **File > Close**. If client loading displays warnings, acknowledge them with **OK**. The editor opens a blank 10.98 map.
+4. Install the sample profiles and presets using the directories in [G9 samples](G9_SAMPLES.md). To find the local styles directory on a fresh installation, open **Map > Generate terrain...**, click **Reference Style**, and hover over **Style profile** to see the local folder path. Use **Cancel** to close the dialog before copying the files. Put the two `.profile` files in that directory and the six `.preset` files in its `presets` subfolder.
+
+![Welcome screen with Preferences and New Map](images/user-guide/welcome.png)
+
+*Welcome screen, 2026-12-02, commit `c8662b0`.*
+
+![Preferences on the Client Version page with 1098-BlackTek selected](images/user-guide/client-version.png)
+
+*Preferences, 2026-12-02, commit `c8662b0`.*
+
+![General preferences with the Undo memory limit set to 512 MB](images/user-guide/undo-limit.png)
+
+*Preferences, 2026-12-02, commit `c8662b0`.*
+
+![Client loading warnings with an OK button](images/user-guide/client-load-warnings.png)
+
+*Client loading warnings, 2026-12-02, commit `c8662b0`.*
+
+## 3. Import the reference map
+
+1. With the blank map open, choose **File > Import > Import Map...**.
+2. In **Import Map**, enter the path to the shipped `demo.otbm` into **Map File**. Keep `demo-house.xml` and `demo-spawn.xml` beside the demo. Set **Offset X** and **Offset Y** to `0`, **House Import Behaviour** to **Smart Merge**, and **Spawn Import Behaviour** to **Merge**. Click **Ok**.
+3. Click **OK** on the import success message. The editor fits the view to the imported terrain. The demo surface begins at **X** `100`, **Y** `100`, **Z** `7`. Keep this map open for the next steps.
+
+![Import Map with the sample and zero offsets](images/user-guide/import-map.png)
+
+*Import Map, 2026-12-02, commit `c8662b0`.*
+
+![Import confirmation reporting zero discarded tiles](images/user-guide/import-success.png)
+
+*Import confirmation, 2026-12-02, commit `c8662b0`.*
+
+## 4. Review the learning dialog and learn from your own maps
+
+Open **Map > Generate terrain... > Reference Style > Learn from open map...**. In the walkthrough, enter **X** `100`, **Y** `100`, **Floor** `7`, **Width** `128`, and **Height** `128`. Check **I have the right to use this map for local style learning** for the shipped practice sample, then click **Read rectangle** to inspect the sample's ground mapping and item list, then click **Close** and **Cancel**. The walkthrough uses the shipped `sample-temperate` profile in the next step.
+
+To learn a profile, open a map of your own and follow the same menu path. Enter the bounds of a representative single-floor surface region or click **Use map selection** with a single-floor selection active. Check **I have the right to use this map for local style learning** and click **Read rectangle**. Review the class column in **Ground mapping** and keep the tabs between columns. Enter a new **Profile name**, then click **Analyze**. When analysis finishes, click **Save profile**. The generator lists the saved profile under **Reference Style > Style profile** for the matching client. [Profile files and compatibility](FORMATS.md) · [Learning troubleshooting](TROUBLESHOOTING.md#learning-and-copy-index-editing)
+
+After step 6, you can learn from the new terrain you placed in the walkthrough. In the reopened map, use **X** and **Y** `500`, **Floor** `7`, **Width** and **Height** `256`, and **Profile name** `user-guide-style`.
+
+![Learn from open map showing the demo ground mapping](images/user-guide/learn-from-open-map.png)
+
+*Learn from open map, 2026-12-02, commit `c8662b0`.*
+
+## 5. Preview, compare, and place terrain
+
+1. On the imported demo map, open **Map > Generate terrain...**. In **Generate Terrain**, choose **Preset > multi-floor**. Under **Reference Style**, confirm **Style profile** reads **sample-temperate**.
+2. In the **Area** tab, choose **Area > Empty rectangle** and use the settings below. This rectangle leaves room between the imported demo and the new terrain.
+
+   | Field | Value |
+   | --- | ---: |
+   | X | 500 |
+   | Y | 500 |
+   | Z (floor) | 7 |
+   | Width | 256 |
+   | Height | 256 |
+   | Seed | 1729 |
+
+3. Use the preset as a starting point for a surface-only generation. Under **Decoration**, clear **Add trees, bushes and stones**. Under **Structures**, clear **Dungeon z+1 below some buildings**, clear **Floor z-1 with stairs in some buildings**, set **Cave entrances** to `0`, and clear **Add walls around the buildings**.
+4. Under **Advanced**, set **Candidates (1-16)** to `3`. Click **Preview**. When the gallery finishes, it lists three candidates with seeds and validation results. Preview keeps the map unchanged. Select the row marked **Recommended** and review its image, **Statistics**, and **Warnings**. Pick another row number in **Compare with** to see it alongside the selected candidate, then set **Compare with** back to **None**.
+5. When **Place on map** is available, click it. **Generate Terrain** closes and places the selected candidate as one edit. Choose **Navigate > Go to Position...**, enter **X** `628`, **Y** `628`, and **Z** `7` under **Destination**, then click **OK** to see it.
+6. Choose **Edit > Undo**. The placed terrain disappears and the imported demo stays. Choose **Edit > Redo** to restore the terrain before saving.
+
+See [Configuration](CONFIGURATION.md) for the controls and [Troubleshooting](TROUBLESHOOTING.md#preview-validation-and-place) if none of the candidates can be placed.
+
+![Generate Terrain comparing two surface candidates](images/user-guide/generate-area.png)
+
+*Generate Terrain, 2026-12-02, commit `c8662b0`.*
+
+![Go To Position with the destination set to the generated area](images/user-guide/go-to-position.png)
+
+*Go To Position, 2026-12-02, commit `c8662b0`.*
+
+## 6. Save and reopen the OTBM
+
+1. Choose **File > Save**. In **Save...**, select a writable folder and enter `user-guide.otbm` in **File name**. Keep **Save as type** at **OpenTibia Binary Map (*.otbm)** and click **Save**.
+2. Verify that `user-guide.otbm`, `user-guide-house.xml`, and `user-guide-spawn.xml` are together. Keep the companion XML files next to the OTBM when moving or sharing the map. The walkthrough writes companions even when there are no house or spawn entries.
+3. Choose **File > Close**, then **File > Exit**. Start `rme.exe` again and choose **Browse Map** on the welcome screen. In **Open map file**, select `user-guide.otbm` and click **Open**.
+4. Select **1098-BlackTek** under **Available Clients** and click **Load Map**. The welcome screen lets you select the exact client when several 10.98 entries share the same OTB version. Click **OK** if client warnings reappear. If the editor asks whether to load missing creatures from a monster/NPC file, choose **No** for this walkthrough. Use **Navigate > Go to Position...** and go to **X** `628`, **Y** `628`, **Z** `7` again to see the saved generation.
+
+The file pickers use your Windows display language.
+
+![Save dialog with the OTBM filename and file type](images/user-guide/save-map.png)
+
+*Save..., 2026-12-02, commit `c8662b0`.*
+
+![Open map file with the saved OTBM selected](images/user-guide/open-map.png)
+
+*Open map file, 2026-12-02, commit `c8662b0`.*
+
+![Welcome screen ready to reopen the saved map with 1098-BlackTek](images/user-guide/welcome-load.png)
+
+*Welcome screen with the saved map selected, 2026-12-02, commit `c8662b0`.*
