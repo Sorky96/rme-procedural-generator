@@ -643,6 +643,56 @@ void doorsBesideWallStacks(uint32_t side, std::ostream& report)
     report << "I80_DOORS_BESIDE_WALL_STACKS_PASS " << side << ' ' << doors << '\n';
 }
 
+void doorGapBesideProtectedWall(std::ostream& report)
+{
+    UndoLimits limits;
+    check(g_gui.NewMap(), "Door gap fixture map");
+    auto& editor = *g_gui.GetCurrentEditor();
+    constexpr uint32_t side = 10, cells = side * side;
+    GenerationConfig config {{100, 100, 7, side, side}, 1729};
+    config.algorithm = GenerationAlgorithm::Surface;
+    GroundProfile profile;
+    profile.brushes.fill("stone floor");
+    profile.count = GroundProfile::surfaceWithFloorCount;
+    profile.wall = "stone wall";
+    profile.door = "Normal door";
+    const auto* brush = g_brushes.getBrush(profile.wall)->as<WallBrush>();
+    const uint16_t horizontal = brush->getPlacementItemId();
+    const Position preserved(103, 104, 7), gap(104, 104, 7), door(105, 104, 7);
+    auto* existing = editor.map.getOrCreateTile(preserved);
+    existing->addItem(Item::Create(horizontal));
+    const auto original = existing->deepCopy();
+
+    auto snapshot = captureGenerationSnapshot(editor.map, config, {cells, 4ULL << 20}, {1000, 4ULL << 20});
+    check(bool(snapshot), "Door gap fixture snapshot");
+    const auto index = [&](const Position& at) { return size_t(at.y - config.region.y) * side + size_t(at.x - config.region.x); };
+    check(snapshot->input.protection[index(preserved)], "Existing wall was not protected");
+    SurfaceGrid surface;
+    surface.region = config.region;
+    surface.cells.resize(cells, SurfaceKind::Floor);
+    surface.cells[index(preserved)] = SurfaceKind::Preserve;
+    auto plan = resolveSurfacePlan(snapshot->input, surface, profile, 4ULL << 20);
+    check(bool(plan), "Door gap fixture resolution");
+    plan->walls.assign(cells, 0);
+    plan->doors.assign(cells, 0);
+    // The corner has no door variant. The adjacent straight wall does, even though removing the corner leaves it
+    // with an attachment on only its east side. The preserved wall would become a pole if realigned.
+    for (const Position at : {gap, door, Position(104, 103, 7), Position(106, 104, 7)}) {
+        plan->walls[index(at)] = horizontal;
+    }
+    plan->doors[index(gap)] = plan->doors[index(door)] = 1;
+    auto preview = DrawOperations::prepareTerrainPreview(editor.map, *snapshot, *plan, {1000, 16ULL << 20});
+    check(bool(preview), std::format("Door gap preview error {}", preview ? -1 : int(preview.error())));
+    const auto* entrance = preview->getBuffer().getTile(gap);
+    const auto* adjacent = preview->getBuffer().getTile(door);
+    check(entrance && entrance->ground && !entrance->getWall(), "The corner entrance did not open into a gap");
+    check(adjacent && adjacent->getWall() && adjacent->getWall()->isBrushDoor(), "The adjacent drawable door became a gap");
+    check(!preview->getBuffer().getTile(preserved), "Preview would rewrite the protected wall");
+    check(snapshotTilesEqual(existing, original.get()), "Preview mutated the protected wall");
+    editor.map.clearChanges();
+    report << "I81_DOOR_GAP_PROTECTED_WALL_PASS\n";
+}
+
 void fords(uint32_t side, uint64_t seed, std::ostream& report) {
 	UndoLimits undoLimits;
 	check(g_gui.NewMap(), "Editor creation failed");
@@ -3628,7 +3678,8 @@ void run() {
         doors(100, report);
         doors(250, report);
         doorsBesideWallStacks(250, report);
-		ruinsAndCamps(250, report);
+        doorGapBesideProtectedWall(report);
+        ruinsAndCamps(250, report);
 		campfires(250, report);
 		guiCaves(report);
         // Iteration 50: both wall-brush candidates measured; the ground-brush wall stays supported.
