@@ -8,7 +8,7 @@ learn profiles from your own maps.
 
 With the matching 10.98 client loaded, copy the two `.profile` files into
 `<local data>/procedural/styles` and the six `.preset` files into
-`<local data>/procedural/styles/presets`. Reopen **Generate Area** to see them.
+`<local data>/procedural/styles/presets`. Reopen **Map > Generate terrain...** (**Generate Terrain**) to see them.
 Choose **multi-floor** to use the Temperate profile with caves, dungeons and
 upper storeys. To inspect the result, open `demo.otbm` with its companion XML
 files alongside it.
