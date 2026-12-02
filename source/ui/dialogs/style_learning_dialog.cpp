@@ -238,7 +238,14 @@ std::expected<std::pair<LearningSample, std::vector<KeyMapEntry>>, std::string> 
     for (const auto& [where, pieces] : counts_.walls) wallBrushes.push_back({where.first, where.second, pieces});
     std::vector<GroundDoodadItems> carpetItems;
     for (const auto& [where, pieces] : counts_.carpets) carpetItems.push_back({where.first, where.second, pieces});
-    auto sample = inspectLearningSample(*sample_, *mapping, doodadItems, permission_->GetValue(), {}, overlayItems, wallBrushes, counts_.placed, carpetItems, counts_.grounds);
+    std::vector<GroundDoodadItems> groundDecor;
+    for (const auto& [where, items] : counts_.groundDecor) {
+        groundDecor.push_back({where.first, where.second, items});
+    }
+    auto sample = inspectLearningSample(
+        *sample_, *mapping, doodadItems, permission_->GetValue(), {}, overlayItems, wallBrushes, counts_.placed, carpetItems,
+        counts_.grounds, {groundDecor, counts_.decoratedCells}
+    );
     if (!sample) return std::unexpected(sample.error());
     return std::pair(std::move(*sample), std::move(*mapping));
 }

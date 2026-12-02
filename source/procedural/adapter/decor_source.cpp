@@ -34,4 +34,19 @@ bool decorItemPassable(uint16_t id) {
 	const auto definition = id ? g_item_definitions.get(id) : ItemDefinitionView{};
 	return definition && !definition.hasFlag(ItemFlag::Unpassable);
 }
+bool groundDecorItemPlaceable(uint16_t id)
+{
+    const auto definition = g_item_definitions.get(id);
+    if (!definition || definition.isDoor()) {
+        return false;
+    }
+    for (const auto flag :
+         {ItemFlag::FloorChange, ItemFlag::FloorChangeDown, ItemFlag::FloorChangeNorth, ItemFlag::FloorChangeSouth,
+          ItemFlag::FloorChangeEast, ItemFlag::FloorChangeWest}) {
+        if (definition.hasFlag(flag)) {
+            return false;
+        }
+    }
+    return decorItemPlaceable(id);
+}
 }

@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "app/main.h"
 #include "procedural/adapter/open_map_learning.h"
+#include "app/main.h"
 #include "brushes/carpet/carpet_brush.h"
+#include "brushes/doodad/doodad_brush.h"
 #include "brushes/ground/ground_brush.h"
 #include "brushes/wall/wall_brush.h"
 #include "game/item.h"
-#include "procedural/core/doodad_class.h"
 #include "map/map.h"
 #include "map/tile.h"
+#include <wx/thread.h>
 #include <algorithm>
 #include <array>
 #include <string_view>
 #include <typeinfo>
 #include <vector>
-#include <wx/thread.h>
+#include "procedural/adapter/decor_source.h"
+#include "procedural/core/doodad_class.h"
 namespace rme::procedural {
 namespace {
 // A piece of a wall laid without a wall brush, by its client name.
@@ -34,7 +36,7 @@ uint32_t walkTraits(const Item& item) {
 }
 } // namespace
 std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap& destination, SampleCounts& counts, int row) try {
-    auto& [doodads, items, overlays, walls, placed, carpets, grounds] = counts;
+    auto& [doodads, items, overlays, walls, placed, carpets, grounds, groundDecor, decoratedCells, decorNames] = counts;
     if (!wxIsMainThread() || destination.floors().size() != 1) return std::unexpected("Invalid map read context.");
     const auto b = destination.floors().front().bounds;
     if (b.z < 0 || b.z > 7 || b.width > 512 || b.height > 512 || row < 0 || row >= b.height
@@ -69,6 +71,7 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
             }
         }
         std::vector<std::string> tileOverlays;
+        std::vector<const std::string*> tileDecor;
         // The whole stack, for the walls and the structures: kept when it holds no door, no vegetation and only plain items
         // (a container, teleport, depot or podium carries state the generator does not place).
         PlacedStack stack {cell};
@@ -106,6 +109,18 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
             // the same kind, for its variants; anything else is learned as that one item.
             DecorKind kind = classifyDoodadBrush(seen.name);
             if (kind == DecorKind::None && doodad) kind = classifyDoodadBrush(doodad->getName());
+            if (key != noGroundKey && !stack.wallLike && (!item->getAttributesView() || item->getAttributesView()->empty())) {
+                const auto [cached, added] = decorNames.try_emplace(item->getID());
+                if (added && groundDecorItemPlaceable(item->getID())) {
+                    const auto* brush = doodad ? doodad->as<DoodadBrush>() : nullptr;
+                    cached->second = brush && brush->hasSingleObjects(0) && !brush->hasCompositeObjects(0)
+                        ? doodad->getName()
+                        : rawDecorName(item->getID(), kind);
+                }
+                if (!cached->second.empty()) {
+                    tileDecor.push_back(&cached->second);
+                }
+            }
             natural = natural || kind != DecorKind::None;
             const bool brushSource = doodad && kind != DecorKind::None && classifyDoodadBrush(doodad->getName()) == kind;
             auto name = brushSource ? std::string(doodad->getName()) : rawDecorName(item->getID(), kind);
@@ -119,6 +134,16 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
             ++doodads[{key, std::move(name)}];
         }
         stack.blocking = blocking;
+        if (!tileDecor.empty() && !stack.wallLike && !(traits & (bit(Trait::Door) | bit(Trait::Wall) | bit(Trait::FloorChange)))) {
+            decoratedCells.resize(destination.groundKeys().size());
+            ++decoratedCells[key];
+            const auto nameOf = [](const std::string* name) -> const std::string& { return *name; };
+            std::ranges::sort(tileDecor, {}, nameOf);
+            const auto repeated = std::ranges::unique(tileDecor, {}, nameOf);
+            for (const auto* name : std::ranges::subrange(tileDecor.begin(), repeated.begin())) {
+                ++groundDecor[{key, *name}];
+            }
+        }
         if (!stack.items.empty() && !door && !natural && !special) placed.push_back(std::move(stack));
         // Items under something blocking belong to that structure, not to the open land.
         if (blocking) tileOverlays.clear();
@@ -128,6 +153,7 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
         }
         if (!destination.set(x, b.y0 + row, b.z, key, traits)) return std::unexpected("Invalid sample cell.");
     }
+    decoratedCells.resize(destination.groundKeys().size());
     return {};
 } catch (const std::bad_alloc&) { return std::unexpected("Not enough memory to read the sample."); }
 }

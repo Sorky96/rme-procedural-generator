@@ -678,10 +678,88 @@ void promoteMainLand(std::vector<KeyMapEntry>& mapping, const SemanticMap& map) 
     for (auto& entry : mapping) if (entry.kind == StyleKind::Shore) entry.kind = StyleKind::Grass;
 }
 
-std::expected<LearningSample, std::string> inspectLearningSample(const SemanticMap& map,
-    std::span<const KeyMapEntry> mapping, std::span<const GroundDoodadItems> doodadItems, bool permission, std::stop_token stop,
-    std::span<const GroundOverlayItems> overlayItems, std::span<const GroundDoodadItems> wallBrushes, std::span<const PlacedStack> placedStacks,
-    std::span<const GroundDoodadItems> carpetItems, std::span<const uint16_t> groundItems) try {
+namespace {
+    using DecorFrequencies = std::map<std::string, uint64_t, std::less<>>;
+
+    StyleGroundDecor rankGroundDecor(const DecorFrequencies& frequencies, uint32_t coverage, uint64_t minimum)
+    {
+        StyleGroundDecor result;
+        if (!coverage) {
+            return result;
+        }
+        std::vector<std::pair<std::string_view, uint64_t>> ranked;
+        for (const auto& [name, count] : frequencies) {
+            if (count >= minimum) {
+                ranked.emplace_back(name, count);
+            }
+        }
+        // The map orders equal frequencies by name, so read order never affects the palette.
+        std::ranges::stable_sort(ranked, std::greater {}, &decltype(ranked)::value_type::second);
+        if (ranked.size() > maxGroundDecorPicks) {
+            ranked.resize(maxGroundDecorPicks);
+        }
+        const uint64_t total
+            = std::accumulate(ranked.begin(), ranked.end(), uint64_t {0}, [](uint64_t sum, const auto& pick) { return sum + pick.second; });
+        if (!total) {
+            return result;
+        }
+        result.coveragePermille = coverage;
+        uint64_t cumulative = 0;
+        uint32_t assigned = 0;
+        const auto variableShare = uint32_t(1000 - ranked.size());
+        for (const auto& [name, count] : ranked) {
+            cumulative += count;
+            const uint32_t share = uint32_t(cumulative * variableShare / total);
+            result.picks.push_back({std::string(name), 1 + share - assigned});
+            assigned = share;
+        }
+        return result;
+    }
+
+    StyleGroundDecorPalettes learnGroundDecor(
+        const SemanticMap& map, std::span<const KeyMapEntry> mapping, const StyleStats& stats, GroundDecorObservations observations
+    )
+    {
+        StyleGroundDecorPalettes result {};
+        if (observations.decoratedCells.size() != map.groundKeys().size()) {
+            return result;
+        }
+        std::vector<StyleKind> classes(map.groundKeys().size(), StyleKind::Unmapped);
+        std::array<uint64_t, naturalKindCount> decorated {};
+        std::array<DecorFrequencies, naturalKindCount> frequencies;
+        for (size_t key = 0; key < classes.size(); ++key) {
+            const auto entry = std::ranges::find(mapping, map.groundKeys()[key], &KeyMapEntry::key);
+            if (entry == mapping.end() || size_t(entry->kind) >= naturalKindCount) {
+                continue;
+            }
+            classes[key] = entry->kind;
+            decorated[size_t(entry->kind)] += observations.decoratedCells[key];
+        }
+        for (const auto& pick : observations.picks) {
+            if (pick.ground >= classes.size() || size_t(classes[pick.ground]) >= naturalKindCount) {
+                continue;
+            }
+            frequencies[size_t(classes[pick.ground])][pick.doodad] += pick.items;
+        }
+        for (size_t k = 0; k < naturalKindCount; ++k) {
+            const uint64_t tiles = stats.kindTiles[k];
+            if (!tiles) {
+                continue;
+            }
+            const uint32_t coverage = uint32_t((std::min(decorated[k], tiles) * 1000 + tiles / 2) / tiles);
+            result[k] = rankGroundDecor(frequencies[k], coverage, 20);
+        }
+        return result;
+    }
+} // namespace
+
+std::expected<LearningSample, std::string> inspectLearningSample(
+    const SemanticMap& map, std::span<const KeyMapEntry> mapping, std::span<const GroundDoodadItems> doodadItems, bool permission,
+    std::stop_token stop, std::span<const GroundOverlayItems> overlayItems, std::span<const GroundDoodadItems> wallBrushes,
+    std::span<const PlacedStack> placedStacks, std::span<const GroundDoodadItems> carpetItems, std::span<const uint16_t> groundItems,
+    GroundDecorObservations groundDecor
+)
+try {
     if (!permission) return std::unexpected("Confirm your right to use this map before analysis.");
     if (stop.stop_requested()) return std::unexpected("Analysis cancelled.");
     if (map.floors().size() != 1) return std::unexpected("Choose one surface rectangle.");
@@ -731,6 +809,7 @@ std::expected<LearningSample, std::string> inspectLearningSample(const SemanticM
         keys.push_back({map.groundKeys()[i], summary.groundKeyStats[i].tiles});
     }
     sample.palette = choosePalette(mapping, keys);
+    sample.groundDecor = learnGroundDecor(map, mapping, *stats, groundDecor);
     auto decor = extractDecorContext(map, mapping, b.z, b.z, stop);
     if (!decor) return std::unexpected("Invalid mapping or analysis cancelled.");
     sample.decor = *decor;
@@ -861,7 +940,9 @@ std::expected<LearningSample, std::string> inspectLearningSample(const SemanticM
         sample.metrics = *metrics;
     }
     return sample;
-} catch (const std::bad_alloc&) { return std::unexpected("Not enough memory for analysis."); }
+} catch (const std::bad_alloc&) {
+    return std::unexpected("Not enough memory for analysis.");
+}
 
 std::expected<StyleProfile, std::string> fitLearningSample(const LearningSample& sample,
     std::vector<KeyMapEntry> mapping, std::string client, std::string otb, std::string dat, std::stop_token stop) {
@@ -1011,6 +1092,7 @@ std::expected<StyleProfile, std::string> fitLearningSample(const LearningSample&
     profile.decorTuning->shoreTreePermille = sample.shoreTreePermille;
     profile.shoreTree = sample.shoreTree;
     profile.decorPalette = sample.decorPalette;
+    profile.groundDecor = sample.groundDecor;
     profile.grassMix = sample.grassMix;
     profile.grassMixDecor = sample.grassMixDecor;
     profile.treeMix = sample.treeMix;
@@ -1142,6 +1224,24 @@ std::expected<LearningSample, std::string> mergeLearningSamples(std::span<const 
     const auto mean = [&](auto get) { return uint32_t(weightedMean(samples, total, get)); };
     for (size_t k = 0; k < naturalKindCount; ++k)
         out.palette[k] = heaviestName(samples, [k](const LearningSample& s) -> const std::string& { return s.palette[k]; });
+    for (size_t k = 0; k < naturalKindCount; ++k) {
+        uint64_t tiles = 0, decorated = 0;
+        DecorFrequencies frequencies;
+        for (const auto& sample : samples) {
+            if (const auto& palette = sample.groundDecor[k]) {
+                const uint64_t classTiles = sample.stats.kindTiles[k];
+                const uint64_t classDecorated = classTiles * palette->coveragePermille;
+                tiles += classTiles;
+                decorated += classDecorated;
+                for (const auto& pick : palette->picks) {
+                    frequencies[pick.brush] += classDecorated * pick.permille;
+                }
+            }
+        }
+        if (tiles) {
+            out.groundDecor[k] = rankGroundDecor(frequencies, uint32_t((decorated + tiles / 2) / tiles), 1);
+        }
+    }
     for (size_t k = 0; k < out.decorPalette.size(); ++k)
         out.decorPalette[k] = heaviestName(samples, [k](const LearningSample& s) -> const std::string& { return s.decorPalette[k]; });
     std::vector<Combined<std::string>> grassChosen;
