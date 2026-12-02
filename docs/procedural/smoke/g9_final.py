@@ -1,4 +1,4 @@
-"""Run the G9 final test (E1-E4) and print G9_FINAL_PASS.
+"""Run the G9 final test (E1-E4) and print G9_FINAL_E1_E4_PASS.
 
 E1-E3 run in one private RME probe process (tests/test_procedural_final_gui.cpp): a 1000x1000 multi-floor area from
 the shipped sample profile and multi-floor preset, in a new map and in the middle of a copy of an existing map, with
@@ -11,6 +11,7 @@ Build first with build_ninja.bat.
 import argparse
 from datetime import datetime
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -41,11 +42,17 @@ def blacktek(args, run, case, lines):
     expect = run / f"{case}-expect.tsv"
     expect.write_text("".join("\t".join(line) + "\n" for line in lines), encoding="utf-8")
     origin = next(line[1:] for line in lines if line[0] == "ORIGIN")
-    result = subprocess.run(
-        [sys.executable, "-I", str(SMOKE / "g8_blacktek_region.py"), "--checkout", str(REPO), "--expect", str(expect),
-         str(args.blacktek_probe), str(args.vcpkg_bin), str(args.dat), str(run / f"{case}-generated.otbm"),
-         *origin, *map(str, BLACKTEK_FLOORS)],
-        cwd=REPO, capture_output=True, text=True)
+    # The loader wrapper keeps its output in the main checkout (a linked worktree has no .git directory).
+    checkout = main_checkout_local_data(REPO).resolve().parent
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", str(SMOKE / "g8_blacktek_region.py"), "--checkout", str(checkout), "--expect", str(expect),
+             str(args.blacktek_probe), str(args.vcpkg_bin), str(args.dat), str(run / f"{case}-generated.otbm"),
+             *origin, *map(str, BLACKTEK_FLOORS)],
+            cwd=REPO, capture_output=True, text=True, timeout=1800)
+    except subprocess.TimeoutExpired:
+        print(f"BlackTek loader timed out for {case}", flush=True)
+        return False
     print(result.stdout, end="", flush=True)
     print(result.stderr, end="", file=sys.stderr, flush=True)
     return result.returncode == 0 and "G8_BLACKTEK_MATCH" in result.stdout
@@ -60,6 +67,9 @@ def main():
     parser.add_argument("--output", type=Path, default=REPO / "local-data/procedural-smoke"
                         / datetime.now().strftime("g9-final-%Y%m%d-%H%M%S"))
     args = parser.parse_args()
+    for name in ("blacktek_probe", "vcpkg_bin", "dat"):
+        if getattr(args, name):
+            setattr(args, name, getattr(args, name).resolve())
     output = args.output.resolve()
     if not any(output != root and output.is_relative_to(root) for root in (REPO / "local-data", REPO / "scratchpad")):
         parser.error("Use a new output directory under local-data or scratchpad")
@@ -83,10 +93,15 @@ def main():
 
     run, env, startup = run_probe(output)
     shutil.copy2(existing, run / "existing.otbm")
-    # House, spawn and zone files by the map's naming convention; RME takes their names from the map header.
-    for companion in existing.parent.glob(existing.stem + "-*.xml"):
-        if companion.is_file():
+    # House, spawn and zone files: RME takes their names from the map header, else from the map's naming convention.
+    named = {name.decode() for name in re.findall(rb"[\w.-]+\.xml", existing.read_bytes()[:4096])}
+    staged = []
+    for companion in [existing.parent / name for name in sorted(named)] + sorted(existing.parent.glob(existing.stem + "-*.xml")):
+        if companion.is_file() and companion.name not in staged:
             shutil.copy2(companion, run / companion.name)
+            staged.append(companion.name)
+    missing = sorted(named - set(staged))
+    print(f"Companions staged: {staged or 'none'}; named in the header but absent: {missing or 'none'}", flush=True)
     with (run / "stdout.log").open("wb") as out, (run / "stderr.log").open("wb") as err:
         try:
             code = subprocess.run([str(output / "rme.exe")], cwd=run, env=env, startupinfo=startup,
@@ -118,7 +133,8 @@ def main():
 
     print(f"E1_E3_{'PASS' if passed else 'FAIL'} exit={code} run={run}")
     if passed and e4_passed:
-        print("G9_FINAL_PASS (E1-E4; E5 is recorded separately)")
+        # G9_FINAL_PASS is reserved for E6, which also needs E5 (unseen maps).
+        print("G9_FINAL_E1_E4_PASS")
         return 0
     return 1
 

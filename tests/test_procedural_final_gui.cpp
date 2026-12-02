@@ -75,14 +75,28 @@ namespace {
         fs::copy(samples / "presets", styles / "presets", fs::copy_options::overwrite_existing);
     }
 
-    struct Records {
-        size_t houses = 0, towns = 0, waypoints = 0, spawns = 0;
-        bool operator==(const Records&) const = default;
-    };
-
-    Records records(const Map& map)
+    // House, town and waypoint records field by field, and the spawn count (spawns live on tiles, compared there).
+    std::vector<std::string> records(const Map& map)
     {
-        return {map.houses.count(), map.towns.count(), map.waypoints.size(), map.spawns.size()};
+        std::vector<std::string> lines;
+        for (const auto& [id, house] : map.houses) {
+            const auto exit = house->getExit();
+            lines.push_back(
+                std::format(
+                    "house {} {} town={} rent={} guild={} exit={},{},{} tiles={}", id, house->name, house->townid, house->rent,
+                    house->guildhall, exit.x, exit.y, exit.z, house->size()
+                )
+            );
+        }
+        for (const auto& [id, town] : map.towns) {
+            const auto& temple = town->getTemplePosition();
+            lines.push_back(std::format("town {} {} temple={},{},{}", id, town->getName(), temple.x, temple.y, temple.z));
+        }
+        for (const auto& [key, waypoint] : map.waypoints) {
+            lines.push_back(std::format("waypoint {} {},{},{}", waypoint->name, waypoint->pos.x, waypoint->pos.y, waypoint->pos.z));
+        }
+        lines.push_back(std::format("spawns {}", map.spawns.size()));
+        return lines;
     }
 
     // Inside an existing map: building storeys need an empty floor above the whole area (an intended refusal), so take
@@ -142,8 +156,12 @@ namespace {
         wxTheApp->CallAfter([&] {
             try {
                 wxYieldIfNeeded();
+                const auto previewStarted = Clock::now();
                 click(dialog, "terrain-preview");
                 waitLong([&] { return button(dialog, "terrain-preview").IsEnabled(); }, 30min);
+                out << std::format(
+                    "TIMING\tpreview_ms={}\n", std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - previewStarted).count()
+                );
                 auto& list = field<wxListCtrl>(dialog, "terrain-candidates");
                 const auto status = field<wxWindow>(dialog, "terrain-status").GetLabel().ToStdString();
                 check(list.GetItemCount() == candidates, "Gallery did not list three candidates: " + status);
@@ -167,7 +185,11 @@ namespace {
                 dialog.EndModal(wxID_CANCEL);
             }
         });
+        const auto opened = Clock::now();
         check(dialog.ShowModal() == wxID_OK, "Place did not apply");
+        out << std::format(
+            "TIMING\tdialog_to_place_ms={}\n", std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - opened).count()
+        );
         check(editor.actionQueue->getSize() == 1, "Place did not add exactly one Undo step");
     }
 
@@ -188,6 +210,36 @@ namespace {
                 out << std::format("FLOOR\t{}\t{}\t{}\t{}\n", z, tiles, ground, items);
             }
         }
+    }
+
+    // Ground, items with their subtype, action and unique ids, house id and map flags of every tile in the area, so
+    // the reopened file can be compared with the placed map after that map was closed.
+    uint64_t digest(const Map& map, const Area& area)
+    {
+        uint64_t hash = 1469598103934665603ULL;
+        const auto mix = [&](uint64_t value) { hash = (hash ^ value) * 1099511628211ULL; };
+        for (int z = firstFloor; z <= lastFloor; ++z) {
+            for (int y = area.y; y < area.y + side; ++y) {
+                for (int x = area.x; x < area.x + side; ++x) {
+                    const auto* tile = map.getTile(Position(x, y, z));
+                    mix(tile != nullptr);
+                    if (!tile) {
+                        continue;
+                    }
+                    mix(tile->getHouseID());
+                    mix(tile->getMapFlags());
+                    mix(tile->ground ? tile->ground->getID() : 0);
+                    mix(tile->items.size());
+                    for (const auto& item : tile->items) {
+                        mix(item->getID());
+                        mix(item->getSubtype());
+                        mix(item->getActionID());
+                        mix(item->getUniqueID());
+                    }
+                }
+            }
+        }
+        return hash;
     }
 
     // E2: every tile of the map before generation is unchanged, and outside the area no tile was added.
@@ -217,8 +269,9 @@ namespace {
                 std::format("New tile outside the area at {},{},{}", position.x, position.y, position.z)
             );
         }
-        check(records(before) == records(after), "House, town, waypoint or spawn records differ");
-        out << std::format("E2_NON_DESTRUCTION_PASS\t{}\n", compared);
+        const auto kept = records(before);
+        check(kept == records(after), "House, town, waypoint or spawn records differ");
+        out << std::format("E2_NON_DESTRUCTION_PASS\ttiles={}\trecords={}\n", compared, kept.size());
     }
 
     // E3: an independent walker. It uses only item flags from the client data (Unpassable and the floor-change
@@ -227,7 +280,7 @@ namespace {
     // ramp's direction.
     class Walker {
     public:
-        Walker(const Map& map, const Area& area, const Map* before) : map_(map), area_(area), before_(before) { }
+        Walker(const Map& map, const Area& area, const std::vector<uint8_t>& existed) : map_(map), area_(area), existed_(existed) { }
 
         bool walkable(int x, int y, int z) const
         {
@@ -282,6 +335,14 @@ namespace {
             if (!tile) {
                 return std::nullopt;
             }
+            // Only one direction per tile is modelled; a combined flag would need the server's alternate offsets.
+            int directions = 0;
+            for (const auto flag :
+                 {ItemFlag::FloorChangeDown, ItemFlag::FloorChangeNorth, ItemFlag::FloorChangeSouth, ItemFlag::FloorChangeEast,
+                  ItemFlag::FloorChangeWest}) {
+                directions += has(*tile, flag);
+            }
+            check(directions <= 1, std::format("Unsupported combined floor change at {},{},{}", x, y, z));
             if (has(*tile, ItemFlag::FloorChangeDown)) {
                 Position landing(x, y, z + 1);
                 if (const auto* below = map_.getTile(landing)) {
@@ -312,12 +373,40 @@ namespace {
             return std::nullopt;
         }
 
+        // Points of interest: every generated floor-change tile and door in the area. Tiles that existed before
+        // generation are protected and unchanged (E2); their stairs may lead out of the area.
+        bool point(int x, int y, int z, bool& door) const
+        {
+            const auto* tile = map_.getTile(Position(x, y, z));
+            if (!tile || existed_[index(x, y, z)]) {
+                return false;
+            }
+            door = std::ranges::any_of(tile->items, [](const auto& item) { return item->isDoor(); });
+            return door || floorChange(*tile);
+        }
+
+        using Counts = std::array<uint64_t, lastFloor + 1>;
+
+        Counts points() const
+        {
+            Counts counts {};
+            bool door = false;
+            for (int z = firstFloor; z <= lastFloor; ++z) {
+                for (int y = area_.y; y < area_.y + side; ++y) {
+                    for (int x = area_.x; x < area_.x + side; ++x) {
+                        counts[size_t(z)] += point(x, y, z, door);
+                    }
+                }
+            }
+            return counts;
+        }
+
         size_t index(int x, int y, int z) const
         {
             return (size_t(z) * side + size_t(y - area_.y)) * side + size_t(x - area_.x);
         }
 
-        void run(std::ostream& out)
+        void run(const Counts& expected, std::ostream& out)
         {
             // Start on the walkable surface tile closest to the centre.
             std::optional<Position> start;
@@ -337,7 +426,7 @@ namespace {
                 }
             }
             check(start.has_value(), "No walkable surface tile to start from");
-            std::vector<uint8_t> seen(size_t(lastFloor + 1) * side * side, 0);
+            std::vector<uint8_t> seen(size_t(lastFloor + 1) * side * side, 0), stepped(seen.size(), 0);
             std::deque<Position> queue {*start};
             seen[index(start->x, start->y, start->z)] = 1;
             uint64_t links = 0, badLandings = 0;
@@ -350,11 +439,17 @@ namespace {
                             continue;
                         }
                         const int x = at.x + dx, y = at.y + dy;
-                        if (!walkable(x, y, at.z) || seen[index(x, y, at.z)]) {
+                        if (!walkable(x, y, at.z)) {
                             continue;
                         }
-                        seen[index(x, y, at.z)] = 1;
+                        // Stepping onto a floor change moves the creature, however the tile was reached before (a
+                        // landing on it does not use it), so each link is followed once from a step.
                         if (const auto landing = destination(x, y, at.z)) {
+                            seen[index(x, y, at.z)] = 1;
+                            if (stepped[index(x, y, at.z)]) {
+                                continue;
+                            }
+                            stepped[index(x, y, at.z)] = 1;
                             ++links;
                             if (!walkable(landing->x, landing->y, landing->z)) {
                                 ++badLandings;
@@ -367,23 +462,21 @@ namespace {
                             }
                             continue;
                         }
+                        if (seen[index(x, y, at.z)]) {
+                            continue;
+                        }
+                        seen[index(x, y, at.z)] = 1;
                         queue.push_back(Position(x, y, at.z));
                     }
                 }
             }
-            // Points of interest: every generated floor-change tile and door in the area, on every floor. Tiles that
-            // existed before generation are protected and unchanged (E2); their stairs may lead out of the area.
             uint64_t points = 0, reached = 0;
             std::array<uint64_t, lastFloor + 1> perFloor {}, reachedPerFloor {};
             for (int z = firstFloor; z <= lastFloor; ++z) {
                 for (int y = area_.y; y < area_.y + side; ++y) {
                     for (int x = area_.x; x < area_.x + side; ++x) {
-                        const auto* tile = map_.getTile(Position(x, y, z));
-                        if (!tile) {
-                            continue;
-                        }
-                        const bool door = std::ranges::any_of(tile->items, [](const auto& item) { return item->isDoor(); });
-                        if ((!door && !floorChange(*tile)) || (before_ && before_->getTile(Position(x, y, z)))) {
+                        bool door = false;
+                        if (!point(x, y, z, door)) {
                             continue;
                         }
                         ++points;
@@ -406,7 +499,13 @@ namespace {
                 "E3_WALK\tstart={},{},{}\tpoints={}\treached={}\tlinks={}\tbadLandings={}\n", start->x, start->y, start->z, points, reached,
                 links, badLandings
             );
-            check(points > 0, "No point of interest in the area");
+            // The saved file holds the points the placed map had, and the preset's floors all have some: the surface
+            // (doors, cave entrances), the storeys above and the cave and dungeons below.
+            check(perFloor == expected, "The reopened map has other points of interest than the placed map");
+            for (const int z : {6, 7, 8}) {
+                check(perFloor[size_t(z)] > 0, std::format("No generated point of interest on floor {}", z));
+            }
+            check(links > 0, "No floor change was followed");
             check(reached == points && badLandings == 0, "The walker did not reach every point of interest");
             out << "E3_WALK_PASS\n";
         }
@@ -414,7 +513,7 @@ namespace {
     private:
         const Map& map_;
         Area area_;
-        const Map* before_; // the map before generation: its own doors and stairs are not the generator's
+        const std::vector<uint8_t>& existed_; // tiles there before generation: their doors and stairs are not the generator's
     };
 
     void runCase(const std::string& name, const std::optional<fs::path>& source, std::ostream& out)
@@ -442,6 +541,14 @@ namespace {
         }
         out << std::format("EXISTING\ttiles={}\tinside={}\n", editor->map.getTileCount(), existingInside);
         const auto initialTiles = editor->map.getTileCount();
+        std::vector<uint8_t> existed(size_t(lastFloor + 1) * side * side, 0);
+        for (const auto& location : editor->map.tiles()) {
+            const auto* tile = location.get();
+            if (tile && area.contains(tile->getPosition().x, tile->getPosition().y)) {
+                const auto& position = tile->getPosition();
+                existed[(size_t(position.z) * side + size_t(position.y - area.y)) * side + size_t(position.x - area.x)] = 1;
+            }
+        }
 
         generate(*editor, area, out);
         const auto placedTiles = editor->map.getTileCount();
@@ -451,39 +558,30 @@ namespace {
         out << "E1_UNDO_REDO_PASS\n";
         report(out, editor->map, area);
 
+        const auto placedDigest = digest(editor->map, area);
+        const auto expected = Walker(editor->map, area, existed).points();
         const auto saved = fs::absolute(name + "-generated.otbm");
         check(g_gui.SaveCurrentMap(FileName(wxString(saved.wstring())), false), "Save the generated map");
-        auto generated = editor;
+        editor->map.clearChanges();
+        check(g_gui.CloseAllEditors(), "Close the generated map");
         check(g_gui.LoadMap(FileName(wxString(saved.wstring())), options), "Reopen the generated map");
         auto* reopened = g_gui.GetCurrentEditor();
-        check(reopened && reopened != generated, "Reopened map editor missing");
-        check(reopened->map.getTileCount() == generated->map.getTileCount(), "Reopened tile count differs");
-        for (int z = firstFloor; z <= lastFloor; ++z) {
-            for (int y = area.y; y < area.y + side; ++y) {
-                for (int x = area.x; x < area.x + side; ++x) {
-                    const Position position(x, y, z);
-                    check(
-                        rme::procedural::snapshotTilesEqual(generated->map.getTile(position), reopened->map.getTile(position)),
-                        std::format("Reopened tile differs at {},{},{}", x, y, z)
-                    );
-                }
-            }
-        }
-        out << "E1_ROUNDTRIP_PASS\n";
+        check(reopened != nullptr, "Reopened map editor missing");
+        check(reopened->map.getTileCount() == placedTiles, "Reopened tile count differs");
+        check(digest(reopened->map, area) == placedDigest, "The reopened area differs from the placed area");
+        out << "E1_ROUNDTRIP_PASS" << '\n';
 
         if (source) {
             check(g_gui.LoadMap(FileName(wxString(source->wstring())), options), "Reopen the original map copy");
             auto* original = g_gui.GetCurrentEditor();
-            check(original && original != reopened && original != generated, "Original map editor missing");
+            check(original && original != reopened, "Original map editor missing");
             checkNonDestruction(original->map, reopened->map, area, out);
-            Walker(reopened->map, area, &original->map).run(out);
             original->map.clearChanges();
         } else {
             Map empty;
             checkNonDestruction(empty, reopened->map, area, out);
-            Walker(reopened->map, area, nullptr).run(out);
         }
-        generated->map.clearChanges();
+        Walker(reopened->map, area, existed).run(expected, out);
         reopened->map.clearChanges();
         check(g_gui.CloseAllEditors(), "Close the maps");
         out << std::format("CASE_PASS\t{}\n", name);
