@@ -596,6 +596,41 @@ void doors(uint32_t side, std::ostream& report) {
 
 // Fords change water to Shore; I40 also preserves original terrain on islands
 // they connect. Preview, Commit, Undo and Redo work with the resulting plan.
+// I80: a wall stack in place of the piece next to a door left the door without the wall on either side, so the wall
+// logic made a pole there and the door brush refused the preview. The pieces beside a door keep their wall piece.
+void doorsBesideWallStacks(uint32_t side, std::ostream& report) {
+	UndoLimits undoLimits;
+	check(g_gui.NewMap(), "Editor creation failed");
+	auto& editor = *g_gui.GetCurrentEditor();
+	GenerationConfig config {{100, 100, 7, side, side}, 1729};
+	config.algorithm = GenerationAlgorithm::Surface;
+	config.surface.pathLength = 80;
+	config.surface.buildingDensity = 40;
+	GroundProfile profile {{"grass", "dirt", "rocky ground", "sand", "sea", "sea", "cobblestone", "stone floor"}, GroundProfile::surfaceWithFloorCount};
+	profile.wall = "stone wall";
+	profile.door = "Normal door";
+	// Every wall piece of every side mask would take a stack.
+	for (uint8_t sides = 0; sides < 16; ++sides) profile.wallStacks[sides] = {sides, 1000000, {1051}};
+	constexpr PreparationBudget preparation {250000, 254016, 250000, 512ULL * 1024 * 1024};
+	auto prepared = prepareTerrain(editor.map, config, profile, preparation);
+	check(bool(prepared), "Doors beside wall stacks: preparation failed, error index " + std::to_string(prepared ? 0 : prepared.error().index()) +
+		(prepared || prepared.error().index() != 4 ? std::string() : " preview error " + std::to_string(int(std::get<PreviewError>(prepared.error())))));
+	const auto& plan = prepared->plan;
+	const size_t width = config.region.width;
+	size_t doors = 0;
+	for (size_t i = 0; i < plan.doors.size(); ++i) {
+		if (!plan.doors[i]) continue;
+		++doors;
+		const size_t x = i % width;
+		const bool horizontal = x && x + 1 < width && plan.walls[i - 1] && plan.walls[i + 1];
+		const bool vertical = i >= width && i + width < plan.walls.size() && plan.walls[i - width] && plan.walls[i + width];
+		check(horizontal != vertical, "A door does not stand in a straight wall run");
+	}
+	check(doors > 0, "Doors beside wall stacks: no door was planned");
+	check(std::ranges::count_if(plan.wallStack, [](uint8_t k) { return k != 0; }) > 0, "No wall stack was placed");
+	report << "I80_DOORS_BESIDE_WALL_STACKS_PASS " << side << ' ' << doors << '\n';
+}
+
 void fords(uint32_t side, uint64_t seed, std::ostream& report) {
 	UndoLimits undoLimits;
 	check(g_gui.NewMap(), "Editor creation failed");
@@ -3580,6 +3615,7 @@ void run() {
         compositeFootprint(report);
         doors(100, report);
         doors(250, report);
+        doorsBesideWallStacks(250, report);
 		ruinsAndCamps(250, report);
 		campfires(250, report);
 		guiCaves(report);
