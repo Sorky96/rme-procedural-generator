@@ -1057,16 +1057,36 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 			const auto& cell = plan.profile.structures[size_t(plan.structure[i] - 1) / 256].cells[size_t(plan.structure[i] - 1) % 256];
 			for (const uint16_t id : cell.items) if (id) tile->addItem(Item::Create(id));
 		}
-		// Doors replace the aligned wall piece with RME's own door logic; a wall brush without this kind of door for the
-		// piece that ended up there refuses the preview instead of leaving a closed wall.
-		if (doorType) {
-			DoorBrush doorBrush(*doorType);
-			for (size_t i = 0; i < plan.doors.size(); ++i) { if (i % 256 == 0 && Clock::now() >= deadline) { co_await std::suspend_always{}; deadline = Clock::now() + slice; }
-				if (!plan.doors[i]) continue;
-				const Position position(r.x + int(i % r.width), r.y + int(i / r.width), r.z);
-				auto* tile = result.buffer_->getTile(position);
-                if (!tile || !doorBrush.canDraw(result.buffer_.get(), position)) {
+        // Doors replace the aligned wall piece with RME's own door logic. A building entrance whose aligned piece has no
+        // door of this kind (the end or corner of an outline) stays an open gap, as it does without doors; a cave or
+        // dungeon door that does not fit refuses the preview instead of leaving a closed wall.
+        if (doorType) {
+            DoorBrush doorBrush(*doorType);
+            for (size_t i = 0; i < plan.doors.size(); ++i) {
+                if (i % 256 == 0 && Clock::now() >= deadline) {
+                    co_await std::suspend_always {};
+                    deadline = Clock::now() + slice;
+                }
+                if (!plan.doors[i]) {
+                    continue;
+                }
+                const Position position(r.x + int(i % r.width), r.y + int(i / r.width), r.z);
+                auto* tile = result.buffer_->getTile(position);
+                if (!tile) {
                     co_return std::unexpected(PreviewError::DoorPlacement);
+                }
+                if (!doorBrush.canDraw(result.buffer_.get(), position)) {
+                    if (cave) {
+                        co_return std::unexpected(PreviewError::DoorPlacement);
+                    }
+                    std::erase_if(tile->items, [](const auto& item) { return item->getWallBrush() != nullptr; });
+                    for (const auto [dx, dy] : {std::pair {0, -1}, std::pair {-1, 0}, std::pair {1, 0}, std::pair {0, 1}}) {
+                        if (auto* neighbour = result.buffer_->getTile(Position(position.x + dx, position.y + dy, position.z));
+                            neighbour && neighbour->getWall()) {
+                            WallBrush::doWalls(result.buffer_.get(), neighbour);
+                        }
+                    }
+                    continue;
                 }
                 doorBrush.draw(result.buffer_.get(), tile, nullptr);
                 if (cave) {
@@ -1074,16 +1094,18 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
                     // doors always use the client's closed, unlocked normal variant of their wall brush.
                     const auto resolved = resolveCaveDoorBrush(plan.caveFloor[i] >= 3 ? plan.profile.dungeonWall : plan.profile.caveDoor);
                     auto* door = tile->getWall();
-                    if (!resolved || !door || !door->isBrushDoor()) co_return std::unexpected(PreviewError::InvalidItem);
+                    if (!resolved || !door || !door->isBrushDoor()) {
+                        co_return std::unexpected(PreviewError::InvalidItem);
+                    }
                     const auto alignment = door->getWallAlignment();
                     if (alignment != WALL_HORIZONTAL && alignment != WALL_VERTICAL) {
                         co_return std::unexpected(PreviewError::DoorPlacement);
                     }
                     door->setID(alignment == WALL_HORIZONTAL ? resolved->horizontal : resolved->vertical);
                 }
-			}
-		}
-		// Classify actual values, ignoring only derived caches. Even a border on
+            }
+        }
+        // Classify actual values, ignoring only derived caches. Even a border on
 		// an unselected neighbour rejects the whole candidate; never clip it away.
 		for (uint32_t y = 0; y < c.height; ++y) {
 			if (Clock::now() >= deadline) {
