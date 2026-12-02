@@ -170,8 +170,15 @@ std::expected<std::vector<KeyMapEntry>, ProfileError> parseKeyMap(std::string_vi
 	return keymap;
 }
 
-std::expected<void, ProfileError> validateProfile(const StyleProfile& p)
+std::expected<void, ProfileError> validateProfile(const StyleProfile& p, std::string* reason)
 {
+    // The first broken rule, in words, for messages that would otherwise only say "invalid".
+    const auto fail = [reason](ProfileError error, std::string_view why) {
+        if (reason) {
+            *reason = why;
+        }
+        return std::unexpected(error);
+    };
     auto bad = [](std::string_view s) { return s.find_first_of("\t\r\n") != std::string_view::npos; };
     if (p.client.empty() || p.otbSha256.empty() || p.datSha256.empty()) {
         return fail(ProfileError::EmptyField, "the client or asset identity is empty");
