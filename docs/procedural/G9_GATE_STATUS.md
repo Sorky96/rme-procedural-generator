@@ -171,10 +171,19 @@ Not verified:
 ## I83 — release material R1–R3 (2026-12-02)
 
 1. **R1 and R2.** [v1.0.0 release notes](RELEASE_NOTES_v1.0.0.md) cover G0–G9, requirements, upgrading, documentation, and outstanding limitations. E5 remains blocked as recorded in I82.
-2. **R3.** `g9_user_guide_dry_run.py --client <1098-assets> --release-media` uses the shipped demo and the `multi-floor` preset with `sample-temperate`. It captures the generated floors 6–8 and the gallery and records the editor and its dialogs at 500 ms intervals during visible workflow steps. The published capture from `dc41e98` is 42.5 s, and the four stills plus the APNG total 5,518,574 bytes. The recording uses Python's standard library because FFmpeg was unavailable on PATH. The capture skips showing native file pickers and local path entry.
+2. **R3.** `g9_user_guide_dry_run.py --client <1098-assets> --release-media` uses the shipped demo and the `multi-floor` preset with `sample-temperate`. It captures the generated floors 6–8 and the gallery and records the editor and its dialogs at 500 ms intervals during visible workflow steps. The published capture from `dc41e98` (`c38e00d` on this branch) is 42.5 s, and the four stills plus the APNG total 5,518,574 bytes. The recording uses Python's standard library because FFmpeg was unavailable on PATH. The capture skips showing native file pickers and local path entry.
 3. **Verification.** Windows x64 Release build, `ctest -R ^test_procedural_` 34/34 including F1–F5, and the changed-line check with clang-format 20.1.7 against `origin/master` passed. Two clean runtimes passed the GUI walkthrough and release-media checks with the same manifest-verified probe executable. The published animation's 85 source frames were checked against the decoded APNG, including its cadence, and each visual stage was inspected.
 
 Not verified in I83:
 
 - The manual CI ZIP walkthrough (D2), hosted G9 CI, and the FFmpeg encoding path.
 - The historical G9 validation suite and unseen-map tests were outside this release-material run.
+
+## G9 closing review and verification (2026-12-02)
+
+1. **Review by Claude** (Codex at its usage limit) of the I83 material and the I81 round-2 fixes: the door fallback decides all gaps before drawing any door, realigns only generated wall pieces that are not doors, leaves protected cells alone and keeps plans that previewed before (sample bytes unchanged). The release notes were corrected: menu label, build commit in captions (`c38e00d` on this branch, `dc41e98` in the delegate worktree), the walker description after round 2, the R1 timing note and who reviewed the last fixes. Images and the APNG (45 frames) show only sample data and no local paths; docs checks 5/5. Branch diff to master: the only `.otbm` is `data/procedural/samples/demo.otbm`; no `sand*.xml`, `.claude/` or `local-data`; no debug output in `source/`; no attribution lines in commit messages.
+2. **Verification on `5f2b839`:** `ctest -R test_procedural_` 34/34; Res `--surface` SURFACE_RESOLVER_PASS; SUITE_PASS; LEARNING_DIALOG_PASS; G5 `G5_GATE_PASS`; `G9_SAMPLES_PASS`; `G9_USER_GUIDE_DRY_RUN_PASS`; `G9_FINAL_E1_E4_PASS` (new map and M19, BlackTek match); Rob `G8_ROBUSTNESS_PASS` after R1 failed once (cancel at 95 % arrived after the Preview finished on a machine busy after a disk cleanup) and passed on two reruns (9.2 s full Preview, cancelled at 95 %).
+
+Not verified:
+- Independent (Codex) review of `99fd6db`…`5f2b839` and of the I83 material.
+- Hosted CI on the G9 branch, the manual CI ZIP walkthrough (D2), E5 (BLOCKED) and E6.
