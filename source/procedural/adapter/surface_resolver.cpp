@@ -894,14 +894,17 @@ std::expected<GroundPlan, ResolveError> resolveSurfacePlan(
 			for (size_t i = 0; i < grid.cells.size(); ++i) {
 				if (!result.walls[i] || (!result.doors.empty() && result.doors[i])) continue;
 				const size_t x = i % width, y = i / width;
-				// The pieces beside a door keep their piece: a stack there leaves the door without a wall on that side,
-				// RME's wall logic then makes the door cell a pole, and no door fits on a pole.
-				const auto door = [&](size_t j) { return !result.doors.empty() && result.doors[j]; };
-				if ((y && door(i - width)) || (x + 1 < width && door(i + 1)) || (y + 1 < height && door(i + width)) || (x && door(i - 1)))
-					continue;
-				const uint8_t sides = uint8_t((y && result.walls[i - width] ? 1 : 0) | (x + 1 < width && result.walls[i + 1] ? 2 : 0) |
-					(y + 1 < height && result.walls[i + width] ? 4 : 0) | (x && result.walls[i - 1] ? 8 : 0));
-				pieces.emplace_back(i, sides);
+                // The pieces beside a door keep their piece: a stack there leaves the door without a wall on that side,
+                // RME's wall logic then makes the door cell a pole, and no door fits on a pole.
+                const auto door = [&](size_t j) { return !result.doors.empty() && result.doors[j]; };
+                if ((y && door(i - width)) || (x + 1 < width && door(i + 1)) || (y + 1 < height && door(i + width)) || (x && door(i - 1))) {
+                    continue;
+                }
+                const uint8_t sides = uint8_t(
+                    (y && result.walls[i - width] ? 1 : 0) | (x + 1 < width && result.walls[i + 1] ? 2 : 0)
+                    | (y + 1 < height && result.walls[i + width] ? 4 : 0) | (x && result.walls[i - 1] ? 8 : 0)
+                );
+                pieces.emplace_back(i, sides);
 			}
 			for (const auto [i, sides] : pieces) {
 				const uint64_t ax = uint64_t(grid.region.x + int64_t(i % width)), ay = uint64_t(grid.region.y + int64_t(i / width));
