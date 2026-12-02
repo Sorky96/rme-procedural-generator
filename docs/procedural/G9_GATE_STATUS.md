@@ -44,7 +44,7 @@ V1 `build_ninja.bat` / mainbuild `--target rme` exit 0 · V2 `g5_run_suite.py --
 
 | # | Criterion | Measure |
 |---|---|---|
-| E1 | Large multi-floor generation | 1000×1000, surface + caves + dungeons + storeys, from a sample profile, in a new map **and** inside an existing map (M06 copy); Preview, gallery evaluation (N ≥ 3), Place, one Undo/Redo, save, close, reopen. Thresholds as G8 B for 1000² several floors. |
+| E1 | Large multi-floor generation | 1000×1000, surface + caves + dungeons + storeys, from a sample profile, in a new map **and** inside an existing map (M19 copy; amended 2026-12-02 with the user: M06 has no 1000×1000 window with an empty floor 6 on a 50-tile grid, which building storeys require); Preview, gallery evaluation (N ≥ 3), Place, one Undo/Redo, save, close, reopen. Thresholds as G8 B for 1000² several floors. |
 | E2 | Non-destruction | Every tile outside the area plus halo, and every house, spawn, town, waypoint, zone, UID/AID, PZ tile inside, equal before and after (tile-by-tile compare after reopen). |
 | E3 | Path traversal | On the reopened file, an independent walker (not the generator's reachability code) visits every POI on every floor from one start: 100 % reached, every z-link landing on a walkable tile. |
 | E4 | Compatibility | Reopened file loads in RME and in the BlackTek `IOMap::loadMap` probe (no server change) with equal per-floor counts (as I75). |
@@ -149,3 +149,18 @@ Not verified:
 - Review of `c9108e5`…`7462170` (Codex usage limit; requested after it resets).
 - D2 by hand on the CI ZIP (user).
 - Doors on cave, dungeon and storey floors were not re-examined for the same pole case; the fix covers surface building walls.
+
+## I81 — final test E1–E4 (2026-12-02)
+
+1. **Final test** (written by me, Codex at its usage limit): `tests/test_procedural_final_gui.cpp` and `docs/procedural/smoke/g9_final.py` (`G9_FINAL_E1_E4_PASS`; `G9_FINAL_PASS` stays reserved for E6 with E5). Two cases with the shipped `sample-temperate` profile and `multi-floor` preset, 1000 × 1000, seed 1729, three candidates: a new map at (100, 100) and an M19 copy at (350, 0), the 50-tile-grid window with an empty floor 6 and the most existing surface tiles (17 885 inside). Each case: Preview, Recommended candidate, Place (one Undo step), Undo and Redo, save, close, reopen and compare the area by digest (E1); every pre-existing tile compared with `snapshotTilesEqual` (house ids, PZ and map flags, zones, items with UID/AID, spawns) and house, town and waypoint records field by field, no new tile outside the area (E2); an independent walker using only client item flags (Unpassable, floor-change directions; doors passable) must reach every generated door and floor change, equal per floor to the placed map, with points on floors 6–8 and no landing on a blocked tile (E3); BlackTek's `IOMap::loadMap` loads both saved maps with equal per-floor counts (E4).
+2. **Generator bugs found by the final test, fixed:** a building door at the end or corner of an outline had no door piece after wall alignment and refused the whole preview (1000 × 1000 only). `6384905`: a building door that `DoorBrush` cannot draw on the aligned preview removes its wall piece and realigns the neighbours, so the entrance stays open as without doors; plans that previewed before are unchanged, cave and dungeon doors still refuse. (An earlier resolver rule, `1d2f57c`, also dropped drawable one-sided doors and was replaced.) `0e60145`: the occupied-upper-floor refusal names building storeys too. The sample search now accepts the multi-floor preset's first settings: `5692710` regenerates the samples (density 30, path length 40, ford length 24; new demo fingerprint).
+3. **Review (Codex, medium): 3 High, 5 Medium**, fixed by me: door rule (above); walker skipped a floor change reached first by a landing, counted only surviving points and could pass with none (`1415623`: links followed from steps, points compared with the placed map, floors 6–8 required, combined floor-change flags refused); E2 compared record counts only (now fields); E1 reopened with the placed map open (now closed first, digest compare); E4 failed from a worktree, no timeout, relative paths (fixed); guide build command held a backspace byte (`1d88915`). M06 → M19 approved by the user.
+4. **Verification on `1d88915`:** `rme` and procedural targets build; `ctest -R test_procedural_` 34/34; Res `--surface` SURFACE_RESOLVER_PASS; SUITE_PASS; LEARNING_DIALOG_PASS; Rob `G8_ROBUSTNESS_PASS`; G5 `--i47` `G5_GATE_PASS`; `g9_check_samples.py --regenerate` `G9_SAMPLES_PASS` (sample generation repeated with the same bytes); `G9_USER_GUIDE_DRY_RUN_PASS`; `G9_FINAL_E1_E4_PASS`: new map 1629/1629 points, 687 links; M19 1591/1591 points, 671 links, 1 888 858 tiles and 197 records unchanged; preview of three candidates 26–28 s; changed-line format check PASS.
+
+Not verified:
+- Review of `6384905` and `1415623`.
+- M19's header names `world-house.xml` and `world-spawn.xml`, which are not in `local-data`: house and spawn records are empty in both loads. The zone registry is compared only through tile zone ids.
+- Timings are recorded, not compared with the G8 B thresholds.
+- No regression test for a one-sided entrance; no broken-walker run.
+- The walker models one floor-change direction per tile and treats every door as openable (only generated doors are points).
+- E5 (unseen maps) and E6.
