@@ -616,6 +616,8 @@ StyleBuildings findBuildings(const SemanticMap& map, std::span<const KeyMapEntry
         if (ruin) { ruinArea += area; ruinFloor += floorTiles; }
     }
     StyleBuildings out;
+    // The floor is a brush the generator draws with: a ground placed without a brush ("item <name>") cannot be one.
+    std::erase_if(floors, [&](const auto& entry) { return map.groundKeys()[entry.first].starts_with("item "); });
     const auto top = std::ranges::max_element(floors, {}, [](const auto& entry) { return entry.second; });
     if (!buildings || !present || top == floors.end()) return out;
     out.density = uint32_t(std::clamp<uint64_t>((buildings * 65536 + present / 2) / present, 1, 100));
