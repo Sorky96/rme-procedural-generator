@@ -116,9 +116,9 @@ def demo_candidates(path, run, report):
     return rasters
 
 
-# Earlier runs of this checker and of g9_generate_samples.py write regenerated copies of the package here. They
+# Earlier runs of this checker, g9_generate_samples.py, the user guide dry run and the final test copy the package here. They
 # are not private data, so they are left out of the duplicate scan.
-SAMPLE_OUTPUT = re.compile(r"g9-(check|samples)-\d{8}-\d{6}(-\d+)?")
+SAMPLE_OUTPUT = re.compile(r"g9-(check|samples|user-guide|final)-\d{8}-\d{6}(-\d+)?")
 
 
 def private_files(root):
