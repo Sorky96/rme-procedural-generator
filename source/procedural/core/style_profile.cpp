@@ -170,80 +170,158 @@ std::expected<std::vector<KeyMapEntry>, ProfileError> parseKeyMap(std::string_vi
 	return keymap;
 }
 
-std::expected<void, ProfileError> validateProfile(const StyleProfile& p) {
-	auto bad = [](std::string_view s) { return s.find_first_of("\t\r\n") != std::string_view::npos; };
-	if (p.client.empty() || p.otbSha256.empty() || p.datSha256.empty()) return fail(ProfileError::EmptyField, "the client or asset identity is empty");
-	if (bad(p.client) || bad(p.otbSha256) || bad(p.datSha256)) return fail(ProfileError::InvalidKey, "the client or asset identity contains a tab or line break");
-	if (p.zMin < 0 || p.zMax > 15 || p.zMin > p.zMax) return fail(ProfileError::InvalidRange, "the floor range is invalid");
-	if (p.level == StyleLevel::Surface ? p.zMax > 7 : p.zMin < 8) return fail(ProfileError::InvalidRange, "the floor range does not match the surface or underground level");
-	for (const auto& s : p.sources) {
-		if (s.alias.empty()) return fail(ProfileError::EmptyField, "a source has no alias");
-		if (bad(s.alias)) return fail(ProfileError::InvalidKey, "a source alias contains a tab or line break");
-	}
-	for (const auto& name : p.palette) if (bad(name)) return fail(ProfileError::InvalidKey, "a ground brush name contains a tab or line break");
-	for (const auto& name : p.decorPalette) if (bad(name)) return fail(ProfileError::InvalidKey, "a doodad brush name contains a tab or line break");
-	for (const auto* group : {&p.grassMix, &p.treeMix, &p.bushMix}) {
-		uint32_t share = 0;
-		for (const StyleMix& mix : *group) {
-			if (bad(mix.brush)) return fail(ProfileError::InvalidKey, "a grass, tree or bush mix brush name contains a tab or line break");
-			if (mix.brush.empty() != (mix.permille == 0) || mix.permille > 1000) return fail(ProfileError::InvalidRange, "a grass, tree or bush mix has a brush without a share, a share without a brush, or a share above 1000 per mille");
-			share += mix.permille;
-		}
-		if (share > 1000) return fail(ProfileError::InvalidRange, "the grass, tree or bush mix shares add up to more than 1000 per mille");
-	}
-	// The brush of the trees standing in the water is set exactly when they are on.
-	if (bad(p.shoreTree) || p.shoreTree.empty() != (!p.decorTuning || !p.decorTuning->shoreTreePermille)) return fail(ProfileError::InvalidRange, "trees in the water have a brush without a share or a share without a brush");
-	if (const auto& b = p.buildings; bad(b.floor) || bad(b.wall) || b.density > 100 || b.ruinPercent > 100 || !b.floorPercent || b.floorPercent > 100 || b.compoundPercent > 100 ||
-		b.floor.empty() != (b.density == 0) || (!b.density && (b.ruinPercent || !b.wall.empty()))) return fail(ProfileError::InvalidRange, "the building settings are inconsistent (floor brush, density, ruin, floor or compound percent, wall brush)");
-	for (const StyleOverlay& o : p.interiors) {
-		if (bad(o.name)) return fail(ProfileError::InvalidKey, "an interior overlay name contains a tab or line break");
-		if (o.onTreePpm || o.onGroundPpm > 1000000 || o.name.empty() != (o.onGroundPpm == 0)) return fail(ProfileError::InvalidRange, "an interior overlay has a name without a share, a share without a name, or a share on trees");
-	}
-	if (p.rockOutlinePermille > 1000 || p.unreachedRockPermille > 1000 || p.unreachedWalkPermille > 1000) return fail(ProfileError::InvalidRange, "a rock or reach share is above 1000 per mille");
-	if (bad(p.carpet.name) || p.carpet.onTreePpm || p.carpet.onGroundPpm > 1000000 || p.carpet.name.empty() != (p.carpet.onGroundPpm == 0) ||
-		(!p.carpet.name.empty() && !p.buildings.density)) return fail(ProfileError::InvalidRange, "the carpet setting is inconsistent (name, share, or a carpet without buildings)");
-	if (p.wallStacks.size() > maxWallStacks || (!p.wallStacks.empty() && !p.buildings.density)) return fail(ProfileError::InvalidRange, "there are too many wall stacks, or wall stacks without buildings");
-	for (size_t i = 0; i < p.bands.size(); ++i)
-		if ((i && p.bands[i - 1].metric >= p.bands[i].metric) || learnedCandidateBand(p.bands[i].metric, p.bands[i].reference) != p.bands[i])
-			return fail(ProfileError::InvalidRange, "the learned candidate bands are out of order or do not match their reference");
-	std::array<uint64_t, 16> stackShare {};
-	for (const StyleWallStack& s : p.wallStacks) {
-		if (s.sides > 15 || !s.ppm || s.items.empty() || s.items.size() > maxStackItems || std::ranges::find(s.items, uint16_t(0)) != s.items.end())
-			return fail(ProfileError::InvalidRange, "a wall stack has invalid sides, no share, or no or too many items");
-		if ((stackShare[s.sides] += s.ppm) > 1000000) return fail(ProfileError::InvalidRange, "the wall stacks of one side mask add up to more than the whole");
-	}
-	if (p.structures.size() > maxStructures) return fail(ProfileError::InvalidRange, "there are too many structures");
-	for (const StyleStructure& s : p.structures) {
-		if (!s.ppm || s.ppm > 1000000 || !s.width || !s.height || s.width > maxStructureSide || s.height > maxStructureSide ||
-			s.cells.empty() || s.cells.size() > maxStructureCells || (!s.water.empty() && s.water.size() != size_t(s.width) * s.height) ||
-			std::ranges::any_of(s.water, [](uint8_t w) { return w > 1; })) return fail(ProfileError::InvalidRange, "a structure has an invalid share, size, cell count or water mask");
-		std::vector<uint8_t> used(size_t(s.width) * s.height, 0);
-		for (const StyleStructureCell& c : s.cells) {
-			if (c.dx >= s.width || c.dy >= s.height || used[size_t(c.dy) * s.width + c.dx]++ || (c.items.empty() && !c.ground) ||
-				c.ground > UINT16_MAX || c.items.size() > maxStructureCellItems || std::ranges::find(c.items, uint16_t(0)) != c.items.end())
-				return fail(ProfileError::InvalidRange, "a structure cell lies outside its box, repeats, is empty, or has too many items");
-		}
-	}
-	for (const StyleOverlay& o : p.overlays) {
-		if (bad(o.name)) return fail(ProfileError::InvalidKey, "an overlay name contains a tab or line break");
-		if (o.onTreePpm > 1000000 || o.onGroundPpm > 1000000 || o.name.empty() != (o.onTreePpm + o.onGroundPpm == 0))
-			return fail(ProfileError::InvalidRange, "an overlay has a name without a share or a share without a name");
-	}
-	for (size_t m = 0; m < maxGrassMix; ++m) {
-		const auto& d = p.grassMixDecor[m];
-		if (p.grassMix[m].brush.empty() && d != StyleMixDecor {}) return fail(ProfileError::InvalidRange, "grass-mix decoration is set for an empty grass mix slot");
-		if (p.grassPatchStep > 64) return fail(ProfileError::InvalidRange, "the grass patch step is above 64");
-		for (size_t k = 0; k < 3; ++k) {
-			if (d.keepPermille[k] > 1000) return fail(ProfileError::InvalidRange, "a grass-mix decoration share is above 1000 per mille");
-			if (bad(d.brushes[k])) return fail(ProfileError::InvalidKey, "a grass-mix decoration brush name contains a tab or line break");
-		}
-	}
-	std::set<std::string_view> seen;
-	for (const auto& e : p.keymap) {
-		if (bad(e.key) || bad(e.rule)) return fail(ProfileError::InvalidKey, "a ground mapping key or rule contains a tab or line break");
-		if (!seen.insert(e.key).second) return fail(ProfileError::DuplicateKey, "a ground mapping key appears twice");
-	}
-	return {};
+std::expected<void, ProfileError> validateProfile(const StyleProfile& p)
+{
+    auto bad = [](std::string_view s) { return s.find_first_of("\t\r\n") != std::string_view::npos; };
+    if (p.client.empty() || p.otbSha256.empty() || p.datSha256.empty()) {
+        return fail(ProfileError::EmptyField, "the client or asset identity is empty");
+    }
+    if (bad(p.client) || bad(p.otbSha256) || bad(p.datSha256)) {
+        return fail(ProfileError::InvalidKey, "the client or asset identity contains a tab or line break");
+    }
+    if (p.zMin < 0 || p.zMax > 15 || p.zMin > p.zMax) {
+        return fail(ProfileError::InvalidRange, "the floor range is invalid");
+    }
+    if (p.level == StyleLevel::Surface ? p.zMax > 7 : p.zMin < 8) {
+        return fail(ProfileError::InvalidRange, "the floor range does not match the surface or underground level");
+    }
+    for (const auto& s : p.sources) {
+        if (s.alias.empty()) {
+            return fail(ProfileError::EmptyField, "a source has no alias");
+        }
+        if (bad(s.alias)) {
+            return fail(ProfileError::InvalidKey, "a source alias contains a tab or line break");
+        }
+    }
+    for (const auto& name : p.palette) {
+        if (bad(name)) {
+            return fail(ProfileError::InvalidKey, "a ground brush name contains a tab or line break");
+        }
+    }
+    for (const auto& name : p.decorPalette) {
+        if (bad(name)) {
+            return fail(ProfileError::InvalidKey, "a doodad brush name contains a tab or line break");
+        }
+    }
+    for (const auto* group : {&p.grassMix, &p.treeMix, &p.bushMix}) {
+        uint32_t share = 0;
+        for (const StyleMix& mix : *group) {
+            if (bad(mix.brush)) {
+                return fail(ProfileError::InvalidKey, "a grass, tree or bush mix brush name contains a tab or line break");
+            }
+            if (mix.brush.empty() != (mix.permille == 0) || mix.permille > 1000) {
+                return fail(
+                    ProfileError::InvalidRange,
+                    "a grass, tree or bush mix has a brush without a share, a share without a brush, or a share above 1000 per mille"
+                );
+            }
+            share += mix.permille;
+        }
+        if (share > 1000) {
+            return fail(ProfileError::InvalidRange, "the grass, tree or bush mix shares add up to more than 1000 per mille");
+        }
+    }
+    // The brush of the trees standing in the water is set exactly when they are on.
+    if (bad(p.shoreTree) || p.shoreTree.empty() != (!p.decorTuning || !p.decorTuning->shoreTreePermille)) {
+        return fail(ProfileError::InvalidRange, "trees in the water have a brush without a share or a share without a brush");
+    }
+    if (const auto& b = p.buildings; bad(b.floor) || bad(b.wall) || b.density > 100 || b.ruinPercent > 100 || !b.floorPercent
+        || b.floorPercent > 100 || b.compoundPercent > 100 || b.floor.empty() != (b.density == 0)
+        || (!b.density && (b.ruinPercent || !b.wall.empty()))) {
+        return fail(
+            ProfileError::InvalidRange,
+            "the building settings are inconsistent (floor brush, density, ruin, floor or compound percent, wall brush)"
+        );
+    }
+    for (const StyleOverlay& o : p.interiors) {
+        if (bad(o.name)) {
+            return fail(ProfileError::InvalidKey, "an interior overlay name contains a tab or line break");
+        }
+        if (o.onTreePpm || o.onGroundPpm > 1000000 || o.name.empty() != (o.onGroundPpm == 0)) {
+            return fail(
+                ProfileError::InvalidRange, "an interior overlay has a name without a share, a share without a name, or a share on trees"
+            );
+        }
+    }
+    if (p.rockOutlinePermille > 1000 || p.unreachedRockPermille > 1000 || p.unreachedWalkPermille > 1000) {
+        return fail(ProfileError::InvalidRange, "a rock or reach share is above 1000 per mille");
+    }
+    if (bad(p.carpet.name) || p.carpet.onTreePpm || p.carpet.onGroundPpm > 1000000 || p.carpet.name.empty() != (p.carpet.onGroundPpm == 0)
+        || (!p.carpet.name.empty() && !p.buildings.density)) {
+        return fail(ProfileError::InvalidRange, "the carpet setting is inconsistent (name, share, or a carpet without buildings)");
+    }
+    if (p.wallStacks.size() > maxWallStacks || (!p.wallStacks.empty() && !p.buildings.density)) {
+        return fail(ProfileError::InvalidRange, "there are too many wall stacks, or wall stacks without buildings");
+    }
+    for (size_t i = 0; i < p.bands.size(); ++i) {
+        if ((i && p.bands[i - 1].metric >= p.bands[i].metric)
+            || learnedCandidateBand(p.bands[i].metric, p.bands[i].reference) != p.bands[i]) {
+            return fail(ProfileError::InvalidRange, "the learned candidate bands are out of order or do not match their reference");
+        }
+    }
+    std::array<uint64_t, 16> stackShare {};
+    for (const StyleWallStack& s : p.wallStacks) {
+        if (s.sides > 15 || !s.ppm || s.items.empty() || s.items.size() > maxStackItems
+            || std::ranges::find(s.items, uint16_t(0)) != s.items.end()) {
+            return fail(ProfileError::InvalidRange, "a wall stack has invalid sides, no share, or no or too many items");
+        }
+        if ((stackShare[s.sides] += s.ppm) > 1000000) {
+            return fail(ProfileError::InvalidRange, "the wall stacks of one side mask add up to more than the whole");
+        }
+    }
+    if (p.structures.size() > maxStructures) {
+        return fail(ProfileError::InvalidRange, "there are too many structures");
+    }
+    for (const StyleStructure& s : p.structures) {
+        if (!s.ppm || s.ppm > 1000000 || !s.width || !s.height || s.width > maxStructureSide || s.height > maxStructureSide
+            || s.cells.empty() || s.cells.size() > maxStructureCells || (!s.water.empty() && s.water.size() != size_t(s.width) * s.height)
+            || std::ranges::any_of(s.water, [](uint8_t w) { return w > 1; })) {
+            return fail(ProfileError::InvalidRange, "a structure has an invalid share, size, cell count or water mask");
+        }
+        std::vector<uint8_t> used(size_t(s.width) * s.height, 0);
+        for (const StyleStructureCell& c : s.cells) {
+            if (c.dx >= s.width || c.dy >= s.height || used[size_t(c.dy) * s.width + c.dx]++ || (c.items.empty() && !c.ground)
+                || c.ground > UINT16_MAX || c.items.size() > maxStructureCellItems
+                || std::ranges::find(c.items, uint16_t(0)) != c.items.end()) {
+                return fail(ProfileError::InvalidRange, "a structure cell lies outside its box, repeats, is empty, or has too many items");
+            }
+        }
+    }
+    for (const StyleOverlay& o : p.overlays) {
+        if (bad(o.name)) {
+            return fail(ProfileError::InvalidKey, "an overlay name contains a tab or line break");
+        }
+        if (o.onTreePpm > 1000000 || o.onGroundPpm > 1000000 || o.name.empty() != (o.onTreePpm + o.onGroundPpm == 0)) {
+            return fail(ProfileError::InvalidRange, "an overlay has a name without a share or a share without a name");
+        }
+    }
+    for (size_t m = 0; m < maxGrassMix; ++m) {
+        const auto& d = p.grassMixDecor[m];
+        if (p.grassMix[m].brush.empty() && d != StyleMixDecor {}) {
+            return fail(ProfileError::InvalidRange, "grass-mix decoration is set for an empty grass mix slot");
+        }
+        if (p.grassPatchStep > 64) {
+            return fail(ProfileError::InvalidRange, "the grass patch step is above 64");
+        }
+        for (size_t k = 0; k < 3; ++k) {
+            if (d.keepPermille[k] > 1000) {
+                return fail(ProfileError::InvalidRange, "a grass-mix decoration share is above 1000 per mille");
+            }
+            if (bad(d.brushes[k])) {
+                return fail(ProfileError::InvalidKey, "a grass-mix decoration brush name contains a tab or line break");
+            }
+        }
+    }
+    std::set<std::string_view> seen;
+    for (const auto& e : p.keymap) {
+        if (bad(e.key) || bad(e.rule)) {
+            return fail(ProfileError::InvalidKey, "a ground mapping key or rule contains a tab or line break");
+        }
+        if (!seen.insert(e.key).second) {
+            return fail(ProfileError::DuplicateKey, "a ground mapping key appears twice");
+        }
+    }
+    return {};
 }
 
 std::expected<std::string, ProfileError> serializeProfile(const StyleProfile& p) {
