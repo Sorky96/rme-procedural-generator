@@ -2,6 +2,7 @@
 // Linked into a private RME executable by g9_user_guide_dry_run.py.
 #include "app/main.h"
 #include "app/managers/version_manager.h"
+#include "app/settings.h"
 #include "editor/editor.h"
 #include "game/item.h"
 #include "map/tile.h"
@@ -24,6 +25,8 @@
 
 #include <dwmapi.h>
 #include <filesystem>
+#include <optional>
+#include <png.h>
 #include <vector>
 #pragma comment(lib, "dwmapi.lib")
 
@@ -34,6 +37,7 @@ namespace {
     constexpr int Origin = 500;
     constexpr int Side = 192;
     constexpr int CandidateCount = 3;
+    constexpr auto FrameInterval = 500ms;
 
     void fail(std::string_view message)
     {
@@ -53,6 +57,35 @@ namespace {
         return editor->map;
     }
 
+    wxBitmap screenBitmap(const RECT& bounds)
+    {
+        DwmFlush();
+        wxBitmap bitmap(bounds.right - bounds.left, bounds.bottom - bounds.top, 24);
+        wxMemoryDC dc(bitmap);
+        wxScreenDC screen;
+        check(dc.Blit(0, 0, bitmap.GetWidth(), bitmap.GetHeight(), &screen, bounds.left, bounds.top), "Cannot capture editor window");
+        dc.SelectObject(wxNullBitmap);
+        return bitmap;
+    }
+
+    RECT captureBounds(HWND window)
+    {
+        RECT bounds {};
+        check(
+            SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))), "Cannot measure editor window"
+        );
+        InflateRect(&bounds, -6, -6); // Exclude the transparent rounded corners.
+        return bounds;
+    }
+
+    void redactWindow(wxImage& image, const RECT& bounds, const wxWindow& window)
+    {
+        const auto area = window.GetScreenRect();
+        const wxRect target(area.x - bounds.left, area.y - bounds.top, area.width, area.height);
+        const auto colour = window.GetBackgroundColour();
+        image.SetRGB(target.Intersect(wxRect(0, 0, image.GetWidth(), image.GetHeight())), colour.Red(), colour.Green(), colour.Blue());
+    }
+
     // Windows in `redact` are painted over with their background colour, so machine-local paths stay out of the guide.
     void capture(HWND hwnd, const char* name, bool native = false, std::initializer_list<wxWindow*> redact = {})
     {
@@ -63,25 +96,14 @@ namespace {
             // Wait for the Windows show animation to finish before copying the window.
             std::this_thread::sleep_for(350ms);
         }
-        DwmFlush();
-        RECT bounds {};
-        check(SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))), "Cannot measure dialog window");
-        InflateRect(&bounds, -6, -6); // Exclude the transparent rounded corners.
-        wxBitmap bitmap(bounds.right - bounds.left, bounds.bottom - bounds.top, 24);
-        wxMemoryDC dc(bitmap);
-        wxScreenDC screen;
-        const bool copied = dc.Blit(0, 0, bitmap.GetWidth(), bitmap.GetHeight(), &screen, bounds.left, bounds.top);
+        const auto bounds = captureBounds(hwnd);
+        auto bitmap = screenBitmap(bounds);
         if (!native) {
             SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
-        check(copied, "Cannot capture dialog window");
-        dc.SelectObject(wxNullBitmap);
         auto image = bitmap.ConvertToImage();
         for (auto* window : redact) {
-            const wxRect area = window->GetScreenRect();
-            const wxRect target(area.x - bounds.left, area.y - bounds.top, area.width, area.height);
-            const auto colour = window->GetBackgroundColour();
-            image.SetRGB(target.Intersect(wxRect(0, 0, image.GetWidth(), image.GetHeight())), colour.Red(), colour.Green(), colour.Blue());
+            redactWindow(image, bounds, *window);
         }
         const auto* pixels = image.GetData();
         check(
@@ -103,6 +125,62 @@ namespace {
     {
         window.Update();
         capture(static_cast<HWND>(window.GetHandle()), name, false, redact);
+    }
+
+    bool releaseCapture()
+    {
+        return fs::is_regular_file(".g9-release-media");
+    }
+
+    // Sample the main window and its visible dialogs during each safe workflow step.
+    // The native file pickers and the client-path edit are skipped because they show local paths.
+    void record(std::string_view caption, const wxWindow* dialog = nullptr, const wxWindow* redact = nullptr)
+    {
+        if (!releaseCapture()) {
+            return;
+        }
+        static auto frame = std::distance(fs::directory_iterator("release-frames"), fs::directory_iterator());
+        const wxWindow& window = dialog ? *dialog : *g_gui.root;
+        const auto handle = static_cast<HWND>(window.GetHandle());
+        constexpr UINT KeepGeometry = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        check(SetWindowPos(handle, HWND_TOPMOST, 0, 0, 0, 0, KeepGeometry), "Cannot raise recording window");
+        MONITORINFO monitor {sizeof(MONITORINFO)};
+        check(GetMonitorInfoW(MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST), &monitor), "Cannot measure recording viewport");
+        const auto windowBounds = captureBounds(handle);
+        RECT bounds {};
+        check(IntersectRect(&bounds, &windowBounds, &monitor.rcWork), "Editor window is outside the recording viewport");
+        auto next = Clock::now() + FrameInterval;
+        for (int sample = 0; sample < 5; ++sample, next += FrameInterval) {
+            waitFor([&] { return Clock::now() >= next; });
+            auto image = screenBitmap(bounds).ConvertToImage();
+            if (redact) {
+                redactWindow(image, bounds, *redact);
+            }
+            constexpr int Width = 896;
+            constexpr int Height = 540;
+            constexpr int Footer = 36;
+            const double scale = std::min(double(Width) / image.GetWidth(), double(Height - Footer) / image.GetHeight());
+            const wxBitmap scaled(
+                image.Scale(static_cast<int>(image.GetWidth() * scale), static_cast<int>(image.GetHeight() * scale), wxIMAGE_QUALITY_HIGH),
+                24
+            );
+            wxBitmap output(Width, Height, 24);
+            wxMemoryDC dc(output);
+            dc.SetBackground(*wxBLACK_BRUSH);
+            dc.Clear();
+            dc.DrawBitmap(scaled, (Width - scaled.GetWidth()) / 2, (Height - Footer - scaled.GetHeight()) / 2);
+            dc.SetTextForeground(*wxWHITE);
+            dc.SetFont(wxFontInfo(13).Bold());
+            dc.DrawText(wxString::FromUTF8(caption.data(), caption.size()), 16, Height - Footer + 6);
+            dc.SelectObject(wxNullBitmap);
+            auto rendered = output.ConvertToImage();
+            rendered.SetOption(wxIMAGE_OPTION_PNG_FILTER, PNG_FILTER_NONE);
+            check(
+                rendered.SaveFile(wxString::FromUTF8(std::format("release-frames/{:04}.png", frame++)), wxBITMAP_TYPE_PNG),
+                "Cannot save recording frame"
+            );
+        }
+        check(SetWindowPos(handle, HWND_NOTOPMOST, 0, 0, 0, 0, KeepGeometry), "Cannot restore recording window order");
     }
 
     template <class Control>
@@ -217,6 +295,7 @@ namespace {
         auto* properties = descendant<wxPropertyGrid>(*panel);
         check(properties && properties->GetProperty("clientPath"), "Missing Client Path");
         capture(dialog, "client-version");
+        record("02  Select client 1098-BlackTek in Preferences", &dialog);
         const auto path = wxString((fs::absolute("client").wstring() + L"\\"));
         check(properties->ChangePropertyValue("clientPath", path), "Client Path was not accepted");
         check(
@@ -233,6 +312,7 @@ namespace {
         auto* welcome = descendant<WelcomeDialog>(visibleDialog("OTAcademy Map Editor"));
         check(welcome, "Welcome screen did not open");
         capture(*welcome, "welcome");
+        record("01  Launch Remere's Map Editor Redux", welcome);
         driveModal("Preferences", preferences, [&] { clickId(*welcome, wxID_PREFERENCES); });
         clickId(*welcome, wxID_NEW);
         waitFor([] {
@@ -280,6 +360,7 @@ namespace {
                 choose(child<wxChoice>(child<wxStaticBox>(dialog, 2)), "Smart Merge");
                 choose(child<wxChoice>(child<wxStaticBox>(dialog, 3)), "Merge");
                 capture(dialog, "import-map");
+                record("03  Import the shipped demo into a new map", &dialog);
                 clickId(dialog, wxID_OK);
             },
             [] { driver::menu(MenuBar::IMPORT_MAP); }
@@ -307,6 +388,7 @@ namespace {
                         check(!field<wxTextCtrl>(dialog, "learn-mapping").IsEmpty(), "Ground mapping is empty");
                         if (!saveProfile) {
                             capture(dialog, "learn-from-open-map");
+                            record("04  Read a reference area from the shipped demo", &dialog);
                             clickId(dialog, wxID_CANCEL);
                             return;
                         }
@@ -314,6 +396,7 @@ namespace {
                         click(dialog, "learn-analyze");
                         waitFor([&] { return button(dialog, "learn-read").IsEnabled(); });
                         check(button(dialog, "learn-save").IsEnabled(), field<wxWindow>(dialog, "learn-status").GetLabel().ToStdString());
+                        record("14  Analyze the reopened map and save a reusable style profile", &dialog);
                         click(dialog, "learn-save");
                         check(!dialog.IsShown(), "Save profile did not close the learning dialog");
                     },
@@ -371,7 +454,9 @@ namespace {
                 driver::setSeed(dialog, "1729");
                 page(field<wxBookCtrlBase>(dialog, "terrain-sections"), "Advanced");
                 setSpin(dialog, "terrain-candidate-count", CandidateCount);
+                record("05  Configure the shipped multi-floor preset and sample-temperate profile", &dialog);
                 click(dialog, "terrain-preview");
+                record("05  Run Preview with three candidates", &dialog);
                 waitFor([&] { return button(dialog, "terrain-preview").IsEnabled(); });
 
                 auto& list = field<wxListCtrl>(dialog, "terrain-candidates");
@@ -389,8 +474,10 @@ namespace {
                 check(compare.GetCount() == CandidateCount, "Compare with did not list the other candidates");
                 choose(compare, compare.GetString(1));
                 capture(dialog, "generate-area");
+                record("06  Compare the recommended candidate with another seed", &dialog);
                 choose(compare, "None");
                 check(terrain() == before, "Preview changed the map before Place");
+                record("07  Place the recommended candidate on the map", &dialog);
                 click(dialog, "terrain-place");
                 check(!dialog.IsShown(), field<wxWindow>(dialog, "terrain-status").GetLabel().ToStdString());
             },
@@ -412,6 +499,39 @@ namespace {
             },
             [] { driver::menu(MenuBar::GOTO_POSITION); }
         );
+    }
+
+    void captureFloors()
+    {
+        if (!releaseCapture()) {
+            return;
+        }
+        g_settings.setInteger(Config::SHOW_ALL_FLOORS, 0);
+        g_settings.setInteger(Config::HIDE_ITEMS_WHEN_ZOOMED, 0);
+        constexpr int Center = Origin + Side / 2;
+        std::optional<Position> storey;
+        int closest = Side * Side;
+        const auto& current = map();
+        for (int y = Origin; y < Origin + Side; ++y) {
+            for (int x = Origin; x < Origin + Side; ++x) {
+                const int distance = (x - Center) * (x - Center) + (y - Center) * (y - Center);
+                const Position position(x, y, 6);
+                if (const auto* tile = current.getTile(position); distance < closest && tile && tile->ground) {
+                    storey = position;
+                    closest = distance;
+                }
+            }
+        }
+        check(storey.has_value(), "No upper storey to capture");
+        for (int z : {6, 7, 8}) {
+            g_gui.SetScreenCenterPosition(z == 6 ? *storey : Position(Center, Center, z));
+            g_gui.SetCurrentZoom(z == 6 ? 0.75 : 7.0);
+            const auto deadline = Clock::now() + FrameInterval;
+            waitFor([&] { return Clock::now() >= deadline; });
+            capture(*g_gui.root, std::format("floor-{}", z).c_str());
+            record(std::format("08  Inspect the generated result on floor {}", z));
+        }
+        g_gui.SetScreenCenterPosition(Position(Center, Center, 7));
     }
 
     HWND nativeWindow(const wchar_t* title)
@@ -621,6 +741,7 @@ namespace {
         });
         check(recent, "Welcome screen did not list the saved map under Recent Maps");
         capture(welcome, "welcome-load", {recent});
+        record("12  Reopen the saved OTBM with 1098-BlackTek", &welcome, recent);
         command(*load, wxEVT_BUTTON);
         waitFor([] { return g_gui.GetCurrentEditor() != nullptr; });
         const auto reopened = terrain();
@@ -632,6 +753,7 @@ namespace {
             "Reopened terrain differs from saved map"
         );
         goToGeneratedArea();
+        record("13  Check the reopened terrain against the saved result");
         stage("LEARN_FROM_GENERATED_MAP");
         learn(true);
         driver::menu(MenuBar::CLOSE);
@@ -643,6 +765,10 @@ namespace {
         try {
             check(fs::is_regular_file(".g9-user-guide-probe"), "Private run marker missing");
             fs::create_directory("screenshots");
+            if (releaseCapture()) {
+                wxToolTip::Enable(false);
+                g_gui.root->Maximize();
+            }
             wxSetAssertHandler([](const wxString& file, int line, const wxString&, const wxString& condition, const wxString& message) {
                 fail(std::format("{}:{}: {}: {}", file.ToStdString(), line, condition.ToStdString(), message.ToStdString()));
             });
@@ -669,16 +795,20 @@ namespace {
             const auto placed = terrain();
             check(placed != before, "Place produced no terrain");
             goToGeneratedArea();
+            captureFloors();
             driver::menu(MenuBar::UNDO);
             check(terrain() == before && map().getTile(Position(100, 100, 7)), "Undo did not remove only generated terrain");
+            record("09  Undo removes the generation in one step");
             driver::menu(MenuBar::REDO);
             check(terrain() == placed, "Redo did not restore placed terrain");
+            record("10  Redo restores all generated floors");
             stage("EXPORT");
             FilePicker picker;
             picker.pick("Save...", "user-guide.otbm", nullptr, [] { driver::menu(MenuBar::SAVE); });
             for (const auto* name : {"user-guide.otbm", "user-guide-house.xml", "user-guide-spawn.xml"}) {
                 check(fs::is_regular_file(name) && fs::file_size(name) > 0, std::format("Missing export {}", name));
             }
+            record("11  Save user-guide.otbm with its house and spawn files");
             driver::menu(MenuBar::CLOSE);
             check(!g_gui.GetCurrentEditor(), "File > Close did not close the saved map");
             std::ofstream saved("placed-terrain.bin", std::ios::binary);
