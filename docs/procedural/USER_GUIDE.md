@@ -5,7 +5,7 @@ This Windows x64 walkthrough uses the shipped [G9 samples](G9_SAMPLES.md). You w
 ## 1. Install
 
 - **From CI.** In GitHub, go to **Actions > Procedural CI**. Open a successful run for the revision you want and download **rme-windows-x64.zip** under **Artifacts**. Extract the entire ZIP into a writable folder. Keep `rme.exe`, the DLLs, and the `assets`, `data`, `brushes` and `extensions` folders together. The samples are under `data/procedural/samples`. [Packaging workflow](../../.github/workflows/procedural-ci.yml)
-- **From source.** Install Visual Studio with **Desktop development with C++**, the Windows SDK, CMake, Ninja, and a bootstrapped vcpkg. Put CMake and Ninja on `PATH` and set `VCPKG_ROOT` to the vcpkg directory. Run `cmd /c .uild_ninja.bat` from the repository root. The build produces `build-ninja/rme.exe` and stages `assets` and `data` beside it. Use `build-ninja/data/procedural/samples` for the steps below. [Build script](../../build_ninja.bat)
+- **From source.** Install Visual Studio with **Desktop development with C++**, the Windows SDK, CMake, Ninja, and a bootstrapped vcpkg. Put CMake and Ninja on `PATH` and set `VCPKG_ROOT` to the vcpkg directory. Run `cmd /c build_ninja.bat` from the repository root. The build produces `build-ninja/rme.exe` and stages `assets` and `data` beside it. Use `build-ninja/data/procedural/samples` for the steps below. [Build script](../../build_ninja.bat)
 
 For either installation, provide your own matching **1098-BlackTek** client asset folder containing `Tibia.dat` and `Tibia.spr`. The shipped `data/1098/items.otb` and your DAT must match the sample profile hashes. [Sample provenance](../../data/procedural/samples/PROVENANCE.md)
 
@@ -18,15 +18,15 @@ For either installation, provide your own matching **1098-BlackTek** client asse
 
 ![Welcome screen with Preferences and New Map](images/user-guide/welcome.png)
 
-*Welcome screen, 2026-12-02, commit `5579502`.*
+*Welcome screen, 2026-12-02, commit `5692710`.*
 
 ![Preferences on the Client Version page with 1098-BlackTek selected](images/user-guide/client-version.png)
 
-*Preferences, 2026-12-02, commit `5579502`.*
+*Preferences, 2026-12-02, commit `5692710`.*
 
 ![Client loading warnings with an OK button](images/user-guide/client-load-warnings.png)
 
-*Client loading warnings, 2026-12-02, commit `5579502`.*
+*Client loading warnings, 2026-12-02, commit `5692710`.*
 
 ## 3. Import the reference map
 
@@ -36,11 +36,11 @@ For either installation, provide your own matching **1098-BlackTek** client asse
 
 ![Import Map with the sample and zero offsets](images/user-guide/import-map.png)
 
-*Import Map, 2026-12-02, commit `5579502`.*
+*Import Map, 2026-12-02, commit `5692710`.*
 
 ![Import confirmation reporting zero discarded tiles](images/user-guide/import-success.png)
 
-*Import confirmation, 2026-12-02, commit `5579502`.*
+*Import confirmation, 2026-12-02, commit `5692710`.*
 
 ## 4. Review the learning dialog and learn from your own maps
 
@@ -52,7 +52,7 @@ After step 6, you can learn from the new terrain you placed in the walkthrough. 
 
 ![Learn from open map showing the demo ground mapping](images/user-guide/learn-from-open-map.png)
 
-*Learn from open map, 2026-12-02, commit `5579502`.*
+*Learn from open map, 2026-12-02, commit `5692710`.*
 
 ## 5. Preview, compare, and place terrain
 
@@ -77,11 +77,11 @@ See [Configuration](CONFIGURATION.md) for the controls and [Troubleshooting](TRO
 
 ![Generate Terrain comparing two candidates of the multi-floor preset](images/user-guide/generate-area.png)
 
-*Generate Terrain, 2026-12-02, commit `5579502`.*
+*Generate Terrain, 2026-12-02, commit `5692710`.*
 
 ![Go To Position with the destination set to the generated area](images/user-guide/go-to-position.png)
 
-*Go To Position, 2026-12-02, commit `5579502`.*
+*Go To Position, 2026-12-02, commit `5692710`.*
 
 ## 6. Save and reopen the OTBM
 
@@ -94,4 +94,4 @@ The file pickers are the standard Windows dialogs in your display language, so t
 
 ![Welcome screen ready to reopen the saved map with 1098-BlackTek](images/user-guide/welcome-load.png)
 
-*Welcome screen with the saved map selected, 2026-12-02, commit `5579502`.*
+*Welcome screen with the saved map selected, 2026-12-02, commit `5692710`.*
