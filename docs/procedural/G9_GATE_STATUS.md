@@ -1,6 +1,6 @@
 # G9 — criteria and gate status
 
-**Criteria accepted by the user on 2026-11-30.** Nothing below is implemented yet.
+**Criteria accepted by the user on 2026-11-30.** The iteration records below describe implementation and verification.
 
 Phase: PHASE 9 "Beta, documentation, v1.0 release" in [PROJECT_RME_PROCEDURAL_GENERATOR.md](../PROJECT_RME_PROCEDURAL_GENERATOR.md).
 **G9 / Definition of Done:** the user can supply maps in the RME GUI, train/tune a style profile, generate a complete coherent multi-floor area, preview it, approve it without destroying the existing map, save and open the OTBM. The result passes compatibility, topology and quality tests on unseen maps.
@@ -56,7 +56,7 @@ V1 `build_ninja.bat` / mainbuild `--target rme` exit 0 · V2 `g5_run_suite.py --
 | # | Criterion | Measure |
 |---|---|---|
 | R1 | Release notes | `RELEASE_NOTES_v1.0.0.md`: features per phase, requirements, upgrade notes, links to docs. |
-| R2 | Known limitations | Every open TECH_DEBT item and every G1–G8 "not verified" still open, as a user-facing list. |
+| R2 | Known limitations | Every open TECH_DEBT item and every G1–G9 "not verified" still open, as a user-facing list. |
 | R3 | Visuals | ≥ 4 images (sample profile result per floor, gallery) and one screen recording of the full workflow (≤ 3 min), from sample data only; recorded by a GUI probe, not by hand. |
 | R4 | Tag | `v1.0.0` on the merged G9 commit, CI artifact attached — **only on the user's request**. |
 
@@ -168,3 +168,14 @@ Not verified:
 ## I82 — unseen maps E5 (2026-12-02)
 
 **BLOCKED.** Every map in `local-data` (M01–M19) was used in a G4–G8 fit, so no unseen family exists, and the user chose not to add new maps for G9. E5 is not PASS, and E6 (`G9_FINAL_PASS`, which needs E5) is not reached; `g9_final.py` prints `G9_FINAL_E1_E4_PASS`. E5 stays open for a later release with new maps.
+
+## I83 — release material R1–R3 (2026-12-02)
+
+1. **R1 and R2.** [v1.0.0 release notes](RELEASE_NOTES_v1.0.0.md) cover G0–G9, requirements, upgrading, documentation, and outstanding limitations. E5 remains blocked as recorded in I82.
+2. **R3.** `g9_user_guide_dry_run.py --client <1098-assets> --release-media` uses the shipped demo and the `multi-floor` preset with `sample-temperate`. It captures the generated floors 6–8 and the gallery and records the editor and its dialogs at 500 ms intervals during visible workflow steps. The published capture from `dc41e98` is 42.5 s, and the four stills plus the APNG total 5,518,574 bytes. The recording uses Python's standard library because FFmpeg was unavailable on PATH. The capture skips showing native file pickers and local path entry.
+3. **Verification.** Windows x64 Release build, `ctest -R ^test_procedural_` 34/34 including F1–F5, and the changed-line check with clang-format 20.1.7 against `origin/master` passed. Two clean runtimes passed the GUI walkthrough and release-media checks with the same manifest-verified probe executable. The published animation's 85 source frames were checked against the decoded APNG, including its cadence, and each visual stage was inspected.
+
+Not verified in I83:
+
+- The manual CI ZIP walkthrough (D2), hosted G9 CI, and the FFmpeg encoding path.
+- The historical G9 validation suite and unseen-map tests were outside this release-material run.
