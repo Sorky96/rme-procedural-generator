@@ -352,9 +352,12 @@ void StyleLearningDialog::Tick() {
         progress_->SetValue(row_ * 100 / rows);
         if (row_ == rows) {
             reading_ = false; captured_ = true;
-            // Swamp is walkable natural ground: learned as a grass patch here, unlike the reference rules
-            // (which keep it Other), so the generator can reproduce it.
-            std::vector<KeyRule> rules{{"swamp", StyleKind::Grass}};
+            // Natural grounds the reference rules keep as Other, so the generator can reproduce them. A ground the
+            // client does not let one walk on (marked "unpassable" when it has no brush) is water whatever its name;
+            // the "swamp" and "dark swamp" brushes are bog water too (the Swamp biome uses "swamp" for water), while
+            // "walkable swamp", mossy and muddy floors are land.
+            std::vector<KeyRule> rules{{"unpassable", StyleKind::Water}, {"walkable", StyleKind::Grass}, {"swamp", StyleKind::Water},
+                {"mossy", StyleKind::Grass}, {"muddy", StyleKind::Dirt}};
             rules.insert(rules.end(), defaultKeyRules().begin(), defaultKeyRules().end());
             auto proposed = proposeKeyMap(sample_->groundKeys(), rules);
             promoteMainLand(proposed, *sample_);
