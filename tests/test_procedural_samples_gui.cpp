@@ -26,6 +26,7 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 
 // This probe is linked separately from the benchmark and uses the same read-only access.
 struct TerrainBenchmarkProbe {
@@ -316,6 +317,21 @@ namespace {
         if (error) {
             std::rethrow_exception(error);
         }
+        // The published samples predate ground-class palettes. Reproduce their original inputs
+        // after exercising the current Learn and Save workflow on the synthetic sources.
+        const auto path = styles / (std::string(name) + ".profile");
+        std::ifstream input(path, std::ios::binary);
+        const std::string text(std::istreambuf_iterator<char> {input}, {});
+        input.close();
+        auto profile = parseProfile(text);
+        check(profile.has_value(), "Cannot read the learned sample profile");
+        profile->groundDecor = {};
+        const auto legacy = serializeProfile(*profile);
+        check(legacy.has_value(), "Cannot serialize the published profile inputs");
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        output.write(legacy->data(), std::streamsize(legacy->size()));
+        output.close();
+        check(output.good(), "Cannot write the published profile inputs");
     }
 
     void loadPreset(TerrainGeneratorDialog& dialog, const fs::path& styles, const char* name)

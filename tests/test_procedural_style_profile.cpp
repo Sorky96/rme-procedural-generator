@@ -85,8 +85,29 @@ void testSerialization() {
     check(back && serializeProfile(*back).value() == *text, "serialization is stable");
     check(text->starts_with("g4-profile/6\n"), "schema line first");
 
-	// I62: learned ranking bands round-trip; a bound that is not the rule's, a duplicate or an unknown metric is refused.
-	StyleProfile banded = p;
+    auto decorated = p;
+    decorated.groundDecor[size_t(StyleKind::Grass)] = StyleGroundDecor {};
+    decorated.groundDecor[size_t(StyleKind::Water)] = StyleGroundDecor {460, {{"reeds", 670}, {"raw:tree:2258", 330}}};
+    const auto paletteText = serializeProfile(decorated);
+    check(
+        paletteText && paletteText->find("decor\tGrass\t0\n") != std::string::npos
+            && paletteText->find("decor\tWater\t460\ndecorpick\tWater\t670\treeds\n") != std::string::npos
+            && parseProfile(*paletteText) == std::expected<StyleProfile, ProfileError>(decorated),
+        "ground palettes round trip in schema 6"
+    );
+    check(back && back->groundDecor == StyleGroundDecorPalettes {}, "older profiles have no ground palette override");
+    for (const std::string invalid :
+         {"decor\tFloor\t0\n", "decor\tWater\t1001\n", "decorpick\tWater\t1000\treeds\n", "decor\tWater\t500\n",
+          "decor\tWater\t0\ndecorpick\tWater\t10\treeds\n",
+          "decor\tWater\t200\ndecorpick\tWater\t901\treeds\ndecorpick\tWater\t100\tferns\n",
+          "decor\tWater\t200\ndecorpick\tWater\t400\treeds\ndecorpick\tWater\t300\treeds\n"}) {
+        check(!parseProfile(*text + invalid), "invalid ground decoration records refused");
+    }
+    decorated.groundDecor[size_t(StyleKind::Water)]->picks[0].brush = "bog\treeds";
+    check(!serializeProfile(decorated), "tab in decoration name refused");
+
+    // I62: learned ranking bands round-trip; a bound that is not the rule's, a duplicate or an unknown metric is refused.
+    StyleProfile banded = p;
 	banded.bands = {*learnedCandidateBand(0, 384), *learnedCandidateBand(12, 33)};
 	const auto bandText = serializeProfile(banded);
 	check(bandText && bandText->find("band\tchannels.L\t384\t25728\t57600\n") != std::string::npos, "band line written");

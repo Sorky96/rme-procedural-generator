@@ -26,6 +26,52 @@ SemanticMap fixture(int natural, int unknown = 0) {
     return m;
 }
 
+void testGroundDecor()
+{
+    auto map = fixture(2048, 1024);
+    auto mapping = proposeKeyMap(map.groundKeys(), defaultKeyRules());
+    mapping.back().kind = StyleKind::Water;
+    const auto water = uint16_t(map.groundKeys().size() - 1);
+    const auto grass = uint16_t(water - 1);
+    std::vector<GroundDoodadItems> picks {
+        {grass, "grass tufts", 512}, {water, "reeds", 307}, {water, "raw:item:2258", 100}, {water, "rare", 19}
+    };
+    for (unsigned i = 0; i < 7; ++i) {
+        picks.push_back({water, "fern " + std::to_string(i), 22});
+    }
+    std::vector<uint64_t> coverage(map.groundKeys().size());
+    coverage[grass] = 512;
+    coverage[water] = 409; // some of the 562 decorations share a tile
+    const auto sample = inspectLearningSample(map, mapping, {}, true, {}, {}, {}, {}, {}, {}, {picks, coverage});
+    check(sample.has_value(), "ground decoration sample is valid");
+    if (!sample) {
+        return;
+    }
+    const auto& wet = sample->groundDecor[size_t(StyleKind::Water)];
+    check(
+        wet && wet->coveragePermille == 399 && wet->picks.size() == maxGroundDecorPicks && wet->picks[0].brush == "reeds"
+            && wet->picks[0].permille > wet->picks[1].permille && wet->picks[1].brush == "raw:item:2258"
+            && wet->picks.back().brush == "fern 5",
+        "water coverage and top weighted picks"
+    );
+    check(
+        sample->groundDecor[size_t(StyleKind::Grass)] == StyleGroundDecor {250, {{"grass tufts", 1000}}},
+        "grass coverage measured separately"
+    );
+    check(!sample->groundDecor[size_t(StyleKind::Rock)], "unsampled class uses the legacy fallback");
+    const auto profile = fitLearningSample(*sample, mapping, "10.98", "otb", "dat");
+    check(profile && profile->groundDecor == sample->groundDecor, "learned palettes survive fitting");
+
+    auto sparse = *sample;
+    sparse.groundDecor[size_t(StyleKind::Water)] = StyleGroundDecor {};
+    const auto merged = mergeLearningSamples(std::array {*sample, sparse});
+    check(
+        merged && merged->groundDecor[size_t(StyleKind::Water)] && merged->groundDecor[size_t(StyleKind::Water)]->coveragePermille == 200
+            && merged->groundDecor[size_t(StyleKind::Water)]->picks.front().brush == "reeds",
+        "multisample coverage includes explicitly undecorated water"
+    );
+}
+
 int runDeterminism(std::string_view mode, const std::filesystem::path& path)
 {
     if (mode == "--write-determinism-profile") {
@@ -58,6 +104,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && (std::string_view(argv[1]) == "--write-determinism-profile" || std::string_view(argv[1]) == "--fingerprint")) {
         return runDeterminism(argv[1], argv[2]);
     }
+    testGroundDecor();
     auto m = fixture(1024, 1024);
     auto mapping = proposeKeyMap(m.groundKeys(), defaultKeyRules());
     check(mapping.back().kind == StyleKind::Unmapped, "unknown names not guessed");

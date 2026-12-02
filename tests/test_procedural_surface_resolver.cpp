@@ -3,50 +3,35 @@
 // Resolves surface v2 against the loaded 1098-BlackTek client and runs the existing
 // GroundBorderCalculator over the result. It adds no border logic of its own.
 #include "app/main.h"
-#include "procedural_probe_warnings.h"
-#include "procedural/adapter/generation_input.h"
-#include "procedural/core/reachability.h"
-#include "procedural/adapter/surface_resolver.h"
-#include "procedural/adapter/ground_resolver.h"
 #include "app/managers/version_manager.h"
 #include "app/settings.h"
-#include "editor/action_queue.h"
-#include "editor/editor.h"
-#include "editor/operations/draw_operations.h"
-#include "procedural/adapter/generation_selection.h"
-#include "procedural/adapter/terrain_preparation.h"
-#include "procedural/adapter/terrain_validation.h"
-#include "procedural/adapter/style_profile_store.h"
-#include "procedural/core/style_profile.h"
-#include "procedural/adapter/snapshot_equal.h"
-#include <format>
 #include "brushes/doodad/doodad_brush.h"
 #include "brushes/ground/ground_border_calculator.h"
 #include "brushes/ground/ground_brush.h"
 #include "brushes/ground/terrain_placement.h"
 #include "brushes/wall/wall_brush.h"
-#include "item_definitions/core/item_definition_store.h"
+#include "editor/action_queue.h"
+#include "editor/editor.h"
+#include "editor/operations/draw_operations.h"
 #include "map/map.h"
+#include "ui/dialogs/terrain_generator_dialog.h"
 #include "ui/gui.h"
 #include "ui/main_frame.h"
-#include "ui/dialogs/terrain_generator_dialog.h"
-#include <wx/choice.h>
-#include <wx/spinctrl.h>
 #include <wx/button.h>
 #include <wx/checkbox.h>
-#include <wx/stattext.h>
-#include <wx/textctrl.h>
-#include <wx/button.h>
 #include <wx/choice.h>
 #include <wx/combobox.h>
-#include <wx/spinctrl.h>
-#include <wx/timer.h>
 #include <wx/listctrl.h>
 #include <wx/module.h>
+#include <wx/spinctrl.h>
+#include <wx/stattext.h>
+#include <wx/textctrl.h>
+#include <wx/timer.h>
 #include <algorithm>
 #include <chrono>
 #include <climits>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <map>
 #include <optional>
@@ -54,6 +39,19 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "item_definitions/core/item_definition_store.h"
+#include "procedural/adapter/generation_input.h"
+#include "procedural/adapter/generation_selection.h"
+#include "procedural/adapter/ground_resolver.h"
+#include "procedural/adapter/snapshot_equal.h"
+#include "procedural/adapter/style_profile_store.h"
+#include "procedural/adapter/surface_resolver.h"
+#include "procedural/adapter/terrain_preparation.h"
+#include "procedural/adapter/terrain_validation.h"
+#include "procedural/core/decoration.h"
+#include "procedural/core/reachability.h"
+#include "procedural/core/style_profile.h"
+#include "procedural_probe_warnings.h"
 
 namespace {
 using namespace rme::procedural;
@@ -66,6 +64,76 @@ const GroundProfile profile {{"grass", "dirt", "rocky ground", "sand", "sea", "s
 constexpr CoreBudget coreBudget {250000, 1024 * 1024};
 constexpr SurfaceBudget surfaceBudget {250000, 4 * 1024 * 1024, 64 * 1024 * 1024};
 constexpr uint64_t inputBudget = 4 * 1024 * 1024, planBudget = 4 * 1024 * 1024;
+
+void groundClassDecoration(std::ostream& report)
+{
+    Map map;
+    map.initializeEmpty();
+    GenerationConfig config {{100, 100, 7, 16, 16}, 1729};
+    config.algorithm = GenerationAlgorithm::Surface;
+    config.vegetation = true;
+    auto active = profile;
+    active.brushes[6] = "dirt";
+    active.count = GroundProfile::surfaceWithPathCount;
+    active.decor = {"trees", "bushes", "small rocks"};
+    active.decorCount = GroundProfile::decorationCount;
+    auto input = captureGenerationInput(map, config, coreBudget, inputBudget);
+    check(bool(input), "Ground class decoration input");
+    SurfaceGrid grid {config.region, std::vector<SurfaceKind>(256, SurfaceKind::Grass)};
+    for (size_t i = 0; i < grid.cells.size(); ++i) {
+        if (i % 16 < 4) {
+            grid.cells[i] = SurfaceKind::Lake;
+        }
+        if (i % 16 >= 12) {
+            grid.cells[i] = SurfaceKind::River;
+        }
+    }
+    grid.cells[17] = SurfaceKind::Bridge;
+    grid.cells[20] = SurfaceKind::Path;
+    grid.cells[21] = SurfaceKind::Shore;
+    grid.cells[23] = SurfaceKind::Preserve;
+    grid.cells[24] = SurfaceKind::Preserve;
+    input->mask[23] = 0;
+    input->protection[24] = 1;
+    grid.entrances.push_back(25);
+    auto legacyDecor = generateDecoration(grid, config.seed, config.decor);
+    check(bool(legacyDecor), "Legacy vegetation grid");
+    const auto legacy = resolveSurfacePlan(*input, grid, active, planBudget, {}, &*legacyDecor);
+    check(bool(legacy), "Legacy vegetation plan");
+    // Recorded with this fixture on d52c677 before ground-class palettes were added.
+    check(legacy->fingerprint() == 8399387211321313188ULL, "Legacy plan fingerprint changed");
+
+    grid.fordCells.resize(grid.cells.size());
+    grid.fordCells[21] = 1;
+    const auto bushes = checkDecorBrush("bushes");
+    const auto stones = checkDecorBrush("small rocks");
+    check(bushes && stones && bushes->item(1) != stones->item(1), "Two distinct loaded decorations");
+    const auto a = "raw:item:" + std::to_string(bushes->item(1));
+    const auto b = "raw:item:" + std::to_string(stones->item(1));
+    active.groundDecor[size_t(StyleKind::Shore)] = StyleGroundDecor {1000, {{a, 1000}}};
+    active.groundDecor[size_t(StyleKind::Water)] = StyleGroundDecor {1000, {{a, 620}, {b, 380}}};
+    active.groundDecor[size_t(StyleKind::Grass)] = StyleGroundDecor {1000, {{a, 1000}}};
+    const auto learned = resolveSurfacePlan(*input, grid, active, planBudget, {}, &*legacyDecor);
+    const auto repeat = resolveSurfacePlan(*input, grid, active, planBudget, {}, &*legacyDecor);
+    check(
+        learned && repeat && learned->fingerprint() == repeat->fingerprint() && learned->decor == repeat->decor,
+        "Ground decor is deterministic"
+    );
+    std::set<uint16_t> waterItems;
+    for (size_t i = 0; i < grid.cells.size(); ++i) {
+        if (grid.cells[i] == SurfaceKind::Lake || grid.cells[i] == SurfaceKind::River) {
+            check(!legacy->decor[i] && learned->decor[i], "New palettes decorate lake and river cells, including their interiors");
+            waterItems.insert(learned->decor[i]);
+        }
+    }
+    check(waterItems == std::set {bushes->item(1), stones->item(1)}, "Water takes both palette picks");
+    for (const size_t i : {17, 20, 21, 23, 24, 25}) {
+        check(!learned->decor[i], "New decoration avoids crossings, paths, entrances, mask holes and protected tiles");
+    }
+    const auto unchanged = resolveSurfacePlan(*input, grid, legacy->profile, planBudget, {}, &*legacyDecor);
+    check(unchanged && unchanged->fingerprint() == legacy->fingerprint(), "Ford metadata alone cannot affect legacy placement");
+    report << "GROUND_CLASS_DECOR_PASS\n";
+}
 
 const GroundBrush* brushOf(uint16_t id) {
 	const auto definition = g_item_definitions.get(id);
@@ -3648,6 +3716,7 @@ void run() {
 		wxString error;
 		std::vector<std::string> warnings;
 		check(g_version.LoadVersion("1098-BlackTek", error, warnings), "Private client load failed");
+        groundClassDecoration(report);
         occupiedLowerFloorCase(report);
         occupiedFixtureCases(report);
         m19NoCavesCase(report);
