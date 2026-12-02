@@ -3,7 +3,7 @@
 All source maps were generated from empty maps in RME Redux. The source maps were used only to
 learn these workflow examples. Each user can learn a profile from their own maps.
 
-Tool commit `0c607570835da3dcd682f448d3e3b1de42d1f90e`. Client 10.98 (`1098-BlackTek`).
+Tool commit `573eac6f2ee5b6f70943ba0c7f77831c902e8089`. Client 10.98 (`1098-BlackTek`).
 
 - `items.otb` SHA-256 `9f73f8bf0d5799cd7caef1b37ec979a14fcaa52405127c7838a13b32ab1a67ee`
 - `Tibia.dat` SHA-256 `14bc3d04b8167744e3207a09da1ae1fecb89d4222e50ed93850defee032458cb`
@@ -31,7 +31,7 @@ The five biome presets were saved in Generate Area with seed 1729 and a 256 × 2
 walls, doors and reachability repair. The preset files record the dialog settings.
 
 `demo.otbm` uses `sample-temperate` and `multi-floor` at (100, 100, 7), 256 × 256.
-Requested seed 1729, validated seed 1729. Preview fingerprint `8290807204fd9bb88dd2e14f3f1b5a144552e1bae46a5c3e00000000000000000000000000000000`.
+Requested seed 1729, validated seed 1729. Preview fingerprint `3b7f7ce8935aed0c6d503f2d6cef0ddadb131f3d6317d0bc00000000000000000000000000000000`.
 The probe saved through the editor, reopened the OTBM and compared every tile in the
 area on all 16 floors. The packaged empty companion XMLs carry a generated-demo
 provenance comment.
