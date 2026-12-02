@@ -1014,7 +1014,9 @@ std::expected<StyleProfile, std::string> fitLearningSample(const LearningSample&
     }
     for (size_t m = 0; m < candidateRankingMetricCount; ++m)
         if (sample.metrics[m]) if (const auto band = learnedCandidateBand(m, *sample.metrics[m])) profile.bands.push_back(*band);
-    if (!validateProfile(profile)) return std::unexpected("The learned profile is invalid.");
+    if (std::string reason; !validateProfile(profile, &reason)) {
+        return std::unexpected(std::format("The learned profile is invalid: {}.", reason));
+    }
     return profile;
 }
 

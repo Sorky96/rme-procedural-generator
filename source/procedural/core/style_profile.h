@@ -268,7 +268,8 @@ struct StyleProfile {
 };
 
 // Refuses tab/newline in keys, duplicate keys, an unordered or out-of-range floor span and empty client/hashes.
-[[nodiscard]] std::expected<void, ProfileError> validateProfile(const StyleProfile& profile);
+// On failure, `reason` (when given) receives the first broken rule in words.
+[[nodiscard]] std::expected<void, ProfileError> validateProfile(const StyleProfile& profile, std::string* reason = nullptr);
 [[nodiscard]] std::expected<std::string, ProfileError> serializeProfile(const StyleProfile& profile);
 [[nodiscard]] std::expected<StyleProfile, ProfileError> parseProfile(std::string_view text);
 
