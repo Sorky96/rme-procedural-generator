@@ -76,6 +76,7 @@ def main():
                 stdout=stdout,
                 stderr=stderr,
                 check=False,
+                timeout=1700,
             )
         report = (output / "stdout.log").read_bytes()
         sys.stdout.buffer.write(report)
@@ -97,7 +98,7 @@ def main():
             return 1
         print("G8_BLACKTEK_MATCH")
         return 0
-    except OSError as error:
+    except (OSError, subprocess.TimeoutExpired) as error:
         print(error, file=sys.stderr)
         return 1
 

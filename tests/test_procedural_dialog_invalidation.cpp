@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Private application-entry observer. Preview, editing and closing use native input.
+// Private application-entry observer. The observer dispatches Preview, text and close events.
 #include "app/main.h"
 #include "app/managers/version_manager.h"
 #include "editor/action_queue.h"
 #include "editor/editor.h"
-#include "procedural/adapter/snapshot_equal.h"
 #include "ui/dialogs/terrain_generator_dialog.h"
 #include "ui/gui.h"
 #include "ui/main_frame.h"
+#include "procedural/adapter/snapshot_equal.h"
 #include "procedural_focus_trace.h"
+#include "procedural_g1_dialog_driver.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -21,12 +22,16 @@
 #include <wx/timer.h>
 
 namespace {
-using Clock = std::chrono::steady_clock;
-const Position sentinelPosition(900, 900, 7);
+    using namespace procedural_g1_dialog_driver;
+    using Clock = std::chrono::steady_clock;
+    const Position sentinelPosition(900, 900, 7);
 
-void require(bool condition, const char* message) {
-	if (!condition) throw std::runtime_error(message);
-}
+    void require(bool condition, const char* message)
+    {
+        if (!condition) {
+            throw std::runtime_error(message);
+        }
+    }
 
 class InvalidationProbe final : public wxEvtHandler, public wxEventFilter {
 public:
@@ -46,36 +51,42 @@ public:
 		require(timer.Start(20), "Cannot start observer timer");
 		wxEvtHandler::AddFilter(this);
 		report << "INVALIDATION_FIXTURE_READY\n";
-	}
+        openGenerator();
+    }
 
-	~InvalidationProbe() override { wxEvtHandler::RemoveFilter(this); }
+    ~InvalidationProbe() override
+    {
+        wxEvtHandler::RemoveFilter(this);
+    }
 
-	int FilterEvent(wxEvent& event) override {
-		try {
-			auto* control = dynamic_cast<wxWindow*>(event.GetEventObject());
+    int FilterEvent(wxEvent& event) override
+    {
+        try {
+            auto* control = dynamic_cast<wxWindow*>(event.GetEventObject());
 			if (!control) return Event_Skip;
-			if (phase == Phase::Edit && event.GetEventType() == wxEVT_TEXT && control->GetName() == "terrain-seed" &&
-				status(control->GetParent()).StartsWith("Preparing preview")) {
-				editInFlight = true;
+            auto* dialog = dynamic_cast<TerrainGeneratorDialog*>(wxGetTopLevelParent(control));
+            if (phase == Phase::Edit && event.GetEventType() == wxEVT_TEXT && control->GetName() == "terrain-seed" && dialog
+                && previewRunning(*dialog)) {
+                editInFlight = true;
 				report << "INVALIDATION_EDIT_IN_FLIGHT\n";
-			}
-			if (phase == Phase::Close && event.GetEventType() == wxEVT_CLOSE_WINDOW &&
-				dynamic_cast<TerrainGeneratorDialog*>(control) && status(control).StartsWith("Preparing preview")) {
-				closeInFlight = true;
+            }
+            if (phase == Phase::Close && event.GetEventType() == wxEVT_CLOSE_WINDOW && dynamic_cast<TerrainGeneratorDialog*>(control)
+                && previewRunning(*control)) {
+                closeInFlight = true;
 				report << "INVALIDATION_CLOSE_IN_FLIGHT\n";
-			}
-			if (event.GetEventType() == wxEVT_BUTTON && control->GetName() == "terrain-preview") {
+            }
+            if (event.GetEventType() == wxEVT_BUTTON && control->GetName() == "terrain-preview") {
 				for (const auto* name : {"terrain-width", "terrain-height"}) {
 					auto* spin = dynamic_cast<wxSpinCtrl*>(wxWindow::FindWindowByName(name, control->GetParent()));
 					const int side = phase == Phase::Reopen ? 100 : 500;
 					require(spin && spin->GetValue() == side, "Unexpected Preview dimensions");
 				}
 			}
-		} catch (const std::exception& error) {
-			fail(error.what());
-		}
-		return Event_Skip;
-	}
+        } catch (const std::exception& error) {
+            fail(error.what());
+        }
+        return Event_Skip;
+    }
 
 private:
 	enum class Phase { Edit, WaitAfterEdit, Retry, CloseRetry, Close, WaitAfterClose, Reopen, Finish };
@@ -103,75 +114,99 @@ private:
 				editor->map.getChangeTracker().getGeneration() == revision && !editor->map.hasChanged() &&
 				editor->actionQueue->getSize() == 0, "Source or history changed");
 			require(rme::procedural::snapshotTilesEqual(editor->map.getTile(sentinelPosition), sentinel.get()), "Sentinel changed");
-			TerrainGeneratorDialog* dialog = nullptr;
-			for (auto* window : wxTopLevelWindows) {
-				if (auto* candidate = dynamic_cast<TerrainGeneratorDialog*>(window); candidate && candidate->IsShown()) {
-					dialog = candidate;
-					break;
-				}
-			}
-			const auto label = dialog ? status(dialog) : wxString{};
-			const auto now = Clock::now();
+            auto* dialog = activeDialog();
+            const auto label = dialog ? status(dialog) : wxString {};
+            const auto now = Clock::now();
 			switch (phase) {
 				case Phase::Edit:
-					if (editInFlight) {
-						require(dialog && label.StartsWith("Settings changed."), "Active edit did not invalidate Preview");
+                    if (dialog && !editInFlight) {
+                        setSide(*dialog, 500);
+                        click(*dialog, "terrain-preview");
+                        setSeed(*dialog, "1728");
+                        require(editInFlight, "Seed edit missed active Preview");
+                        return;
+                    }
+                    if (editInFlight) {
+                        require(dialog && label.StartsWith("Settings changed."), "Active edit did not invalidate Preview");
 						checkActions(dialog, false);
 						settleUntil = now + std::chrono::seconds(2);
 						phase = Phase::WaitAfterEdit;
-					}
-					break;
+                    }
+                    break;
 				case Phase::WaitAfterEdit:
 					require(dialog && label.StartsWith("Settings changed."), "Invalidated result resurfaced");
 					checkActions(dialog, false);
 					if (now >= settleUntil) {
 						phase = Phase::Retry;
 						report << "INVALIDATION_EDIT_PASS\n";
-					}
-					break;
+                        click(*dialog, "terrain-preview");
+                    }
+                    break;
 				case Phase::Retry:
-					if (label.StartsWith("Preview ready:")) {
-						require(label.Contains("250000 tiles") && label.Contains("(seed 1728)"), "Retry published a stale result");
-						checkActions(dialog, true);
+                    if (dialog && previewReady(*dialog)) {
+                        require(
+                            TerrainBenchmarkProbe::changedTiles(*dialog) == 250000 && label.Contains("; seed 1728,"),
+                            "Retry published a stale result"
+                        );
+                        checkActions(dialog, true);
 						phase = Phase::CloseRetry;
 						report << "INVALIDATION_EDIT_RETRY_PASS\n";
-					}
-					break;
+                        click(*dialog, "terrain-cancel");
+                    }
+                    break;
 				case Phase::CloseRetry:
 					if (!dialog) {
 						phase = Phase::Close;
 						report << "INVALIDATION_CLOSE_READY\n";
-					}
-					break;
+                        openGenerator();
+                    }
+                    break;
 				case Phase::Close:
-					if (closeInFlight) {
-						require(!dialog, "Closing during Preview left the dialog open");
+                    if (dialog && !closeInFlight) {
+                        setSide(*dialog, 500);
+                        click(*dialog, "terrain-preview");
+                        dialog->Close();
+                        require(closeInFlight, "Close missed active Preview");
+                        return;
+                    }
+                    if (closeInFlight) {
+                        require(!dialog, "Closing during Preview left the dialog open");
 						settleUntil = now + std::chrono::seconds(2);
 						phase = Phase::WaitAfterClose;
-					}
-					break;
+                    }
+                    break;
 				case Phase::WaitAfterClose:
 					require(!dialog, "Closed generator resurfaced");
 					if (now >= settleUntil) {
 						phase = Phase::Reopen;
 						report << "INVALIDATION_CLOSE_PASS\n";
-					}
-					break;
+                        openGenerator();
+                    }
+                    break;
 				case Phase::Reopen:
-					if (label.StartsWith("Preview ready:")) {
-						require(label.Contains("10000 tiles") && label.Contains("(seed 1729)"), "Reopened dialog published a stale result");
-						checkActions(dialog, true);
+                    if (dialog && !reopenStarted) {
+                        reopenStarted = true;
+                        click(*dialog, "terrain-preview");
+                        return;
+                    }
+                    if (dialog && previewReady(*dialog)) {
+                        require(
+                            TerrainBenchmarkProbe::changedTiles(*dialog) == 10000 && label.Contains("; seed 1729,"),
+                            "Reopened dialog published a stale result"
+                        );
+                        checkActions(dialog, true);
 						phase = Phase::Finish;
 						report << "INVALIDATION_REOPEN_PASS\n";
-					}
-					break;
+                        click(*dialog, "terrain-cancel");
+                    }
+                    break;
 				case Phase::Finish:
 					if (!dialog) {
 						timer.Stop();
 						report << "INVALIDATION_PASS\n";
-						// Leave normal application exit to the operator.
-					}
-					break;
+                        wxTheApp->CallAfter([] { g_gui.root->Close(); });
+                    }
+                    break;
 			}
 		} catch (const std::exception& error) {
 			fail(error.what());
@@ -187,6 +222,7 @@ private:
 	Clock::time_point settleUntil;
 	bool editInFlight = false;
 	bool closeInFlight = false;
+    bool reopenStarted = false;
 };
 
 class InvalidationProbeModule final : public wxModule {
@@ -201,8 +237,13 @@ public:
 private:
 	void idle(wxIdleEvent& event) {
 		event.Skip();
-		if (!g_gui.root || !wxApp::IsMainLoopRunning() || !g_gui.root->IsEnabled() || probe) return;
-		try {
+        if (dismissStartupWarningsDialog()) {
+            return;
+        }
+        if (!g_gui.root || !wxApp::IsMainLoopRunning() || !g_gui.root->IsEnabled() || probe) {
+            return;
+        }
+        try {
 			if (std::filesystem::is_regular_file(".g1-focus-trace")) {
 				trace = std::make_unique<ProceduralFocusTrace>();
 			}

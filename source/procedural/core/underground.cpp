@@ -615,10 +615,10 @@ std::expected<void, UndergroundError> placeFarCaveExits(
     const auto w = cave.region.width, h = cave.region.height;
     const auto n = cave.cells.size();
     constexpr int dx[] = {0, 0, 1, -1}, dy[] = {-1, 1, 0, 0};
-    const auto shift = [&](uint32_t i, int x, int y) -> std::optional<uint32_t> {
+    const auto shift = [&](uint32_t i, int x, int y) -> std::optional<size_t> {
         const auto xx = int64_t(i % w) + x, yy = int64_t(i / w) + y;
         if (xx < 2 || yy < 2 || xx >= int64_t(w) - 2 || yy >= int64_t(h) - 2) return {};
-        return uint32_t(yy * w + xx);
+        return size_t(yy * w + xx);
     };
     std::vector<uint8_t> reserved(n), poi(n), processed(n);
     for (const auto* cells : {&surface.doors, &surface.gaps, &surface.sites, &surface.fires})
@@ -632,12 +632,12 @@ std::expected<void, UndergroundError> placeFarCaveExits(
         return true;
     };
     for (const auto& e : exits.exits) if (!reserve(e)) return std::unexpected(UndergroundError::InvalidGrid);
-    const auto open = [&](uint32_t i) {
+    const auto open = [&](size_t i) {
         const auto k = surface.cells[i];
         return !poi[i] && (occupied.empty() || !occupied[i]) &&
             (k == SurfaceKind::Grass || k == SurfaceKind::Dirt || k == SurfaceKind::Path || k == SurfaceKind::Shore);
     };
-    const auto spaced = [&](uint32_t p) {
+    const auto spaced = [&](size_t p) {
         const auto distant = [&](uint32_t q) {
             return std::max(std::abs(int(p % w) - int(q % w)), std::abs(int(p / w) - int(q / w))) >= 12;
         };

@@ -61,9 +61,12 @@ The synchronous variant uses the same stages. Preparation tracks a single budget
 
 ## Reproduction
 
-```text
-rtk proxy <PY> docs/procedural/smoke/g1_run_dialog_probe.py local-data/procedural-smoke/NEW_RUN local-data/procedural-smoke/g0-reference-profile-20261030/data local-data/procedural-smoke/g0-reference-profile-20261030/config.toml --cancel-preview
-rtk proxy <PY> docs/procedural/smoke/g1_verify_dialog_probe.py local-data/procedural-smoke/NEW_RUN --cancel-preview
+```powershell
+$probeProfile = '<main-checkout>/local-data/procedural-smoke/suite-commit-20261118-090105/run'
+rtk proxy py -X utf8 docs/procedural/smoke/g1_run_dialog_probe.py local-data/procedural-smoke/NEW_RUN "$probeProfile/data" "$probeProfile/config.toml" --cancel-preview
+rtk proxy py -X utf8 docs/procedural/smoke/g1_verify_dialog_probe.py local-data/procedural-smoke/NEW_RUN --cancel-preview --current-only
 ```
 
-`<PY>` is `C:/Users/Sorky/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe -X utf8`. After creating the synthetic map, open Map → Generate terrain and set both dimensions to 500. Start Preview and press Cancel during preparation. When the cancellation message appears, set seed 1728 and run Preview → Validate → Cancel. In two subsequent dialogs, run full cycles with default seed 1729 and a 500×500 area. The observer records source and history state, GUI timer intervals, and the process working set and private commit. The comparison uses the [baseline measurement](G1_RESOURCES.md).
+Build RME first with `build_ninja.bat`. Replace `<main-checkout>` with the main worktree path from `git worktree list` and choose a fresh output name. The probe runs unattended and exits the private editor. A timeout kills that editor and retains the logs. The verifier checks this run and its inputs with `--current-only`, which requires no archived G1 runs.
+
+The observer sets a 500×500 area, starts Preview and dispatches Cancel while preparation is active. After the cancellation assertion it sets seed 1728 and runs Preview, Validate and Cancel. It runs two more completed cycles with seed 1729 in fresh dialogs. The observer still measures GUI timer intervals, working set and private commit.

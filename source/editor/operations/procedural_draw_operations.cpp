@@ -700,6 +700,7 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 	decorIds.erase(std::ranges::unique(decorIds).begin(), decorIds.end());
 	uint64_t decorPlacements = 0;
 	uint64_t placements = 0;
+    uint64_t doorRequests = 0;
 	// Surface leaves writable cells beside existing ground empty; every other cell must be placed.
     const auto keepClear = !cave && !upper && plan.config.algorithm == GenerationAlgorithm::Surface
         ? surfaceKeepClear(snapshot, profileNeedsEdgeClearance(plan.profile))
@@ -792,7 +793,12 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 			const auto wallDefinition = g_item_definitions.get(plan.walls[i]);
 			if (!wallDefinition || !wallDefinition.clientId() || wallDefinition.isMetaItem() || wallDefinition.isGroundTile()) co_return std::unexpected(PreviewError::InvalidItem);
 		}
-		if (!plan.doors.empty() && plan.doors[i] && (plan.walls.empty() || !plan.walls[i])) co_return std::unexpected(PreviewError::InvalidPlan);
+        if (!plan.doors.empty() && plan.doors[i]) {
+            if (plan.walls.empty() || !plan.walls[i]) {
+                co_return std::unexpected(PreviewError::InvalidPlan);
+            }
+            ++doorRequests;
+        }
 		if (!plan.wallStack.empty() && plan.wallStack[i] && (!plan.items[i] || plan.wallStack[i] > plan.profile.wallStacks.size() ||
 			!plan.profile.wallStacks[plan.wallStack[i] - 1].ppm || (!plan.walls.empty() && plan.walls[i]))) co_return std::unexpected(PreviewError::InvalidPlan);
 		if (!plan.structure.empty() && plan.structure[i]) {
@@ -870,6 +876,9 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 		peak = std::max(peak, used);
 		return true;
 	};
+    if (!cave && doorRequests && (!charge(doorRequests, sizeof(size_t)) || !charge(kSnapshotAllocationOverhead))) {
+        co_return std::unexpected(PreviewError::Limit);
+    }
 	// Grid and vector growth allowances cover the entire clipped context. Tile
 	// allowances deliberately include a plain ground even for absent halo tiles.
 	// This is a conservative owned-buffer estimate, not an allocator/RSS bound.
@@ -1057,29 +1066,98 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 			const auto& cell = plan.profile.structures[size_t(plan.structure[i] - 1) / 256].cells[size_t(plan.structure[i] - 1) % 256];
 			for (const uint16_t id : cell.items) if (id) tile->addItem(Item::Create(id));
 		}
-		// Doors replace the aligned wall piece with RME's own door logic; a wall brush without this kind of door for the
-		// piece that ended up there refuses the preview instead of leaving a closed wall.
-		if (doorType) {
-			DoorBrush doorBrush(*doorType);
-			for (size_t i = 0; i < plan.doors.size(); ++i) { if (i % 256 == 0 && Clock::now() >= deadline) { co_await std::suspend_always{}; deadline = Clock::now() + slice; }
-				if (!plan.doors[i]) continue;
-				const Position position(r.x + int(i % r.width), r.y + int(i / r.width), r.z);
-				auto* tile = result.buffer_->getTile(position);
-				if (!tile || !doorBrush.canDraw(result.buffer_.get(), position)) co_return std::unexpected(PreviewError::InvalidItem);
-				doorBrush.draw(result.buffer_.get(), tile, nullptr);
+        // Doors replace the aligned wall piece with RME's own door logic. A building entrance whose aligned piece has no
+        // door of this kind (the end or corner of an outline) stays an open gap, as it does without doors; a cave or
+        // dungeon door that does not fit refuses the preview instead of leaving a closed wall.
+        if (doorType) {
+            DoorBrush doorBrush(*doorType);
+            std::vector<size_t> gaps;
+            if (!cave) {
+                gaps.reserve(doorRequests);
+            }
+            for (size_t i = 0; i < plan.doors.size(); ++i) {
+                if (i % 256 == 0 && Clock::now() >= deadline) {
+                    co_await std::suspend_always {};
+                    deadline = Clock::now() + slice;
+                }
+                if (!plan.doors[i]) {
+                    continue;
+                }
+                const Position position(r.x + int(i % r.width), r.y + int(i / r.width), r.z);
+                auto* tile = result.buffer_->getTile(position);
+                if (!tile) {
+                    co_return std::unexpected(PreviewError::DoorPlacement);
+                }
+                if (!doorBrush.canDraw(result.buffer_.get(), position)) {
+                    if (cave) {
+                        co_return std::unexpected(PreviewError::DoorPlacement);
+                    }
+                    gaps.push_back(i);
+                }
+            }
+            for (const size_t i : gaps) {
+                if (Clock::now() >= deadline) {
+                    co_await std::suspend_always {};
+                    deadline = Clock::now() + slice;
+                }
+                auto* tile = result.buffer_->getTile(Position(r.x + int(i % r.width), r.y + int(i / r.width), r.z));
+                std::erase_if(tile->items, [](const auto& item) { return item->getWallBrush() != nullptr; });
+            }
+            for (const size_t i : gaps) {
+                if (Clock::now() >= deadline) {
+                    co_await std::suspend_always {};
+                    deadline = Clock::now() + slice;
+                }
+                for (const auto [dx, dy] : {std::pair {0, -1}, std::pair {-1, 0}, std::pair {1, 0}, std::pair {0, 1}}) {
+                    const int x = int(i % r.width) + dx, y = int(i / r.width) + dy;
+                    if (x < 0 || y < 0 || x >= int(r.width) || y >= int(r.height)) {
+                        continue;
+                    }
+                    const size_t neighbourIndex = size_t(y) * r.width + size_t(x);
+                    // Keep the alignment already chosen for adjacent doors.
+                    if (!input.mask[neighbourIndex] || input.protection[neighbourIndex] || !plan.walls[neighbourIndex]
+                        || plan.doors[neighbourIndex]) {
+                        continue;
+                    }
+                    auto* neighbour = result.buffer_->getTile(Position(r.x + x, r.y + y, r.z));
+                    if (neighbour && neighbour->getWall()
+                        && std::ranges::none_of(neighbour->items, [](const auto& item) { return item->isDoor() || item->isBrushDoor(); })) {
+                        WallBrush::doWalls(result.buffer_.get(), neighbour);
+                    }
+                }
+            }
+            auto gap = gaps.begin();
+            for (size_t i = 0; i < plan.doors.size(); ++i) {
+                if (i % 256 == 0 && Clock::now() >= deadline) {
+                    co_await std::suspend_always {};
+                    deadline = Clock::now() + slice;
+                }
+                if (!plan.doors[i]) {
+                    continue;
+                }
+                if (gap != gaps.end() && *gap == i) {
+                    ++gap;
+                    continue;
+                }
+                auto* tile = result.buffer_->getTile(Position(r.x + int(i % r.width), r.y + int(i / r.width), r.z));
+                doorBrush.draw(result.buffer_.get(), tile, nullptr);
                 if (cave) {
                     // DoorBrush follows the editor's lock preference. Generated cave and dungeon
                     // doors always use the client's closed, unlocked normal variant of their wall brush.
                     const auto resolved = resolveCaveDoorBrush(plan.caveFloor[i] >= 3 ? plan.profile.dungeonWall : plan.profile.caveDoor);
                     auto* door = tile->getWall();
-                    if (!resolved || !door || !door->isBrushDoor()) co_return std::unexpected(PreviewError::InvalidItem);
+                    if (!resolved || !door || !door->isBrushDoor()) {
+                        co_return std::unexpected(PreviewError::InvalidItem);
+                    }
                     const auto alignment = door->getWallAlignment();
-                    if (alignment != WALL_HORIZONTAL && alignment != WALL_VERTICAL) co_return std::unexpected(PreviewError::InvalidItem);
+                    if (alignment != WALL_HORIZONTAL && alignment != WALL_VERTICAL) {
+                        co_return std::unexpected(PreviewError::DoorPlacement);
+                    }
                     door->setID(alignment == WALL_HORIZONTAL ? resolved->horizontal : resolved->vertical);
                 }
-			}
-		}
-		// Classify actual values, ignoring only derived caches. Even a border on
+            }
+        }
+        // Classify actual values, ignoring only derived caches. Even a border on
 		// an unselected neighbour rejects the whole candidate; never clip it away.
 		for (uint32_t y = 0; y < c.height; ++y) {
 			if (Clock::now() >= deadline) {

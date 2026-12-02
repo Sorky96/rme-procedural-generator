@@ -111,16 +111,20 @@ std::vector<uint32_t> openingsOf(const SurfaceGrid& grid) {
 	return openings;
 }
 
-std::optional<uint32_t> fixedStartOf(const WalkableLabels& labels, uint32_t widthIn, uint32_t heightIn) {
-	const int64_t width = widthIn, height = heightIn;
-	std::optional<uint32_t> start;
+std::optional<size_t> fixedStartOf(const WalkableLabels& labels, uint32_t widthIn, uint32_t heightIn)
+{
+    const int64_t width = widthIn, height = heightIn;
+    std::optional<size_t> start;
 	int64_t bestDistance = 0;
 	for (size_t i = 0; i < labels.label.size(); ++i) {
 		if (!labels.label[i]) continue;
 		const int64_t dx = 2 * int64_t(i % size_t(width)) - (width - 1), dy = 2 * int64_t(i / size_t(width)) - (height - 1);
 		const int64_t distance = dx * dx + dy * dy;
-		if (!start || distance < bestDistance) { start = uint32_t(i); bestDistance = distance; }
-	}
+        if (!start || distance < bestDistance) {
+            start = i;
+            bestDistance = distance;
+        }
+    }
 	return start;
 }
 
@@ -225,8 +229,11 @@ std::expected<PoiReport, ReachabilityError> poiReachabilityOf(const SurfaceGrid&
 	PoiReport report;
 	for (size_t id = 1; id < labels->sizes.size(); ++id) report.walkable += labels->sizes[id];
 
-	if (const auto start = fixedStartOf(*labels, grid.region.width, grid.region.height)) { report.hasStart = true; report.start = *start; }
-	if (!report.hasStart) {
+    if (const auto start = fixedStartOf(*labels, grid.region.width, grid.region.height)) {
+        report.hasStart = true;
+        report.start = static_cast<uint32_t>(*start);
+    }
+    if (!report.hasStart) {
 		report.entrances = uint32_t(grid.doors.size());
 		report.sites = uint32_t(grid.sites.size());
 		return report;
@@ -327,10 +334,10 @@ std::expected<LevelPlan, ReachabilityError> levelPlanOf(
 	const auto matches = [&](const GenerationRegion& r, int z) {
 		auto expected = surface.region; expected.z = z; return expected == r;
 	};
-	const auto shifted = [&](uint32_t cell, int dx, int dy) -> std::optional<uint32_t> {
+	const auto shifted = [&](uint32_t cell, int dx, int dy) -> std::optional<size_t> {
 		const int64_t x = int64_t(cell % w) + dx, y = int64_t(cell / w) + dy;
 		if (cell >= n || x < 0 || y < 0 || x >= w || y >= surface.region.height) return {};
-		return uint32_t(y * w + x);
+		return size_t(y * w + x);
 	};
 	constexpr int dx[] = {0, 0, 1, -1}, dy[] = {-1, 1, 0, 0};
 	if (cave) {
@@ -351,7 +358,7 @@ std::expected<LevelPlan, ReachabilityError> levelPlanOf(
                 p.edges.push_back({{0, entry}, {1, entry}});
                 p.pois.push_back({LevelPoiKind::CaveEntrance, {0, entry}});
             }
-			p.edges.push_back({{1, e.cell}, {0, *arrival}});
+			p.edges.push_back({{1, e.cell}, {0, static_cast<uint32_t>(*arrival)}});
 			p.pois.push_back({LevelPoiKind::CaveExit, {1, e.cell}});
 		}
         for (const auto& c : cave->corridors) {
@@ -489,8 +496,11 @@ std::expected<LevelReachabilityReport, ReachabilityError> levelReachabilityOf(
 		if (y) visit(i - p.region.width);
 		if (y + 1 < p.region.height) visit(i + p.region.width);
 	};
-	if (r.start) { r.reached[*r.start] = 1; q.push_back(*r.start); }
-	for (size_t h = 0; h < q.size(); ++h) {
+    if (r.start) {
+        r.reached[*r.start] = 1;
+        q.push_back(static_cast<uint32_t>(*r.start));
+    }
+    for (size_t h = 0; h < q.size(); ++h) {
 		if (h % 4096 == 0 && stop.stop_requested()) return std::unexpected(ReachabilityError::Cancelled);
 		const auto visit = [&](uint32_t i) { if (r.walkable[i] && !r.reached[i]) { r.reached[i] = 1; q.push_back(i); } };
 		adjacent(q[h], visit);

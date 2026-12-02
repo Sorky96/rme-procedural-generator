@@ -1,11 +1,8 @@
-"""Run a NEW private normal-entry RME observer; native UI commands are manual/computer-use.
+"""Run a private normal-entry RME dialog probe.
 
-No source map files are opened. Curated assets and public menu config are copied to private output.
-Sequence: invalid seed, Preview, Validate, change seed to1728, restore1729/Preview, Cancel;
-reopen from Map menu, Preview, Place, then real GUI Undo and Redo. The observer exits normally.
---roundtrip --roundtrip-side 100|500 --roundtrip-timing: Preview/Validate, then the dialog's Place button,
-Edit > Undo, Edit > Redo and File > Save from the menu bar (not the toolbar); close RME manually after
-ROUNDTRIP_TIMING_PASS. Writes run/roundtrip-timing.csv with one row per operation.
+Matrix, round-trip, refusals, resources and invalidation drive the editor from
+inside the probe and close it automatically. With no mode, the original
+100x100 dialog observer still requires an operator.
 """
 import argparse
 import hashlib
@@ -16,6 +13,8 @@ import re
 import shutil
 import subprocess
 import sys
+
+from g1_probe_process import build_probe, read_report, wait_for_probe
 
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--matrix',action='store_true',help='500x500, selected holes, input and stale Place refusals')
@@ -57,7 +56,9 @@ sources=[repo/name for name in ('source/ui/dialogs/terrain_generator_dialog.h',
     'source/ui/dialogs/terrain_generator_dialog.cpp','source/ui/main_menubar.h',
     'source/ui/main_menubar.cpp','source/ui/menubar/menubar_action_manager.cpp',
     'source/procedural/CMakeLists.txt','data/menubar.xml','tests/test_procedural_dialog.cpp',
-    'docs/procedural/smoke/g1_run_dialog_probe.py','docs/procedural/smoke/g1_build_input_probe.py')]
+    'docs/procedural/smoke/g1_run_dialog_probe.py','docs/procedural/smoke/g1_build_input_probe.py',
+    'docs/procedural/smoke/g1_probe_process.py','tests/procedural_g1_dialog_driver.h',
+    'tests/procedural_gui_probe.h','tests/procedural_probe_warnings.h')]
 probe=repo/'tests'/('test_procedural_dialog_invalidation.cpp' if args.invalidation else
     'test_procedural_dialog_roundtrip.cpp' if args.roundtrip else
     'test_procedural_dialog_refusals.cpp' if args.refusals else
@@ -72,7 +73,7 @@ build_command=[sys.executable,str(Path(__file__).with_name('g1_build_input_probe
     str(args.output),'--source',str(probe),'--application-entry']
 if args.focus_trace:
     build_command.append('--symbols')
-subprocess.run(build_command,cwd=repo,check=True)
+build_probe(build_command,repo,args.output)
 run=args.output/'run';data=run/'data';data.mkdir(parents=True)
 source_files=[args.profile_data/'clients.toml',args.profile_data/'menubar.xml',args.config,repo/'data/menubar.xml']
 source_files += [p for p in (args.profile_data/'1098').rglob('*') if p.is_file()]
@@ -120,8 +121,8 @@ startup=subprocess.STARTUPINFO();startup.dwFlags|=subprocess.STARTF_USESHOWWINDO
 with (args.output/'stdout.log').open('w',encoding='utf-8') as out,(args.output/'stderr.log').open('w',encoding='utf-8') as err:
     process=subprocess.Popen([str(args.output/'snapshot_probe.exe')],cwd=run,env=env,stdout=out,stderr=err,startupinfo=startup)
     (args.output/'probe-pid.txt').write_text(str(process.pid))
-    code=process.wait(timeout=1800 if args.matrix or args.resources else 900)  # Timeout leaves this SAME private child.
-report=(run/'dialog-probe.log').read_text(encoding='utf-8')
+    code=wait_for_probe(process,1800 if args.matrix or args.resources else 900,args.output)
+report=read_report(run/'dialog-probe.log',code)
 markers=['DIALOG_FIXTURE_READY','DIALOG_INVALID_SEED_PASS','DIALOG_PREVIEW_PASS','DIALOG_VALIDATE_PASS',
     'DIALOG_INPUT_INVALIDATION_PASS','DIALOG_CANCEL_PASS','DIALOG_GUI_COMMIT_PASS','DIALOG_GUI_UNDO_PASS',
     'DIALOG_GUI_REDO_PASS','DIALOG_PASS']
@@ -227,4 +228,5 @@ if args.invalidation:
     result['scope']='Native edit and window close during Preview, plus retry and reopening'
 (args.output/'verification.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
 print(json.dumps({key:value for key,value in result.items() if key not in ('source_assets','sources')},indent=2))
-sys.exit(0 if passed else 1)
+if not passed:
+    raise SystemExit(f'Dialog probe failed (RME exit {code}). See {args.output / "verification.json"} and stderr.log.')

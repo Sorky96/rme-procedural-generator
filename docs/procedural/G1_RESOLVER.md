@@ -25,3 +25,14 @@ Current run after the fix and revision integration **PASS, normal exit 0, empty 
 Canonical post-integration build passed 0 with 178 steps: `g1-resolver-revision-canonical-20261102.log`. Resolver-only time was 0.2923 ms / 10,000 positions and 6.7105 ms / 250,000 positions. Fingerprints were 15173774556512220455 and 2039901658534265928. This is not a full generator runtime/memory result or a speed claim. The test started and normally closed RME. Only its startup warning dialog was closed through computer use. No visual review of generated terrain was performed because this package does not draw maps. Claude's separate worktree was retained. The application marked it primary and refused archival. The source checkout is not a managed worktree, so attach was also refused. It was not removed manually.
 
 Still unimplemented: tile/halo snapshot and result binding, DrawOperations placement/border sandbox, complete concrete-diff control, full budget/peak, stale map/selection/relevant-asset validation before commit, atomic commit and its failures, separate Undo/Redo, dialog, and full E2E/round-trip. Do not count placement-ID-only tests as the G1 gate. Do not start G2.
+
+## Reproduction
+
+Build RME first with `build_ninja.bat`. Replace `<main-checkout>` with the main worktree path from `git worktree list` and choose a fresh output name.
+
+```powershell
+$probeProfile = '<main-checkout>/local-data/procedural-smoke/suite-commit-20261118-090105/run'
+rtk proxy py -X utf8 docs/procedural/smoke/g1_run_resolver_probe.py local-data/procedural-smoke/NEW_RUN "$probeProfile/data" "$probeProfile/config.toml"
+```
+
+The observer dismisses the startup Warnings dialog so the main frame can become enabled and the resolver checks can start. The asset-revision fixture budgets for the current plan type. The size checks still test both the exact byte limit and a one-byte-short budget. It closes the private editor on success. A timeout kills that editor and retains the logs.

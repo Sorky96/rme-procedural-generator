@@ -14,9 +14,12 @@ The first seed edit in this process lacked confirmation of the “Preparing prev
 
 ## Reproduction
 
-```text
-rtk proxy <PY> docs/procedural/smoke/g1_run_dialog_probe.py local-data/procedural-smoke/NEW_RUN local-data/procedural-smoke/g0-reference-profile-20261030/data local-data/procedural-smoke/g0-reference-profile-20261030/config.toml --invalidation
-rtk proxy <PY> docs/procedural/smoke/g1_verify_dialog_probe.py local-data/procedural-smoke/NEW_RUN --invalidation
+```powershell
+$probeProfile = '<main-checkout>/local-data/procedural-smoke/suite-commit-20261118-090105/run'
+rtk proxy py -X utf8 docs/procedural/smoke/g1_run_dialog_probe.py local-data/procedural-smoke/NEW_RUN "$probeProfile/data" "$probeProfile/config.toml" --invalidation
+rtk proxy py -X utf8 docs/procedural/smoke/g1_verify_dialog_probe.py local-data/procedural-smoke/NEW_RUN --invalidation --current-only
 ```
 
-`<PY>` is `C:/Users/Sorky/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe -X utf8`. After `INVALIDATION_FIXTURE_READY`, open Map → Generate terrain, set a 500×500 area, start Preview, and quickly change the seed from 1729 to 1728. After `INVALIDATION_EDIT_PASS`, run Preview again. After `INVALIDATION_EDIT_RETRY_PASS`, close and reopen the dialog. Set 500×500, start Preview, and close the window with Alt+F4 while it runs. After `INVALIDATION_CLOSE_PASS`, open a new dialog and run Preview with the defaults. Close the dialog, then close the private application after `INVALIDATION_PASS`.
+Build RME first with `build_ninja.bat`. Replace `<main-checkout>` with the main worktree path from `git worktree list` and choose a fresh output name. The probe runs unattended and exits the private editor. A timeout kills that editor and retains the logs. The verifier checks this run and its inputs with `--current-only`, which requires no archived G1 runs.
+
+The observer starts a 500×500 Preview and sends the seed change to 1728 through the text control. It checks the retry, opens a fresh dialog and closes it during another 500×500 Preview. It calls the window's Close handler in place of Alt+F4. It then opens a third dialog and checks the default 100×100 Preview.

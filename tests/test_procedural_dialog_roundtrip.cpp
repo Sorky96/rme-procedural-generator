@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Private application-entry probe. All commands after baseline creation come from the operator.
+// Private application-entry probe. The observer sends production dialog and menu commands.
 // Timing mode: the sampler thread reads only this process' memory counters, never RME/GUI objects.
 #include "app/main.h"
 #include "app/managers/version_manager.h"
@@ -9,13 +9,14 @@
 #include "editor/action_queue.h"
 #include "editor/editor.h"
 #include "editor/persistence/editor_persistence.h"
-#include "procedural/adapter/snapshot_equal.h"
-#include "procedural_focus_trace.h"
-#include "procedural/adapter/terrain_preparation.h"
 #include "ui/gui.h"
 #include "ui/gui_ids.h"
 #include "ui/main_frame.h"
 #include "ui/main_menubar.h"
+#include "procedural/adapter/snapshot_equal.h"
+#include "procedural/adapter/terrain_preparation.h"
+#include "procedural_focus_trace.h"
+#include "procedural_g1_dialog_driver.h"
 
 #include <wx/eventfilter.h>
 #include <wx/module.h>
@@ -39,6 +40,7 @@
 namespace {
 namespace fs = std::filesystem;
 using namespace rme::procedural;
+using namespace procedural_g1_dialog_driver;
 using Clock = std::chrono::steady_clock;
 const fs::path target = "generated/terrain.otbm";
 constexpr size_t fixtureTiles = 5;
@@ -103,9 +105,11 @@ public:
 		if (timing) startTiming();
 		require(timer.Start(timing ? observerTickMs : 100), "Cannot start round-trip observer");
 		report << "ROUNDTRIP_FIXTURE_READY\n";
-	}
-	~RoundtripProbe() override {
-		timer.Stop();
+        openGenerator();
+    }
+    ~RoundtripProbe() override
+    {
+        timer.Stop();
 		if (timing) wxEvtHandler::RemoveFilter(this);
 	}
 
@@ -342,22 +346,88 @@ private:
 			checkCounts(map, true);
 			report << "ROUNDTRIP_SAVED\n";
 		}
-		if (++phase < int(timedOperations.size())) return;
-		timingDone = true;
-		timer.Stop();
+        if (++phase < int(timedOperations.size())) {
+            driveMenu();
+            return;
+        }
+        timingDone = true;
+        timer.Stop();
 		sampler.request_stop();
 		csv.close();
 		report << "ROUNDTRIP_TIMING_PASS\n";
-		// No reopening in timing mode. The operator closes the application normally.
-	}
+        wxTheApp->CallAfter([] { g_gui.root->Close(); });
+    }
 
-	void tick(wxTimerEvent&) {
-		try {
-			if (timing) {
-				if (!timingDone) tickTiming();
-				return;
-			}
-			// LoadMap can pump timer events while its modal import prompt is open.
+    void drivePlace(TerrainGeneratorDialog& dialog)
+    {
+        auto& status = field<wxWindow>(dialog, "terrain-status");
+        if (!previewStarted) {
+            previewStarted = true;
+            setSide(dialog, int(side));
+            click(dialog, "terrain-preview");
+        } else if (previewReady(dialog)) {
+            click(dialog, "terrain-validate");
+            require(status.GetLabel().StartsWith("Preview validated."), "Round-trip Preview did not validate");
+            click(dialog, "terrain-place");
+            require(!dialog.IsShown(), "Round-trip Place did not close the dialog");
+        }
+    }
+
+    void driveMenu() const
+    {
+        constexpr std::array actions {MenuBar::UNDO, MenuBar::REDO, MenuBar::SAVE, MenuBar::CLOSE};
+        menu(actions.at(phase - 1));
+    }
+
+    void reopen()
+    {
+        // The filename is known, so enter the normal load path after the file-picker step.
+        // wxMessageDialog uses a native Windows dialog: answer No only to this thread's
+        // creature import prompt, even while LoadMap is in the nested native message loop.
+        class DeclineCreatureImport final : public wxTimer {
+            void Notify() override
+            {
+                EnumThreadWindows(
+                    GetCurrentThreadId(),
+                    [](HWND window, LPARAM) -> BOOL {
+                        wchar_t title[64] {};
+                        GetWindowTextW(window, title, std::size(title));
+                        if (std::wstring_view(title) == L"Missing creatures") {
+                            if (auto button = GetDlgItem(window, IDNO)) {
+                                PostMessageW(window, WM_COMMAND, MAKEWPARAM(IDNO, BN_CLICKED), reinterpret_cast<LPARAM>(button));
+                            } else {
+                                // The SDK hides TDM_CLICK_BUTTON at RME's Windows target level.
+                                constexpr UINT taskDialogClickButton = WM_USER + 102;
+                                PostMessageW(window, taskDialogClickButton, IDNO, 0);
+                            }
+                        }
+                        return TRUE;
+                    },
+                    0
+                );
+            }
+        } decline;
+        require(decline.Start(observerTickMs), "Cannot start creature prompt observer");
+        require(g_gui.LoadMap(FileName(wxString(fs::absolute(target).wstring()))), "Cannot reopen generated map");
+    }
+
+    void tick(wxTimerEvent&)
+    {
+        try {
+            if (auto* dialog = activeDialog()) {
+                if (timing) {
+                    tickTiming();
+                }
+                drivePlace(*dialog);
+                return;
+            }
+            if (timing) {
+                if (!timingDone) {
+                    tickTiming();
+                }
+                return;
+            }
+            // LoadMap can pump timer events while its modal import prompt is open.
 			// Wait for the frame to be interactive before observing a reopened map.
 			if (!g_gui.root->IsEnabled()) return;
 			auto* editor = g_gui.GetCurrentEditor();
@@ -365,44 +435,54 @@ private:
 				if (editor && editor->map.getGeneration() == sourceGeneration) return;
 				++phase;
 				report << "ROUNDTRIP_CLOSED\n";
-			}
-			if (!editor) return;
-			auto& map = editor->map;
+                reopen();
+                return;
+            }
+            if (!editor) {
+                return;
+            }
+            auto& map = editor->map;
 			auto& history = *editor->actionQueue;
 			if (phase == 0 && history.canUndo()) {
 				require(history.getSize() == 1 && map.hasChanged(), "Place is not one dirty action");
 				checkTerrain(map, true);
 				++phase;
 				report << "ROUNDTRIP_PLACE_PASS\n";
-			} else if (phase == 1 && history.canRedo()) {
-				require(!history.canUndo() && history.getSize() == 1, "Unexpected history after Undo");
+                driveMenu();
+            } else if (phase == 1 && history.canRedo()) {
+                require(!history.canUndo() && history.getSize() == 1, "Unexpected history after Undo");
 				checkTerrain(map, false);
 				++phase;
 				report << "ROUNDTRIP_UNDO_PASS\n";
-			} else if (phase == 2 && history.canUndo()) {
-				require(history.getSize() == 1 && !history.canRedo(), "Unexpected history after Redo");
+                driveMenu();
+            } else if (phase == 2 && history.canUndo()) {
+                require(history.getSize() == 1 && !history.canRedo(), "Unexpected history after Redo");
 				checkTerrain(map, true);
 				++phase;
 				report << "ROUNDTRIP_REDO_PASS\n";
-			} else if (phase == 3 && !map.hasChanged()) {
-				checkTerrain(map, true);
+                driveMenu();
+            } else if (phase == 3 && !map.hasChanged()) {
+                checkTerrain(map, true);
 				++phase;
 				report << "ROUNDTRIP_SAVED\n";
-			} else if (phase == 5 && map.getGeneration() != sourceGeneration && map.getTileCount() > fixtureTiles) {
-				require(map.getVersion().otbm == MAP_OTBM_5 && !map.hasChanged() && history.getSize() == 0,
-					"Reopened map version, dirty state or history unexpected");
-				checkTerrain(map, true);
-				timer.Stop();
-				report << "ROUNDTRIP_REOPEN_PASS\nROUNDTRIP_PASS\n";
-				// Leave the reopened map visible. The operator closes the application normally.
-			}
-		} catch (const std::exception& error) {
+                driveMenu();
+            } else if (phase == 5 && map.getGeneration() != sourceGeneration && map.getTileCount() > fixtureTiles) {
+                require(
+                    map.getVersion().otbm == MAP_OTBM_5 && !map.hasChanged() && history.getSize() == 0,
+                    "Reopened map version, dirty state or history unexpected"
+                );
+                checkTerrain(map, true);
+                timer.Stop();
+                report << "ROUNDTRIP_REOPEN_PASS\nROUNDTRIP_PASS\n";
+                wxTheApp->CallAfter([] { g_gui.root->Close(); });
+            }
+        } catch (const std::exception& error) {
 			report << "FAILED\t" << error.what() << '\n';
 			std::_Exit(8);
 		}
-	}
+    }
 
-	wxTimer timer;
+    wxTimer timer;
 	std::ofstream report;
 	const uint32_t side;
 	const bool timing;
@@ -418,8 +498,9 @@ private:
 	int phase = 0;
 	std::ofstream csv;
 	bool timingDone = false;
-	Clock::time_point lastTick;
-	std::mutex metricsMutex;
+    bool previewStarted = false;
+    Clock::time_point lastTick;
+    std::mutex metricsMutex;
 	Measurement metrics;
 	bool active = false;
 	std::atomic<bool> samplerFailed = false;
@@ -440,8 +521,13 @@ private:
 	void idle(wxIdleEvent& event) {
 		event.Skip();
 		if (!trace && fs::is_regular_file(".g1-focus-trace")) trace = std::make_unique<ProceduralFocusTrace>();
-		if (!g_gui.root || !wxApp::IsMainLoopRunning() || !g_gui.root->IsEnabled() || probe) return;
-		try {
+        if (dismissStartupWarningsDialog()) {
+            return;
+        }
+        if (!g_gui.root || !wxApp::IsMainLoopRunning() || !g_gui.root->IsEnabled() || probe) {
+            return;
+        }
+        try {
 			probe = std::make_unique<RoundtripProbe>();
 		} catch (const std::exception& error) {
 			std::ofstream("dialog-probe.log", std::ios::app) << "FAILED\t" << error.what() << '\n';

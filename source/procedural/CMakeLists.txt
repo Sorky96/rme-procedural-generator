@@ -10,6 +10,10 @@ target_sources(rme PRIVATE adapter/open_map_learning.cpp adapter/decor_source.cp
 add_executable(test_procedural_style_learning ${PROJECT_SOURCE_DIR}/tests/test_procedural_style_learning.cpp)
 target_link_libraries(test_procedural_style_learning PRIVATE rme_procedural_core)
 add_test(NAME test_procedural_style_learning COMMAND test_procedural_style_learning "${PROJECT_SOURCE_DIR}/scratchpad/style-learning-tests")
+add_test(NAME test_procedural_learned_determinism
+    COMMAND "${CMAKE_COMMAND}" "-DPROBE=$<TARGET_FILE:test_procedural_style_learning>"
+        "-DPROFILE=${CMAKE_CURRENT_BINARY_DIR}/learned-determinism/fixture.profile"
+        -P "${PROJECT_SOURCE_DIR}/tests/procedural_learned_determinism.cmake")
 target_link_libraries(rme_procedural_core PRIVATE nlohmann_json::nlohmann_json)
 add_executable(test_procedural_style_history ${PROJECT_SOURCE_DIR}/tests/test_procedural_style_history.cpp)
 target_link_libraries(test_procedural_style_history PRIVATE rme_procedural_core)
@@ -170,7 +174,8 @@ add_test(NAME test_procedural_terrain_report COMMAND test_procedural_terrain_rep
 
 add_executable(test_procedural_terrain_preset ${PROJECT_SOURCE_DIR}/tests/test_procedural_terrain_preset.cpp)
 target_link_libraries(test_procedural_terrain_preset PRIVATE rme_procedural_core)
-add_test(NAME test_procedural_terrain_preset COMMAND test_procedural_terrain_preset)
+add_test(NAME test_procedural_terrain_preset
+    COMMAND test_procedural_terrain_preset "${PROJECT_SOURCE_DIR}/data/procedural/samples/presets")
 
 add_executable(test_procedural_robustness ${PROJECT_SOURCE_DIR}/tests/test_procedural_robustness.cpp)
 target_link_libraries(test_procedural_robustness PRIVATE rme_procedural_core)
@@ -183,3 +188,18 @@ add_test(NAME test_procedural_preview_viewport COMMAND test_procedural_preview_v
 add_executable(test_procedural_ci_smoke ${PROJECT_SOURCE_DIR}/tests/test_procedural_ci_smoke.cpp)
 target_link_libraries(test_procedural_ci_smoke PRIVATE rme_procedural_core)
 add_test(NAME test_procedural_ci_smoke COMMAND test_procedural_ci_smoke)
+
+# These checks read the source and Markdown directly and need no compiled target.
+find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    set(procedural_docs_python "${Python3_EXECUTABLE}")
+elseif(WIN32)
+    set(procedural_docs_python py)
+else()
+    set(procedural_docs_python python3)
+endif()
+foreach(check IN ITEMS formats configuration troubleshooting extending architecture)
+    add_test(NAME test_procedural_docs_${check}
+        COMMAND "${procedural_docs_python}" -I
+            "${PROJECT_SOURCE_DIR}/docs/procedural/smoke/check_reference_docs.py" "${check}")
+endforeach()

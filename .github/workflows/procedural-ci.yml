@@ -67,7 +67,10 @@ jobs:
         run: |
           $listing = ctest --test-dir build-ninja -R $env:PROCEDURAL_TEST_PATTERN --show-only=json-v1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $targets = ($listing | Out-String | ConvertFrom-Json).tests.name
+          # The documentation checks and learned determinism runner have no same-named build targets.
+          $targets = ($listing | Out-String | ConvertFrom-Json).tests.name | Where-Object {
+            $_ -notlike 'test_procedural_docs_*' -and $_ -ne 'test_procedural_learned_determinism'
+          }
           if (!$targets) { throw 'No procedural core test targets were registered' }
           cmake --build build-ninja --parallel --target rme @targets
 

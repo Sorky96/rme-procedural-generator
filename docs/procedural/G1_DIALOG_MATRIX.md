@@ -12,7 +12,6 @@ Canonical `build_ninja.bat` passed. Older selection-only verifier halted on hist
 
 Verification update. For runner run with `--selection-only` use `g1_verify_dialog_probe.py OUTPUT --protected-selection`. This mode checks manifests and hashes of current build and order of protection markers for UID 32101 and old selection refusal. On existing run recorded **PASS_G1_GUI_PROTECTED_SELECTION_ONLY** in `current-verification.json`. Trials on copies rejected missing marker, wrong UID, duplicate marker, and changed probe EXE.
 
-
 ## Effect
 
 Real GUI handled Preview/Validate/Place and one Undo/Redo each for **250,000 tiles**. Second case used five empty selected fields without selected flags in 4×4 area with holes. Place changed only those five fields; Undo restored original tile objects and exact membership, Redo reproduced concrete result with no hole or protected sentinel change. Verifier compares full context, including halo, against independently prepared result.
@@ -60,12 +59,15 @@ At private probe link two C4723 warnings in wxWidgets header `gdiimage.h:117–1
 
 ## Reproduction
 
-```text
-rtk proxy <PY> docs/procedural/smoke/g1_run_dialog_probe.py local-data/procedural-smoke/NEW_RUN local-data/procedural-smoke/g0-reference-profile-20261030/data local-data/procedural-smoke/g0-reference-profile-20261030/config.toml --matrix
-rtk proxy <PY> docs/procedural/smoke/g1_verify_dialog_probe.py local-data/procedural-smoke/NEW_RUN --matrix
+```powershell
+$probeProfile = '<main-checkout>/local-data/procedural-smoke/suite-commit-20261118-090105/run'
+rtk proxy py -X utf8 docs/procedural/smoke/g1_run_dialog_probe.py local-data/procedural-smoke/NEW_RUN "$probeProfile/data" "$probeProfile/config.toml" --matrix
+rtk proxy py -X utf8 docs/procedural/smoke/g1_verify_dialog_probe.py local-data/procedural-smoke/NEW_RUN --matrix --current-only
 ```
 
-`<PY>` = `C:/Users/Sorky/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe -X utf8`. Runner does not click itself. In first dialog execute four input refusals, then set (100,100,7), 500×500, seed 1729, weights 3/2/1, and default brushes. Real validation, Place, Undo, and Redo required. With 40 MiB profile must document refusal, close dialog, raise limit in private Preferences to 512 MiB, and retry. After `MATRIX_SELECTION_READY` open new dialog, Current selection, seed 1729, weights 1/0/0. Preview → Validate → after injection marker Place (refusal) → Preview → Validate → Place → Undo → Redo. Observer exits application normally. Timeout leaves same process for inspection.
+Build RME first with `build_ninja.bat`. Replace `<main-checkout>` with the main worktree path from `git worktree list` and choose a fresh output name. The probe runs unattended and exits the private editor. A timeout kills that editor and retains the logs. The verifier checks this run and its inputs with `--current-only`, which requires no archived G1 runs.
+
+The observer opens the production generator menu and dispatches Preview, Validate, Place, Undo and Redo. It runs the four input refusals and the sparse selection's stale Place refusal before checking both history round-trips. The read-only brush list receives a synthetic invalid entry to exercise the resolver error. The observer changes the private Undo setting from 40 to 512 MiB directly, in place of opening Preferences.
 
 ## Open G1
 

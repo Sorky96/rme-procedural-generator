@@ -102,7 +102,7 @@ private:
     };
     std::vector<Candidate> candidates_;
     std::optional<Request> series_request_;
-    std::optional<uint32_t> selected_candidate_, recommended_candidate_;
+    std::optional<size_t> selected_candidate_, recommended_candidate_;
     uint32_t candidate_count_ = 1;
     uint64_t series_revision_ = 0, series_assets_ = 0, working_bytes_ = 0;
     bool collecting_ = false, updating_candidates_ = false;
@@ -173,7 +173,7 @@ private:
     std::vector<uint32_t> compare_entries_; // candidate index of choice entry i + 1
     bool compare_reduced_ = false;
     [[nodiscard]] rme::procedural::PreviewArea PreviewAreaSize() const;
-    [[nodiscard]] std::optional<uint32_t> ComparedCandidate() const;
+    [[nodiscard]] std::optional<size_t> ComparedCandidate() const;
     // Pane i of the panel (0 alone; 0 left and 1 right when comparing) and its rectangle.
     [[nodiscard]] std::vector<wxRect> PreviewPanes() const;
     [[nodiscard]] std::optional<size_t> PaneAt(wxPoint point) const;

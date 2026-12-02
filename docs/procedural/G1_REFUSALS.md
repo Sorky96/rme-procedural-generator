@@ -25,14 +25,17 @@ Canonical `build_ninja.bat` passed. Ninja reported `no work to do`, and the prod
 
 Scope covers Preview refusals and returning to a ready preview. Real network sessions, other allocation-failure sites, repeated Place/Undo/Redo, and generator OTBM save/reopen with companions remain separate. Full **G1 IN PROGRESS**.
 
-## Odtworzenie
+## Reproduction
 
-```text
-rtk proxy <PY> docs/procedural/smoke/g1_run_dialog_probe.py local-data/procedural-smoke/NEW_RUN local-data/procedural-smoke/g0-reference-profile-20261030/data local-data/procedural-smoke/g0-reference-profile-20261030/config.toml --refusals
-rtk proxy <PY> docs/procedural/smoke/g1_verify_dialog_probe.py local-data/procedural-smoke/NEW_RUN --refusals
+```powershell
+$probeProfile = '<main-checkout>/local-data/procedural-smoke/suite-commit-20261118-090105/run'
+rtk proxy py -X utf8 docs/procedural/smoke/g1_run_dialog_probe.py local-data/procedural-smoke/NEW_RUN "$probeProfile/data" "$probeProfile/config.toml" --refusals
+rtk proxy py -X utf8 docs/procedural/smoke/g1_verify_dialog_probe.py local-data/procedural-smoke/NEW_RUN --refusals --current-only
 ```
 
-`<PY>` is `C:/Users/Sorky/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe -X utf8`. Do not click the map area, which ends the probe with `Source changed`. Open Map → Generate terrain and select Current selection. Press Preview, wait for `REFUSAL_CASE_PASS` for case 0, then return to Empty rectangle. Run five more Previews in the same dialog, waiting for each case marker. Close the dialog with Cancel after the preview is ready.
+Build RME first with `build_ninja.bat`. Replace `<main-checkout>` with the main worktree path from `git worktree list` and choose a fresh output name. The probe runs unattended and exits the private editor. A timeout kills that editor and retains the logs. The verifier checks this run and its inputs with `--current-only`, which requires no archived G1 runs.
+
+The observer creates the multi-floor synthetic selection, opens the production generator and dispatches the six Preview attempts. It starts with Current selection and switches to Empty rectangle for the remaining cases. After the no-client check, it closes the dialog before reloading the client so the palette rebuild can restore focus to the main window. It verifies the recovery Preview in a fresh dialog on the same editor, then closes it with Cancel.
 
 ## Repeat on the 2026-11-06 tree
 

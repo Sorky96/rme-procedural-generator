@@ -122,10 +122,19 @@ void biomes() {
 
 } // namespace
 
-int main() try {
+int main(int argc, char** argv)
+try {
     format();
     files();
     biomes();
+    if (argc == 2) {
+        const std::filesystem::path samples(argv[1]);
+        const std::vector<std::string> expected {"desert", "jungle", "multi-floor", "snow", "swamp", "temperate"};
+        require(listTerrainPresets(samples) == expected, "six shipped presets");
+        for (const auto& name : expected) {
+            require(readTerrainPreset(samples / (name + ".preset")).has_value(), "shipped preset parses");
+        }
+    }
     std::cout << "TERRAIN_PRESET_PASS\n";
     return 0;
 } catch (const std::exception& error) {

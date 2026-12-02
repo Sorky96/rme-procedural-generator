@@ -110,9 +110,10 @@ std::expected<RegionGraph, RegionGraphError> buildRegionGraph(const SurfaceGrid&
 		if (!walkable) return std::unexpected(walkable.error() == ReachabilityError::Cancelled ? RegionGraphError::Cancelled : RegionGraphError::AllocationFailed);
 		const auto start = fixedStartOf(*walkable, grid.region.width, grid.region.height);
 		if (!start) return graph;
+		const auto startCell = static_cast<uint32_t>(*start);
 		std::vector<int32_t> distance(count, -1);
-		queue.assign(1, *start);
-		distance[*start] = 0;
+        queue.assign(1, startCell);
+        distance[startCell] = 0;
 		for (size_t head = 0; head < queue.size(); ++head) {
 			const size_t i = queue[head];
 			const size_t ix = i % width, iy = i / width;
@@ -126,7 +127,7 @@ std::expected<RegionGraph, RegionGraphError> buildRegionGraph(const SurfaceGrid&
 		const auto addPoi = [&](PoiKind kind, uint32_t cell) {
 			graph.pois.push_back({kind, cell, regionOf[label[cell]], distance[cell]});
 		};
-		addPoi(PoiKind::Start, *start);
+		addPoi(PoiKind::Start, startCell);
 		for (const uint32_t door : grid.doors) addPoi(PoiKind::Entrance, door);
 		for (const uint32_t cell : exitCellsOf(*walkable, grid.region.width, grid.region.height)) addPoi(PoiKind::Exit, cell);
 	} catch (const std::bad_alloc&) {

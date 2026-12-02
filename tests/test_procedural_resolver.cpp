@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Test-only wxModule linked with the current RME objects, never into normal RME.
 #include "app/main.h"
-#include "procedural/adapter/ground_resolver.h"
 #include "app/managers/version_manager.h"
 #include "brushes/ground/ground_brush.h"
 #include "map/map.h"
@@ -10,10 +9,12 @@
 #include <wx/module.h>
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <cstdlib>
 #include <thread>
+#include "procedural/adapter/ground_resolver.h"
+#include "procedural_probe_warnings.h"
 
 std::mt19937& getRandomGenerator();
 
@@ -119,7 +120,9 @@ void assetRevision(std::ostream& report) {
 	const GenerationConfig config {{100,100,7,4,3}, 1729};
 	const GroundProfile profile {{{"grass", "dirt", "clear water"}}};
 	const CoreBudget budget {12,1024};
-	const auto before = g_version.GetAssetRevision();
+    // This case tests asset revisions. The exact byte boundary is checked in oneSize().
+    constexpr uint64_t planBudget = sizeof(GroundPlan) + 1024;
+    const auto before = g_version.GetAssetRevision();
 	wxString error;
 	std::vector<std::string> warnings;
 	check(g_version.LoadVersion("1098-BlackTek", error, warnings), "No-op load failed");
@@ -128,19 +131,21 @@ void assetRevision(std::ostream& report) {
 	check(bool(input), "Revision input capture failed");
 	const auto semantic = generateTerrain(config, input->extent, budget, input->mask, input->protection);
 	check(bool(semantic), "Revision semantic generation failed");
-	const auto original = resolveGroundPlan(*input, *semantic, profile, 4096);
-	check(bool(original), "Revision original plan failed");
+    const auto original = resolveGroundPlan(*input, *semantic, profile, planBudget);
+    check(bool(original), "Revision original plan failed");
 	check(g_version.LoadVersion("1098-BlackTek", error, warnings, true), "Forced same-client reload failed");
 	check(g_version.GetAssetRevision() > before, "Forced reload retained revision");
-	const auto stale = resolveGroundPlan(*input, *semantic, profile, 4096);
-	check(!stale && stale.error() == ResolveError::StaleAssets, "Pre-reload input accepted");
+    const auto stale = resolveGroundPlan(*input, *semantic, profile, planBudget);
+    check(!stale && stale.error() == ResolveError::StaleAssets, "Pre-reload input accepted");
 	const auto refreshed = captureGenerationInput(map, config, budget, 4096);
 	check(bool(refreshed), "Refreshed capture failed");
-	const auto repeated = resolveGroundPlan(*refreshed, *semantic, profile, 4096);
-	check(repeated && original->items == repeated->items && original->fingerprint() == repeated->fingerprint(),
-		"Same assets changed deterministic placements after reload");
-	// Both absolute paths are explicit children of the checked private probe directory.
-	const auto root = std::filesystem::current_path();
+    const auto repeated = resolveGroundPlan(*refreshed, *semantic, profile, planBudget);
+    check(
+        repeated && original->items == repeated->items && original->fingerprint() == repeated->fingerprint(),
+        "Same assets changed deterministic placements after reload"
+    );
+    // Both absolute paths are explicit children of the checked private probe directory.
+    const auto root = std::filesystem::current_path();
 	check(std::filesystem::is_regular_file(root / ".g1-resolver-probe"), "Private reload directory required");
 	const auto assets = root / "data" / "1098", held = root / "data" / "1098.g1-hold";
 	check(assets.is_absolute() && held.is_absolute() && assets.parent_path() == root / "data" &&
@@ -153,8 +158,8 @@ void assetRevision(std::ostream& report) {
 	std::filesystem::rename(held, assets);
 	check(!loaded && !g_version.IsVersionLoaded() && g_version.GetAssetRevision() > loadedRevision,
 		"Failed reload did not invalidate revision/client");
-	const auto failed = resolveGroundPlan(*refreshed, *semantic, profile, 4096);
-	check(!failed && failed.error() == ResolveError::NoClient, "Failed reload retained usable old input");
+    const auto failed = resolveGroundPlan(*refreshed, *semantic, profile, planBudget);
+    check(!failed && failed.error() == ResolveError::NoClient, "Failed reload retained usable old input");
 	check(g_version.LoadVersion("1098-BlackTek", error, warnings), "Reload recovery failed");
 	const auto restored = g_version.GetAssetRevision();
 	g_version.UnloadVersion();
@@ -200,8 +205,13 @@ public:
 	void OnExit() override {}
 	void OnIdle(wxIdleEvent& event) {
 		event.Skip();
-		if (!g_gui.root || !wxApp::IsMainLoopRunning() || !g_gui.root->IsEnabled()) return;
-		wxTheApp->Unbind(wxEVT_IDLE, &G1ResolverModule::OnIdle, this);
+        if (dismissStartupWarningsDialog()) {
+            return;
+        }
+        if (!g_gui.root || !wxApp::IsMainLoopRunning() || !g_gui.root->IsEnabled()) {
+            return;
+        }
+        wxTheApp->Unbind(wxEVT_IDLE, &G1ResolverModule::OnIdle, this);
 		wxTheApp->CallAfter([] { run(); });
 	}
 private:

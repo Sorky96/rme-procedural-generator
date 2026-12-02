@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Private application-entry probe. The operator invokes Preview through native input.
+// Private application-entry probe. The observer dispatches the dialog's Preview command.
 #include "app/main.h"
 #include "app/managers/version_manager.h"
 #include "editor/action_queue.h"
 #include "editor/editor.h"
-#include "procedural/adapter/generation_snapshot.h"
-#include "procedural/adapter/snapshot_equal.h"
-#include "procedural_focus_trace.h"
 #include "ui/dialogs/terrain_generator_dialog.h"
 #include "ui/gui.h"
 #include "ui/main_frame.h"
+#include "procedural/adapter/generation_snapshot.h"
+#include "procedural/adapter/snapshot_equal.h"
+#include "procedural_focus_trace.h"
+#include "procedural_g1_dialog_driver.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -42,11 +43,15 @@ void operator delete[](void* value) noexcept { ::operator delete(value); }
 void operator delete[](void* value, size_t) noexcept { ::operator delete(value); }
 
 namespace {
-const Position fixturePositions[] {{900, 900, 7}, {900, 900, 8}};
+    using namespace procedural_g1_dialog_driver;
+    const Position fixturePositions[] {{900, 900, 7}, {900, 900, 8}};
 
-void require(bool condition, const char* message) {
-	if (!condition) throw std::runtime_error(message);
-}
+    void require(bool condition, const char* message)
+    {
+        if (!condition) {
+            throw std::runtime_error(message);
+        }
+    }
 
 class RefusalProbe final : public wxEvtHandler, public wxEventFilter {
 public:
@@ -72,13 +77,20 @@ public:
 		Bind(wxEVT_TIMER, &RefusalProbe::tick, this);
 		require(timer.Start(20), "Cannot start probe timer");
 		report << "REFUSAL_MULTIFLOOR_READY\n";
-	}
+        openGenerator();
+    }
 
-	~RefusalProbe() override { wxEvtHandler::RemoveFilter(this); }
+    ~RefusalProbe() override
+    {
+        wxEvtHandler::RemoveFilter(this);
+    }
 
-	int FilterEvent(wxEvent& event) override {
-		if (done || event.GetEventType() != wxEVT_BUTTON) return Event_Skip;
-		auto* control = dynamic_cast<wxWindow*>(event.GetEventObject());
+    int FilterEvent(wxEvent& event) override
+    {
+        if (done || event.GetEventType() != wxEVT_BUTTON) {
+            return Event_Skip;
+        }
+        auto* control = dynamic_cast<wxWindow*>(event.GetEventObject());
 		if (!control || control->GetName() != "terrain-preview") return Event_Skip;
 		try {
 			auto* dialog = control->GetParent();
@@ -104,7 +116,7 @@ public:
 			fail(error.what());
 		}
 		return Event_Skip;
-	}
+    }
 
 private:
 	static void loadClient() {
@@ -138,32 +150,44 @@ private:
 	void tick(wxTimerEvent&) {
 		try {
 			checkSource();
-			TerrainGeneratorDialog* dialog = nullptr;
-			for (auto* window : wxTopLevelWindows) {
-				if (auto* candidate = dynamic_cast<TerrainGeneratorDialog*>(window); candidate && candidate->IsShown()) {
-					dialog = candidate;
-					break;
-				}
-			}
-			if (!dialog && phase == 6) {
-				done = true;
+            auto* dialog = activeDialog();
+            if (!dialog && phase == 6) {
+                done = true;
 				timer.Stop();
 				require(g_gui.CloseAllEditors(), "Private editors did not close");
 				report << "REFUSAL_PASS\n";
 				wxTheApp->CallAfter([] { g_gui.root->Close(); });
 				return;
-			}
-			if (!pending || !dialog) return;
-			auto* status = wxWindow::FindWindowByName("terrain-status", dialog);
-			require(status != nullptr, "Missing status control");
+            }
+            if (!dialog) {
+                if (recoveryPending && g_gui.root->IsEnabled()) {
+                    recoveryPending = false;
+                    loadClient();
+                    openGenerator();
+                }
+                return;
+            }
+            if (!pending) {
+                setScope(*dialog, phase == 0);
+                click(*dialog, "terrain-preview");
+                return;
+            }
+            auto* status = wxWindow::FindWindowByName("terrain-status", dialog);
+            require(status != nullptr, "Missing status control");
 			const auto label = status->GetLabel();
-			constexpr const char* expected[] {
-				"The selection spans several floors.", "Finish the current selection",
-				"Terrain generation is not available during a live session.",
-				"Not enough memory for this preview.", "No client is loaded.", "Preview ready: 10000 tiles"
-			};
-			if (!label.StartsWith(expected[phase])) return;
-			for (const auto* name : {"terrain-place", "terrain-validate"}) {
+            constexpr const char* expected[] {
+                "The selection spans several floors.", "Finish the current selection",
+                "Terrain generation is not available during a live session.", "Not enough memory for this preview.", "No client is loaded."
+            };
+            if (phase == 5) {
+                if (!previewReady(*dialog)) {
+                    return;
+                }
+                require(TerrainBenchmarkProbe::changedTiles(*dialog) == 10000, "Unexpected recovery Preview tile count");
+            } else if (!label.StartsWith(expected[phase])) {
+                return;
+            }
+            for (const auto* name : {"terrain-place", "terrain-validate"}) {
 				auto* button = wxWindow::FindWindowByName(name, dialog);
 				require(button && button->IsEnabled() == (phase == 5), "Wrong result action state");
 			}
@@ -177,10 +201,16 @@ private:
 					require(faultHit && !faultSize, "Snapshot allocation fault was not reached");
 					g_version.UnloadVersion();
 					break;
-				case 4: loadClient(); break;
-				case 5: break;
-			}
-		} catch (const std::exception& error) {
+                case 4:
+                    // Loading a client rebuilds palettes and restores frame focus.
+                    recoveryPending = true;
+                    click(*dialog, "terrain-cancel");
+                    break;
+                case 5:
+                    click(*dialog, "terrain-cancel");
+                    break;
+            }
+        } catch (const std::exception& error) {
 			fail(error.what());
 		}
 	}
@@ -192,7 +222,8 @@ private:
 	uint64_t revision = 0;
 	size_t phase = 0;
 	bool pending = false;
-	bool done = false;
+    bool recoveryPending = false;
+    bool done = false;
 };
 
 class RefusalProbeModule final : public wxModule {
@@ -211,8 +242,13 @@ private:
 		if (!trace && std::filesystem::is_regular_file(".g1-focus-trace")) {
 			trace = std::make_unique<ProceduralFocusTrace>();
 		}
-		if (!g_gui.root || !wxApp::IsMainLoopRunning() || !g_gui.root->IsEnabled() || probe) return;
-		try {
+        if (dismissStartupWarningsDialog()) {
+            return;
+        }
+        if (!g_gui.root || !wxApp::IsMainLoopRunning() || !g_gui.root->IsEnabled() || probe) {
+            return;
+        }
+        try {
 			probe = std::make_unique<RefusalProbe>();
 		} catch (const std::exception& error) {
 			std::ofstream("dialog-probe.log", std::ios::app) << "FAILED\t" << error.what() << '\n';

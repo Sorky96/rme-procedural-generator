@@ -18,11 +18,29 @@
 #include <limits>
 #include <new>
 #include <optional>
+#include <stdexcept>
 #include <system_error>
 #include <thread>
 #include <wx/thread.h>
 
 namespace rme::procedural {
+    namespace {
+        using SurfaceWorkerCompletionProbe = void (*)(std::stop_token);
+        SurfaceWorkerCompletionProbe surfaceWorkerCompletionProbe = nullptr;
+    } // namespace
+
+    namespace testing {
+        // Test-only, one-shot. Only the GUI thread sets it, and the GUI-thread preparation step takes it before the worker
+        // starts (the worker runs a copy), so the pointer itself is never shared between threads. Null by default.
+        void setSurfaceWorkerCompletionProbe(SurfaceWorkerCompletionProbe probe)
+        {
+            if (!wxIsMainThread()) {
+                throw std::logic_error("The surface worker completion probe may only be set on the GUI thread");
+            }
+            surfaceWorkerCompletionProbe = probe;
+        }
+    } // namespace testing
+
 namespace {
 
 constexpr uint64_t maxNameBytes = 256;
@@ -473,11 +491,16 @@ TerrainPreparationSteps runPreparation(
 				const SurfaceBudget surfaceBudget{budget.maxCells, semanticBytes, semanticBytes};
 				SurfaceResult generated = std::unexpected(SurfaceError::Cancelled);
 				if (background) {
-					CoreTask<SurfaceResult> task([config = input.config, extent = input.extent, surfaceBudget,
-						mask = input.mask, protection = std::move(protection)](std::stop_token token) {
-						return buildSurface(config, extent, surfaceBudget, mask, protection, token);
-					});
-					while (!task.done()) {
+                    const auto completion = std::exchange(surfaceWorkerCompletionProbe, nullptr);
+                    CoreTask<SurfaceResult> task([config = input.config, extent = input.extent, surfaceBudget, mask = input.mask,
+                                                  protection = std::move(protection), completion](std::stop_token token) {
+                        auto result = buildSurface(config, extent, surfaceBudget, mask, protection, token);
+                        if (completion) {
+                            completion(token);
+                        }
+                        return result;
+                    });
+                    while (!task.done()) {
 						if (stop.stop_requested()) co_return fail(PreparationInputError::Cancelled);
 						co_await std::suspend_always{};
 					}

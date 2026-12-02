@@ -98,14 +98,15 @@ Verification concerns one OTBM 5 scenario, client 1098-BlackTek, and read in RME
 
 ## Reproduction
 
-```text
-rtk proxy <PY> docs/procedural/smoke/g1_run_dialog_probe.py local-data/procedural-smoke/NEW_RUN local-data/procedural-smoke/g0-reference-profile-20261030/data local-data/procedural-smoke/g0-reference-profile-20261030/config.toml --roundtrip
-rtk proxy <PY> docs/procedural/smoke/g1_verify_dialog_probe.py local-data/procedural-smoke/NEW_RUN --roundtrip
+```powershell
+$probeProfile = '<main-checkout>/local-data/procedural-smoke/suite-commit-20261118-090105/run'
+rtk proxy py -X utf8 docs/procedural/smoke/g1_run_dialog_probe.py local-data/procedural-smoke/NEW_RUN "$probeProfile/data" "$probeProfile/config.toml" --roundtrip --roundtrip-side 500
+rtk proxy py -X utf8 docs/procedural/smoke/g1_verify_dialog_probe.py local-data/procedural-smoke/NEW_RUN --roundtrip --current-only
 ```
 
-`<PY>` is `C:/Users/Sorky/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe -X utf8`. After `ROUNDTRIP_FIXTURE_READY` open Map → Generate terrain. Leave defaults and execute Preview → Validate → Place on map. Wait for marker after each next command: Undo, Redo, Save, Close. Then via Open open only `NEW_RUN/run/generated/terrain.otbm`. If RME asks for creature definition import, select No. After `ROUNDTRIP_PASS` close private RME via File → Exit or Alt+F4.
+Build RME first with `build_ninja.bat`. Replace `<main-checkout>` with the main worktree path from `git worktree list` and choose a fresh output name. The probe runs unattended and exits the private editor. A timeout kills that editor and retains the logs. The verifier checks this run and its inputs with `--current-only`, which requires no archived G1 runs.
 
-For 500×500 add `--roundtrip-side 500` to runner and set Width and Height to 500 in dialog. Observer moves fixture outside larger rectangle and sets history limit to 512 MiB only in private instance. Verifier reads size from run results.
+The observer sets the 500×500 dimensions, runs Preview, Validate and Place, then dispatches Edit → Undo, Edit → Redo, File → Save and File → Close. It supplies the private `generated/terrain.otbm` path directly to the normal editor load handler in place of using the native Open picker. If the native creature import prompt appears, the observer sends No. The verifier reads the size from the run results.
 
 ## Rerun on current binary (2026-11-06)
 

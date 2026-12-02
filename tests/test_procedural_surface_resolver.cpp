@@ -13,6 +13,7 @@
 #include "editor/action_queue.h"
 #include "editor/editor.h"
 #include "editor/operations/draw_operations.h"
+#include "procedural/adapter/generation_selection.h"
 #include "procedural/adapter/terrain_preparation.h"
 #include "procedural/adapter/terrain_validation.h"
 #include "procedural/adapter/style_profile_store.h"
@@ -436,6 +437,99 @@ void structures(uint32_t side, std::ostream& report) {
 	report << "SURFACE_STRUCTURES_E2E_PASS" << '\t' << side << '\t' << "walls=" << plannedWalls << '\t' << "changes=" << receipt->changes << '\n';
 }
 
+void compositeFootprint(std::ostream& report)
+{
+    UndoLimits undoLimits;
+    check(g_gui.NewMap(), "Composite footprint fixture requires a map");
+    auto& editor = *g_gui.GetCurrentEditor();
+    auto& map = editor.map;
+    const auto* brush = g_brushes.getBrush("brick wall arch");
+    const auto* doodad = brush ? brush->as<DoodadBrush>() : nullptr;
+    check(doodad && doodad->hasCompositeObjects(0) && !doodad->hasSingleObjects(0), "Expected a composite-only arch");
+    const auto& composite = doodad->getComposite(0, 1);
+    check(composite.size() == 2, "Expected the two-tile arch");
+
+    GenerationConfig config {{100, 100, 7, 4, 3}, 1729};
+    config.algorithm = GenerationAlgorithm::Surface;
+    config.surface.lakePermille = config.surface.riverCount = config.surface.rockPermille = config.surface.dirtPermille = 0;
+    GroundProfile profile {{"grass", "dirt", "rocky ground", "sand", "sea", "sea"}, GroundProfile::surfaceCount};
+    GroundProfile::Structure arch {1000000, 2, 1, {}, {}};
+    std::array<uint16_t, 2> ids {};
+    for (const auto& [offset, items] : composite) {
+        check((offset.x == 0 || offset.x == 1) && offset.y == 0 && offset.z == 0 && items.size() == 1, "Unexpected arch footprint");
+        const auto id = items.front()->getID();
+        check(!ids[offset.x] && id > 0 && id <= UINT16_MAX, "Invalid arch item for the structure palette");
+        ids[offset.x] = uint16_t(id);
+        arch.cells.push_back({uint8_t(offset.x), 0, 0, {ids[offset.x]}});
+    }
+    profile.structures.push_back(arch);
+    constexpr PreparationBudget preparation {64, 128, 64, 8u << 20};
+    constexpr TerrainCommitBudget commit {64, 8u << 20};
+    const Position left(101, 101, 7), right(102, 101, 7);
+    const auto hasItem = [](const Tile* tile, uint16_t id) {
+        return tile && std::ranges::any_of(tile->items, [id](const auto& item) { return item->getID() == id; });
+    };
+    const auto [leftId, rightId] = ids;
+    {
+        const auto control = prepareTerrain(map, config, profile, preparation);
+        check(
+            control && hasItem(control->preview.getBuffer().getTile(left), leftId)
+                && hasItem(control->preview.getBuffer().getTile(right), rightId),
+            "Unmasked preview must place both halves"
+        );
+    }
+    // A 4x3 region has room for exactly one 2x1 footprint and its one-cell clearance. The selection is built in the
+    // editor and captured with captureGenerationSelection, the same path the generator dialog uses for "Current
+    // selection"; the right half's only possible position is left out, an irregular interior hole.
+    std::vector<Tile*> selected;
+    for (int y = 100; y < 103; ++y) {
+        for (int x = 100; x < 104; ++x) {
+            if (Position(x, y, 7) == right) {
+                continue;
+            }
+            auto* tile = map.createTile(x, y, 7);
+            editor.selection.addInternal(tile);
+            selected.push_back(tile);
+        }
+    }
+    auto captured = captureGenerationSelection(editor, {16, 1024});
+    check(bool(captured), "Composite selection capture failed");
+    check(
+        captured->region.x == 100 && captured->region.y == 100 && captured->region.z == 7 && captured->region.width == 4
+            && captured->region.height == 3 && captured->mask.size() == 12 && captured->mask[6] == 0
+            && std::ranges::count(captured->mask, uint8_t(1)) == 11,
+        "Captured selection is not the 4x3 area with one interior hole"
+    );
+    const std::vector<uint8_t> mask = captured->mask;
+    const auto verifyBlocked = [&](std::span<const uint8_t> cells, const Tile* preserved) {
+        const auto blocked = prepareTerrain(map, config, profile, preparation, cells);
+        check(
+            blocked && !blocked->preview.getChanges().empty() && blocked->plan.structure.empty()
+                && std::ranges::find(blocked->preview.getChanges(), right) == blocked->preview.getChanges().end()
+                && !hasItem(blocked->preview.getBuffer().getTile(left), leftId),
+            "Preview wrote into a blocked footprint"
+        );
+        check(bool(DrawOperations::commitTerrainPreview(*blocked, config, profile, commit, cells)), "Place of the remaining ground failed");
+        check(snapshotTilesEqual(map.getTile(right), preserved), "Place modified the blocked tile");
+        check(!hasItem(map.getTile(left), leftId), "Place wrote half of a blocked doodad");
+        for (const auto& at : blocked->preview.getChanges()) {
+            check(snapshotTilesEqual(map.getTile(at), blocked->preview.getBuffer().getTile(at)), "Place differed from the clipped preview");
+        }
+        check(editor.actionQueue->undo() && snapshotTilesEqual(map.getTile(right), preserved), "Undo changed the blocked tile");
+    };
+    verifyBlocked(mask, nullptr);
+    for (auto* tile : selected) {
+        editor.selection.removeInternal(tile);
+    }
+    report << "I77_COMPOSITE_SELECTION_HOLE_PASS\n";
+    auto* protectedTile = map.createTile(right.x, right.y, right.z);
+    protectedTile->setGround(Item::Create(g_brushes.getBrush("grass")->as<GroundBrush>()->getPlacementItemId()));
+    const auto original = protectedTile->deepCopy();
+    verifyBlocked({}, original.get());
+    report << "I77_COMPOSITE_PROTECTED_TILE_PASS\n";
+    map.clearChanges();
+}
+
 // Doors on top of the walls (G4 iteration 12e): one door item per planned door after Commit, none after Undo, again after
 // Redo; a door kind without a wall brush or an unknown kind is refused, and a plan without doors keeps its fingerprint.
 void doors(uint32_t side, std::ostream& report) {
@@ -502,6 +596,105 @@ void doors(uint32_t side, std::ostream& report) {
 
 // Fords change water to Shore; I40 also preserves original terrain on islands
 // they connect. Preview, Commit, Undo and Redo work with the resulting plan.
+// I80: a wall stack in place of the piece next to a door left the door without the wall on either side, so the wall
+// logic made a pole there and the door brush refused the preview. The pieces beside a door keep their wall piece.
+void doorsBesideWallStacks(uint32_t side, std::ostream& report)
+{
+    UndoLimits undoLimits;
+    check(g_gui.NewMap(), "Editor creation failed");
+    auto& editor = *g_gui.GetCurrentEditor();
+    GenerationConfig config {{100, 100, 7, side, side}, 1729};
+    config.algorithm = GenerationAlgorithm::Surface;
+    config.surface.pathLength = 80;
+    config.surface.buildingDensity = 40;
+    GroundProfile profile {
+        {"grass", "dirt", "rocky ground", "sand", "sea", "sea", "cobblestone", "stone floor"}, GroundProfile::surfaceWithFloorCount
+    };
+    profile.wall = "stone wall";
+    profile.door = "Normal door";
+    // Every wall piece of every side mask would take a stack.
+    for (uint8_t sides = 0; sides < 16; ++sides) {
+        profile.wallStacks[sides] = {sides, 1000000, {1051}};
+    }
+    constexpr PreparationBudget preparation {250000, 254016, 250000, 512ULL * 1024 * 1024};
+    auto prepared = prepareTerrain(editor.map, config, profile, preparation);
+    check(
+        bool(prepared),
+        "Doors beside wall stacks: preparation failed, error index " + std::to_string(prepared ? 0 : prepared.error().index())
+            + (prepared || prepared.error().index() != 4
+                   ? std::string()
+                   : " preview error " + std::to_string(int(std::get<PreviewError>(prepared.error()))))
+    );
+    const auto& plan = prepared->plan;
+    const size_t width = config.region.width;
+    size_t doors = 0;
+    for (size_t i = 0; i < plan.doors.size(); ++i) {
+        if (!plan.doors[i]) {
+            continue;
+        }
+        ++doors;
+        const size_t x = i % width;
+        const bool horizontal = x && x + 1 < width && plan.walls[i - 1] && plan.walls[i + 1];
+        const bool vertical = i >= width && i + width < plan.walls.size() && plan.walls[i - width] && plan.walls[i + width];
+        check(horizontal != vertical, "A door does not stand in a straight wall run");
+    }
+    check(doors > 0, "Doors beside wall stacks: no door was planned");
+    check(std::ranges::count_if(plan.wallStack, [](uint8_t k) { return k != 0; }) > 0, "No wall stack was placed");
+    report << "I80_DOORS_BESIDE_WALL_STACKS_PASS " << side << ' ' << doors << '\n';
+}
+
+void doorGapBesideProtectedWall(std::ostream& report)
+{
+    UndoLimits limits;
+    check(g_gui.NewMap(), "Door gap fixture map");
+    auto& editor = *g_gui.GetCurrentEditor();
+    constexpr uint32_t side = 10, cells = side * side;
+    GenerationConfig config {{100, 100, 7, side, side}, 1729};
+    config.algorithm = GenerationAlgorithm::Surface;
+    GroundProfile profile;
+    profile.brushes.fill("stone floor");
+    profile.count = GroundProfile::surfaceWithFloorCount;
+    profile.wall = "stone wall";
+    profile.door = "Normal door";
+    const auto* brush = g_brushes.getBrush(profile.wall)->as<WallBrush>();
+    const uint16_t wall = brush->getPlacementItemId();
+    const auto& horizontal = brush->items.getWallNode(WALL_HORIZONTAL).items;
+    check(!horizontal.empty(), "Door gap fixture needs a horizontal wall piece");
+    const Position preserved(103, 104, 7), gap(104, 104, 7), door(105, 104, 7);
+    auto* existing = editor.map.getOrCreateTile(preserved);
+    existing->addItem(Item::Create(horizontal.front().id));
+    const auto original = existing->deepCopy();
+
+    auto snapshot = captureGenerationSnapshot(editor.map, config, {cells, 4ULL << 20}, {1000, 4ULL << 20});
+    check(bool(snapshot), "Door gap fixture snapshot");
+    const auto index = [&](const Position& at) { return size_t(at.y - config.region.y) * side + size_t(at.x - config.region.x); };
+    check(snapshot->input.protection[index(preserved)], "Existing wall was not protected");
+    SurfaceGrid surface;
+    surface.region = config.region;
+    surface.cells.resize(cells, SurfaceKind::Floor);
+    surface.cells[index(preserved)] = SurfaceKind::Preserve;
+    auto plan = resolveSurfacePlan(snapshot->input, surface, profile, 4ULL << 20);
+    check(bool(plan), "Door gap fixture resolution");
+    plan->walls.assign(cells, 0);
+    plan->doors.assign(cells, 0);
+    // The corner has no door variant. The adjacent straight wall does, even though removing the corner leaves it
+    // with an attachment on only its east side. The preserved wall would become a pole if realigned.
+    for (const Position at : {gap, door, Position(104, 103, 7), Position(106, 104, 7)}) {
+        plan->walls[index(at)] = wall;
+    }
+    plan->doors[index(gap)] = plan->doors[index(door)] = 1;
+    auto preview = DrawOperations::prepareTerrainPreview(editor.map, *snapshot, *plan, {1000, 16ULL << 20});
+    check(bool(preview), std::format("Door gap preview error {}", preview ? -1 : int(preview.error())));
+    const auto* entrance = preview->getBuffer().getTile(gap);
+    const auto* adjacent = preview->getBuffer().getTile(door);
+    check(entrance && entrance->ground && !entrance->getWall(), "The corner entrance did not open into a gap");
+    check(adjacent && adjacent->getWall() && adjacent->getWall()->isBrushDoor(), "The adjacent drawable door became a gap");
+    check(!preview->getBuffer().getTile(preserved), "Preview would rewrite the protected wall");
+    check(snapshotTilesEqual(existing, original.get()), "Preview mutated the protected wall");
+    editor.map.clearChanges();
+    report << "I81_DOOR_GAP_PROTECTED_WALL_PASS\n";
+}
+
 void fords(uint32_t side, uint64_t seed, std::ostream& report) {
 	UndoLimits undoLimits;
 	check(g_gui.NewMap(), "Editor creation failed");
@@ -3483,8 +3676,11 @@ void run() {
 		endToEnd(250, report, true);
 		structures(100, report);
 		structures(250, report);
-		doors(100, report);
-		doors(250, report);
+        compositeFootprint(report);
+        doors(100, report);
+        doors(250, report);
+        doorsBesideWallStacks(250, report);
+        doorGapBesideProtectedWall(report);
 		ruinsAndCamps(250, report);
 		campfires(250, report);
 		guiCaves(report);

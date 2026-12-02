@@ -90,6 +90,8 @@ const wxString tooLargeMessage = wxstr(std::format(
     maxSide, maxSide, maxChanges
 ));
 const wxString cancelledMessage = "The operation was cancelled. Nothing was changed.";
+const wxString selectionTooLargeMessage
+    = wxstr(std::format("The selection is too large. Select an area of at most {} x {} tiles.", maxSide, maxSide));
 std::array<uint64_t, 5> candidateFingerprints(const PreparedTerrain& prepared) {
     std::array<uint64_t, 5> result {};
     size_t i = 0;
@@ -151,7 +153,7 @@ wxString describe(SelectionMaskError error) {
 			return "The selection spans several floors. Select tiles on one floor only.";
 		case SelectionMaskError::CellLimit:
 		case SelectionMaskError::MemoryLimit:
-			return "The selection is too large. Select an area of at most 500 x 500 tiles.";
+			return selectionTooLargeMessage;
 		case SelectionMaskError::Cancelled:
 			return cancelledMessage;
 		case SelectionMaskError::AllocationFailed:
@@ -180,7 +182,7 @@ wxString describe(PreparationInputError error) {
 		case PreparationInputError::InvalidParameters:
 			return "The surface settings are not valid.";
         case PreparationInputError::UpperFloorOccupied:
-            return "The floor above the area is not empty: mountain tops need an empty rectangle.";
+            return "The floor above the area is not empty: mountain tops and building storeys need it empty.";
         case PreparationInputError::NoUpperFloor:
             return "The requested mountain levels extend above z=0; reduce Mountain levels or choose a lower surface floor.";
         case PreparationInputError::NoLowerFloor:
@@ -274,14 +276,21 @@ wxString describe(PreviewError error) {
 			return cancelledMessage;
 		case PreviewError::AllocationFailed:
 			return memoryMessage;
-	}
+        case PreviewError::DoorPlacement:
+            return "A planned door has no straight wall to stand in. Try another seed or clear Doors.";
+    }
 	return staleMessage;
 }
 
 wxString describe(TerrainCommitFailure error) {
 	switch (error) {
 		case TerrainCommitFailure::MemoryLimit:
-			return "Placing needs more memory than the 768 MiB limit. Choose a smaller area.";
+            return wxstr(
+                std::format(
+                    "Placing needs more memory than the {} GiB limit, or its undo step would exceed 4 GiB. Choose a smaller area.",
+                    commitBudget.maxBytes / static_cast<double>(GiB)
+                )
+            );
 		case TerrainCommitFailure::ChangeLimit:
 			return tooLargeMessage;
 		case TerrainCommitFailure::BusyHistory:
@@ -1512,7 +1521,8 @@ void TerrainGeneratorDialog::OnFeedback(FeedbackAction action) try {
     f.version=p ? p->versionId : "";
     f.policy=ranking_bands_.empty() ? "unranked/I54-v1" : ranking_learned_ ? "learned-bands/A/I54-v1" : "g6-bands-v1/A/I54-v1";
     const auto& c=candidates_[*selected_candidate_];
-    f.candidate=*selected_candidate_; f.userSeed=series_request_->config.seed;
+    f.candidate = static_cast<uint32_t>(*selected_candidate_);
+    f.userSeed = series_request_->config.seed;
     f.initialSeed=c.initialSeed; f.actualSeed=c.seed; f.fingerprints=c.fingerprints; f.hardFail=c.score.hardFail;
     const auto saved=style_history_->record(std::move(f), p ? &p->profile : nullptr, p ? p->versionId : "");
     if (!saved) { SetStatus(wxstr(saved.error()),true); return; }
@@ -2090,7 +2100,7 @@ void TerrainGeneratorDialog::OnPreview(wxCommandEvent&) {
 				return;
 			}
 			if (captured->region.width > uint32_t(maxSide) || captured->region.height > uint32_t(maxSide)) {
-				SetStatus(wxstr(std::format("The selection is too large. Select an area of at most {} x {} tiles.", maxSide, maxSide)), true);
+				SetStatus(selectionTooLargeMessage, true);
 				return;
 			}
 			selection_ = std::move(*captured);
@@ -2503,7 +2513,7 @@ void TerrainGeneratorDialog::FinishCandidate(rme::procedural::PreparedTerrain& r
     recommended_candidate_ = recommendedCandidate(std::span(scores).first(candidates_.size()), !ranking_bands_.empty());
     selected_candidate_ = recommended_candidate_.value_or(0);
     RefreshCompareChoice();
-    const uint32_t initial = recommended_candidate_.value_or(0);
+    const size_t initial = recommended_candidate_.value_or(0);
     updating_candidates_ = true;
     candidate_list_->SetItemState(
         long(initial), wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED, wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED
@@ -2908,7 +2918,8 @@ rme::procedural::PreviewArea TerrainGeneratorDialog::PreviewAreaSize() const {
     return {};
 }
 
-std::optional<uint32_t> TerrainGeneratorDialog::ComparedCandidate() const {
+std::optional<size_t> TerrainGeneratorDialog::ComparedCandidate() const
+{
     const int entry = compare_choice_->GetSelection();
     // The comparison shows Surface images, so it is off while a lower or upper floor is shown.
     if (entry <= 0 || size_t(entry) > compare_entries_.size() || preview_floor_choice_->GetSelection() > 0) return std::nullopt;
