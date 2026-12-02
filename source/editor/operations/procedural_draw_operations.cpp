@@ -1065,7 +1065,7 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 				if (!plan.doors[i]) continue;
 				const Position position(r.x + int(i % r.width), r.y + int(i / r.width), r.z);
 				auto* tile = result.buffer_->getTile(position);
-				if (!tile || !doorBrush.canDraw(result.buffer_.get(), position)) co_return std::unexpected(PreviewError::InvalidItem);
+				if (!tile || !doorBrush.canDraw(result.buffer_.get(), position)) co_return std::unexpected(PreviewError::DoorPlacement);
 				doorBrush.draw(result.buffer_.get(), tile, nullptr);
                 if (cave) {
                     // DoorBrush follows the editor's lock preference. Generated cave and dungeon
@@ -1074,7 +1074,7 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
                     auto* door = tile->getWall();
                     if (!resolved || !door || !door->isBrushDoor()) co_return std::unexpected(PreviewError::InvalidItem);
                     const auto alignment = door->getWallAlignment();
-                    if (alignment != WALL_HORIZONTAL && alignment != WALL_VERTICAL) co_return std::unexpected(PreviewError::InvalidItem);
+                    if (alignment != WALL_HORIZONTAL && alignment != WALL_VERTICAL) co_return std::unexpected(PreviewError::DoorPlacement);
                     door->setID(alignment == WALL_HORIZONTAL ? resolved->horizontal : resolved->vertical);
                 }
 			}

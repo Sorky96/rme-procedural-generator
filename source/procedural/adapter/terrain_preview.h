@@ -12,7 +12,7 @@ namespace rme::procedural {
 struct GenerationSnapshot;
 struct GroundPlan;
 struct PreviewBudget { uint64_t maxChanges = 0; uint64_t maxBytes = 0; };
-enum class PreviewError { WrongThread, NoClient, StaleSnapshot, InvalidPlan, InvalidItem, Limit, OutOfMask, Cancelled, AllocationFailed };
+enum class PreviewError { WrongThread, NoClient, StaleSnapshot, InvalidPlan, InvalidItem, Limit, OutOfMask, Cancelled, AllocationFailed, DoorPlacement };
 
 class TerrainPreview {
 public:

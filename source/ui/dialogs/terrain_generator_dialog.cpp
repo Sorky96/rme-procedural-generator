@@ -276,6 +276,8 @@ wxString describe(PreviewError error) {
 			return cancelledMessage;
 		case PreviewError::AllocationFailed:
 			return memoryMessage;
+		case PreviewError::DoorPlacement:
+			return "A planned door has no straight wall to stand in. Try another seed or clear Doors.";
 	}
 	return staleMessage;
 }
