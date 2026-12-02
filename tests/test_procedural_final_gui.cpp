@@ -11,6 +11,7 @@
 #include "editor/editor.h"
 #include "editor/persistence/map_load_options.h"
 #include "map/tile.h"
+#include "map/tile_operations.h"
 #include "item_definitions/core/item_definition_store.h"
 #include "procedural/adapter/snapshot_equal.h"
 #include "procedural/adapter/style_profile_store.h"
@@ -19,6 +20,7 @@
 #include <wx/listctrl.h>
 #include <wx/module.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -28,7 +30,10 @@
 #include <fstream>
 #include <iostream>
 #include <optional>
+#include <set>
+#include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -55,9 +60,10 @@ namespace {
 
     struct Area {
         int x = 0, y = 0;
+        int width = side;
         bool contains(int px, int py) const
         {
-            return px >= x && px < x + side && py >= y && py < y + side;
+            return px >= x && px < x + width && py >= y && py < y + width;
         }
     };
 
@@ -75,7 +81,7 @@ namespace {
         fs::copy(samples / "presets", styles / "presets", fs::copy_options::overwrite_existing);
     }
 
-    // House, town and waypoint records field by field, and the spawn count (spawns live on tiles, compared there).
+    // Spawn payloads live on tiles and are compared there.
     std::vector<std::string> records(const Map& map)
     {
         std::vector<std::string> lines;
@@ -95,7 +101,11 @@ namespace {
         for (const auto& [key, waypoint] : map.waypoints) {
             lines.push_back(std::format("waypoint {} {},{},{}", waypoint->name, waypoint->pos.x, waypoint->pos.y, waypoint->pos.z));
         }
+        for (const auto& zone : map.zones) {
+            lines.push_back(std::format("zone {} {}", zone.id, zone.name));
+        }
         lines.push_back(std::format("spawns {}", map.spawns.size()));
+        std::ranges::sort(lines);
         return lines;
     }
 
@@ -134,9 +144,10 @@ namespace {
     }
 
     // E1: preview three candidates of the multi-floor preset, place the recommended one.
-    void generate(Editor& editor, const Area& area, std::ostream& out)
+    std::vector<Position> generate(Editor& editor, const Area& area, std::ostream& out)
     {
         TerrainGeneratorDialog dialog(g_gui.root);
+        std::vector<Position> plannedDoors;
         auto& preset = field<wxChoice>(dialog, "terrain-preset");
         const int index = preset.FindString("multi-floor");
         check(index != wxNOT_FOUND, "The multi-floor sample preset is not offered");
@@ -177,6 +188,7 @@ namespace {
                     "Recommended candidate is not placeable: " + field<wxWindow>(dialog, "terrain-status").GetLabel().ToStdString()
                 );
                 out << std::format("CANDIDATES\t{}\tRECOMMENDED\t{}\n", list.GetItemCount(), recommended);
+                plannedDoors = TerrainBenchmarkProbe::plannedDoors(dialog);
                 click(dialog, "terrain-place");
             } catch (const std::exception& failure) {
                 out << "FAILED\t" << failure.what() << '\n';
@@ -191,6 +203,7 @@ namespace {
             "TIMING\tdialog_to_place_ms={}\n", std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - opened).count()
         );
         check(editor.actionQueue->getSize() == 1, "Place did not add exactly one Undo step");
+        return plannedDoors;
     }
 
     void report(std::ostream& out, const Map& map, const Area& area)
@@ -212,34 +225,64 @@ namespace {
         }
     }
 
-    // Ground, items with their subtype, action and unique ids, house id and map flags of every tile in the area, so
-    // the reopened file can be compared with the placed map after that map was closed.
-    uint64_t digest(const Map& map, const Area& area)
+    void captureArea(Map& map, const Area& area, BaseMap& snapshot)
     {
-        uint64_t hash = 1469598103934665603ULL;
-        const auto mix = [&](uint64_t value) { hash = (hash ^ value) * 1099511628211ULL; };
-        for (int z = firstFloor; z <= lastFloor; ++z) {
-            for (int y = area.y; y < area.y + side; ++y) {
-                for (int x = area.x; x < area.x + side; ++x) {
-                    const auto* tile = map.getTile(Position(x, y, z));
-                    mix(tile != nullptr);
-                    if (!tile) {
-                        continue;
-                    }
-                    mix(tile->getHouseID());
-                    mix(tile->getMapFlags());
-                    mix(tile->ground ? tile->ground->getID() : 0);
-                    mix(tile->items.size());
-                    for (const auto& item : tile->items) {
-                        mix(item->getID());
-                        mix(item->getSubtype());
-                        mix(item->getActionID());
-                        mix(item->getUniqueID());
-                    }
-                }
+        for (const auto& location : map.tiles()) {
+            const auto* tile = location.get();
+            if (tile && area.contains(tile->getX(), tile->getY())) {
+                (void)snapshot.setTile(tile->getPosition(), TileOperations::deepCopy(tile, snapshot));
             }
         }
-        return hash;
+    }
+
+    void checkArea(Map& map, const Area& area, const BaseMap& snapshot, std::string_view stage, bool persisted = false)
+    {
+        const auto equal = persisted ? rme::procedural::snapshotTileContentsEqual : rme::procedural::snapshotTilesEqual;
+        uint64_t compared = 0;
+        for (const auto& location : map.tiles()) {
+            const auto* tile = location.get();
+            if (!tile || !area.contains(tile->getX(), tile->getY())) {
+                continue;
+            }
+            if (!equal(tile, snapshot.getTile(tile->getPosition()))) {
+                throw std::runtime_error(std::format("{} changed tile at {},{},{}", stage, tile->getX(), tile->getY(), tile->getZ()));
+            }
+            ++compared;
+        }
+        check(compared == snapshot.size(), std::format("{} lost tiles inside the window", stage));
+    }
+
+    void reportCoverage(Map& map, const Area& area, std::ostream& out)
+    {
+        std::set<uint32_t> houses;
+        std::set<uint16_t> zones;
+        uint64_t spawns = 0, surface = 0, tiles = 0, towns = 0, waypoints = 0;
+        for (const auto& location : map.tiles()) {
+            const auto* tile = location.get();
+            if (!tile || !area.contains(tile->getX(), tile->getY())) {
+                continue;
+            }
+            ++tiles;
+            surface += tile->getZ() == 7;
+            if (tile->getHouseID()) {
+                houses.insert(tile->getHouseID());
+            }
+            spawns += tile->spawn != nullptr;
+            const auto zoneIds = tile->getZoneIds();
+            zones.insert(zoneIds.begin(), zoneIds.end());
+        }
+        for (const auto& [id, town] : map.towns) {
+            const auto& position = town->getTemplePosition();
+            towns += area.contains(position.x, position.y);
+        }
+        for (const auto& [key, waypoint] : map.waypoints) {
+            waypoints += area.contains(waypoint->pos.x, waypoint->pos.y);
+        }
+        out << std::format("EXISTING\ttiles={}\tinside={}\tsurface={}\n", map.getTileCount(), tiles, surface);
+        out << std::format(
+            "FIXTURE_IN_WINDOW\thouses={}\tspawns={}\tzones={}\ttowns={}\twaypoints={}\n", houses.size(), spawns, zones.size(), towns,
+            waypoints
+        );
     }
 
     // E2: every tile of the map before generation is unchanged, and outside the area no tile was added.
@@ -270,17 +313,14 @@ namespace {
             );
         }
         const auto kept = records(before);
-        check(kept == records(after), "House, town, waypoint or spawn records differ");
+        check(kept == records(after), "House, town, waypoint, zone or spawn records differ");
         out << std::format("E2_NON_DESTRUCTION_PASS\ttiles={}\trecords={}\n", compared, kept.size());
     }
 
-    // E3: an independent walker. It uses only item flags from the client data (Unpassable and the floor-change
-    // directions), not the generator's reachability code. A step onto a floor-change tile moves as the server moves a
-    // creature: down to the same x, y one floor deeper (then off a ramp landing), or up one floor and one tile in the
-    // ramp's direction.
+    // E3 walks the placed coordinates using the client's item flags and BlackTek's floor-change offsets.
     class Walker {
     public:
-        Walker(const Map& map, const Area& area, const std::vector<uint8_t>& existed) : map_(map), area_(area), existed_(existed) { }
+        Walker(const BaseMap& map, const Area& area) : map_(map), area_(area) { }
 
         bool walkable(int x, int y, int z) const
         {
@@ -316,97 +356,145 @@ namespace {
             return false;
         }
 
-        bool floorChange(const Tile& tile) const
+        static constexpr std::array floorFlags {
+            ItemFlag::FloorChangeDown, ItemFlag::FloorChangeNorth, ItemFlag::FloorChangeSouth, ItemFlag::FloorChangeEast,
+            ItemFlag::FloorChangeWest
+        };
+
+        static bool floorChange(const Tile& tile)
         {
-            for (const auto flag :
-                 {ItemFlag::FloorChangeDown, ItemFlag::FloorChangeNorth, ItemFlag::FloorChangeSouth, ItemFlag::FloorChangeEast,
-                  ItemFlag::FloorChangeWest}) {
-                if (has(tile, flag)) {
-                    return true;
-                }
-            }
-            return false;
+            return std::ranges::any_of(floorFlags, [&](ItemFlag flag) { return has(tile, flag); });
         }
 
-        // Where a creature ends up after stepping onto (x, y, z); nullopt when nothing changes floors there.
-        std::optional<Position> destination(int x, int y, int z) const
+        static std::optional<ItemFlag> direction(const Tile& tile)
         {
-            const auto* tile = map_.getTile(Position(x, y, z));
-            if (!tile) {
-                return std::nullopt;
+            std::optional<ItemFlag> result;
+            for (const auto flag : floorFlags) {
+                if (!has(tile, flag)) {
+                    continue;
+                }
+                if (result) {
+                    throw std::runtime_error(
+                        std::format("Unsupported combined floor change at {},{},{}", tile.getX(), tile.getY(), tile.getZ())
+                    );
+                }
+                result = flag;
             }
-            // Only one direction per tile is modelled; a combined flag would need the server's alternate offsets.
-            int directions = 0;
-            for (const auto flag :
-                 {ItemFlag::FloorChangeDown, ItemFlag::FloorChangeNorth, ItemFlag::FloorChangeSouth, ItemFlag::FloorChangeEast,
-                  ItemFlag::FloorChangeWest}) {
-                directions += has(*tile, flag);
-            }
-            check(directions <= 1, std::format("Unsupported combined floor change at {},{},{}", x, y, z));
-            if (has(*tile, ItemFlag::FloorChangeDown)) {
+            return result;
+        }
+
+        // One resolution step. BlackTek stays on the current tile if the target tile does not exist.
+        std::optional<Position> destination(const Position& position) const
+        {
+            const auto& [x, y, z] = position;
+            const auto flag = direction(*map_.getTile(position));
+            if (flag == ItemFlag::FloorChangeDown) {
                 Position landing(x, y, z + 1);
-                if (const auto* below = map_.getTile(landing)) {
-                    if (has(*below, ItemFlag::FloorChangeNorth)) {
+                if (const auto* below = tileAt(landing)) {
+                    const auto offset = direction(*below);
+                    if (offset == ItemFlag::FloorChangeNorth) {
                         ++landing.y;
-                    } else if (has(*below, ItemFlag::FloorChangeSouth)) {
+                    } else if (offset == ItemFlag::FloorChangeSouth) {
                         --landing.y;
-                    } else if (has(*below, ItemFlag::FloorChangeEast)) {
+                    } else if (offset == ItemFlag::FloorChangeEast) {
                         --landing.x;
-                    } else if (has(*below, ItemFlag::FloorChangeWest)) {
+                    } else if (offset == ItemFlag::FloorChangeWest) {
                         ++landing.x;
                     }
                 }
                 return landing;
             }
-            if (has(*tile, ItemFlag::FloorChangeNorth)) {
+            if (flag == ItemFlag::FloorChangeNorth) {
                 return Position(x, y - 1, z - 1);
             }
-            if (has(*tile, ItemFlag::FloorChangeSouth)) {
+            if (flag == ItemFlag::FloorChangeSouth) {
                 return Position(x, y + 1, z - 1);
             }
-            if (has(*tile, ItemFlag::FloorChangeEast)) {
+            if (flag == ItemFlag::FloorChangeEast) {
                 return Position(x + 1, y, z - 1);
             }
-            if (has(*tile, ItemFlag::FloorChangeWest)) {
+            if (flag == ItemFlag::FloorChangeWest) {
                 return Position(x - 1, y, z - 1);
             }
             return std::nullopt;
         }
 
-        // Points of interest: every generated floor-change tile and door in the area. Tiles that existed before
-        // generation are protected and unchanged (E2); their stairs may lead out of the area.
-        bool point(int x, int y, int z, bool& door) const
+        size_t index(const Position& position) const
         {
-            const auto* tile = map_.getTile(Position(x, y, z));
-            if (!tile || existed_[index(x, y, z)]) {
-                return false;
-            }
-            door = std::ranges::any_of(tile->items, [](const auto& item) { return item->isDoor(); });
-            return door || floorChange(*tile);
+            const auto& [x, y, z] = position;
+            return (size_t(z) * area_.width + size_t(y - area_.y)) * area_.width + size_t(x - area_.x);
         }
 
-        using Counts = std::array<uint64_t, lastFloor + 1>;
+        struct Visit {
+            bool point = false;
+            bool standing = false;
+            bool link = false;
+        };
 
-        Counts points() const
+        struct Walk {
+            std::vector<Visit> visited;
+            uint64_t links = 0, badLandings = 0, cycles = 0;
+        };
+
+        Walk walk(Position start, std::ostream& out) const
         {
-            Counts counts {};
-            bool door = false;
-            for (int z = firstFloor; z <= lastFloor; ++z) {
-                for (int y = area_.y; y < area_.y + side; ++y) {
-                    for (int x = area_.x; x < area_.x + side; ++x) {
-                        counts[size_t(z)] += point(x, y, z, door);
+            Walk result {std::vector<Visit>(size_t(lastFloor + 1) * area_.width * area_.width)};
+            std::deque<Position> queue {start};
+            result.visited[index(start)] = {.point = true, .standing = true};
+            std::vector<Position> chain;
+            while (!queue.empty()) {
+                const auto at = queue.front();
+                queue.pop_front();
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        Position step(at.x + dx, at.y + dy, at.z);
+                        if ((!dx && !dy) || !walkable(step.x, step.y, step.z)) {
+                            continue;
+                        }
+                        chain.clear();
+                        while (true) {
+                            auto& visited = result.visited[index(step)];
+                            visited.point = true;
+                            if (visited.standing) {
+                                break;
+                            }
+                            const auto landing = destination(step);
+                            if (landing && !visited.link) {
+                                visited.link = true;
+                                ++result.links;
+                            }
+                            if (!landing || !tileAt(*landing)) {
+                                visited.standing = true;
+                                queue.push_back(step);
+                                break;
+                            }
+                            if (!walkable(landing->x, landing->y, landing->z)) {
+                                ++result.badLandings;
+                                out << std::format(
+                                    "BAD_LANDING\t{},{},{}\t{},{},{}\n", step.x, step.y, step.z, landing->x, landing->y, landing->z
+                                );
+                                break;
+                            }
+                            if (std::ranges::find(chain, step) != chain.end()) {
+                                ++result.cycles;
+                                out << std::format("LINK_CYCLE\t{},{},{}\n", step.x, step.y, step.z);
+                                break;
+                            }
+                            chain.push_back(step);
+                            step = *landing;
+                        }
                     }
                 }
             }
-            return counts;
+            return result;
         }
 
-        size_t index(int x, int y, int z) const
-        {
-            return (size_t(z) * side + size_t(y - area_.y)) * side + size_t(x - area_.x);
-        }
+        struct Point {
+            Position position;
+            std::string_view kind;
+        };
 
-        void run(const Counts& expected, std::ostream& out)
+        void run(const std::vector<Point>& expected, std::ostream& out) const
         {
             // Start on the walkable surface tile closest to the centre.
             std::optional<Position> start;
@@ -426,68 +514,19 @@ namespace {
                 }
             }
             check(start.has_value(), "No walkable surface tile to start from");
-            std::vector<uint8_t> seen(size_t(lastFloor + 1) * side * side, 0), stepped(seen.size(), 0);
-            std::deque<Position> queue {*start};
-            seen[index(start->x, start->y, start->z)] = 1;
-            uint64_t links = 0, badLandings = 0;
-            while (!queue.empty()) {
-                const auto at = queue.front();
-                queue.pop_front();
-                for (int dy = -1; dy <= 1; ++dy) {
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        if (!dx && !dy) {
-                            continue;
-                        }
-                        const int x = at.x + dx, y = at.y + dy;
-                        if (!walkable(x, y, at.z)) {
-                            continue;
-                        }
-                        // Stepping onto a floor change moves the creature, however the tile was reached before (a
-                        // landing on it does not use it), so each link is followed once from a step.
-                        if (const auto landing = destination(x, y, at.z)) {
-                            seen[index(x, y, at.z)] = 1;
-                            if (stepped[index(x, y, at.z)]) {
-                                continue;
-                            }
-                            stepped[index(x, y, at.z)] = 1;
-                            ++links;
-                            if (!walkable(landing->x, landing->y, landing->z)) {
-                                ++badLandings;
-                                out << std::format("BAD_LANDING\t{},{},{}\t{},{},{}\n", x, y, at.z, landing->x, landing->y, landing->z);
-                                continue;
-                            }
-                            if (!seen[index(landing->x, landing->y, landing->z)]) {
-                                seen[index(landing->x, landing->y, landing->z)] = 1;
-                                queue.push_back(*landing);
-                            }
-                            continue;
-                        }
-                        if (seen[index(x, y, at.z)]) {
-                            continue;
-                        }
-                        seen[index(x, y, at.z)] = 1;
-                        queue.push_back(Position(x, y, at.z));
-                    }
-                }
-            }
-            uint64_t points = 0, reached = 0;
+            const auto result = walk(*start, out);
+            uint64_t reached = 0;
             std::array<uint64_t, lastFloor + 1> perFloor {}, reachedPerFloor {};
-            for (int z = firstFloor; z <= lastFloor; ++z) {
-                for (int y = area_.y; y < area_.y + side; ++y) {
-                    for (int x = area_.x; x < area_.x + side; ++x) {
-                        bool door = false;
-                        if (!point(x, y, z, door)) {
-                            continue;
-                        }
-                        ++points;
-                        ++perFloor[size_t(z)];
-                        if (seen[index(x, y, z)]) {
-                            ++reached;
-                            ++reachedPerFloor[size_t(z)];
-                        } else if (points - reached <= 20) {
-                            out << std::format("UNREACHED\t{},{},{}\t{}\n", x, y, z, door ? "door" : "floor-change");
-                        }
-                    }
+            for (const auto& [position, kind] : expected) {
+                const auto& [x, y, z] = position;
+                ++perFloor[size_t(z)];
+                const auto& visited = result.visited[index(position)];
+                const auto landing = kind == "floor-change" && visited.link ? destination(position) : std::nullopt;
+                if (visited.point && (kind != "floor-change" || (landing && tileAt(*landing)))) {
+                    ++reached;
+                    ++reachedPerFloor[size_t(z)];
+                } else {
+                    out << std::format("UNREACHED\t{},{},{}\t{}\n", x, y, z, kind);
                 }
             }
             for (int z = firstFloor; z <= lastFloor; ++z) {
@@ -496,25 +535,157 @@ namespace {
                 }
             }
             out << std::format(
-                "E3_WALK\tstart={},{},{}\tpoints={}\treached={}\tlinks={}\tbadLandings={}\n", start->x, start->y, start->z, points, reached,
-                links, badLandings
+                "E3_WALK\tstart={},{},{}\tpoints={}\treached={}\tlinks={}\tbadLandings={}\tcycles={}\n", start->x, start->y, start->z,
+                expected.size(), reached, result.links, result.badLandings, result.cycles
             );
-            // The saved file holds the points the placed map had, and the preset's floors all have some: the surface
-            // (doors, cave entrances), the storeys above and the cave and dungeons below.
-            check(perFloor == expected, "The reopened map has other points of interest than the placed map");
             for (const int z : {6, 7, 8}) {
                 check(perFloor[size_t(z)] > 0, std::format("No generated point of interest on floor {}", z));
             }
-            check(links > 0, "No floor change was followed");
-            check(reached == points && badLandings == 0, "The walker did not reach every point of interest");
+            check(result.links > 0, "No floor change was followed");
+            check(
+                reached == expected.size() && result.badLandings == 0 && result.cycles == 0,
+                "The walker did not reach every point of interest"
+            );
             out << "E3_WALK_PASS\n";
         }
 
     private:
-        const Map& map_;
+        const Tile* tileAt(const Position& position) const
+        {
+            return position.isValid() ? map_.getTile(position) : nullptr;
+        }
+
+        const BaseMap& map_;
         Area area_;
-        const std::vector<uint8_t>& existed_; // tiles there before generation: their doors and stairs are not the generator's
     };
+
+    bool hasDoor(const Tile& tile)
+    {
+        return std::ranges::any_of(tile.items, [](const auto& item) { return item->isDoor(); });
+    }
+
+    std::vector<Walker::Point> placedPoints(BaseMap& placed, const BaseMap& before, const std::vector<Position>& plannedDoors)
+    {
+        std::vector<Walker::Point> points;
+        for (const auto& location : placed.tiles()) {
+            const auto* tile = location.get();
+            if (!tile || before.getTile(tile->getPosition())) {
+                continue;
+            }
+            if (hasDoor(*tile)) {
+                points.push_back({tile->getPosition(), "door"});
+            }
+            if (Walker::floorChange(*tile)) {
+                points.push_back({tile->getPosition(), "floor-change"});
+            }
+        }
+        for (const auto& position : plannedDoors) {
+            const auto* tile = placed.getTile(position);
+            check(tile != nullptr, "Place omitted a planned entrance");
+            if (!hasDoor(*tile)) {
+                check(!tile->getWall(), "A planned entrance has neither a door nor a gap");
+                points.push_back({position, "gap"});
+            }
+        }
+        return points;
+    }
+
+    void checkWalker(std::ostream& out)
+    {
+        std::ostringstream diagnostics;
+        const auto findItem = [](const auto& matches) -> uint16_t {
+            for (const auto id : g_item_definitions.allIds()) {
+                const auto item = g_item_definitions.get(id);
+                if (item && item.clientId() && !item.hasFlag(ItemFlag::Unpassable) && matches(item)) {
+                    return id;
+                }
+            }
+            throw std::runtime_error("Missing walker fixture item");
+        };
+        const auto ground = findItem([](const auto& item) {
+            return item.isGroundTile() && std::ranges::none_of(Walker::floorFlags, [&](ItemFlag flag) { return item.hasFlag(flag); });
+        });
+        const auto linkItem = [&](ItemFlag wanted) {
+            return findItem([&](const auto& item) {
+                return std::ranges::all_of(Walker::floorFlags, [&](ItemFlag flag) { return item.hasFlag(flag) == (flag == wanted); });
+            });
+        };
+        const auto east = linkItem(ItemFlag::FloorChangeEast), north = linkItem(ItemFlag::FloorChangeNorth);
+        const auto down = linkItem(ItemFlag::FloorChangeDown);
+        const auto add = [&](BaseMap& map, Position position, uint16_t link = 0) {
+            auto* tile = map.getOrCreateTile(position);
+            tile->setGround(Item::Create(ground));
+            if (link) {
+                tile->items.push_back(Item::Create(link));
+            }
+            return tile;
+        };
+        const Area area {1, 1, 10};
+        const Position start(4, 4, 7), entry(5, 4, 7);
+        {
+            BaseMap map;
+            const Position intermediate(6, 4, 6), terminal(6, 3, 5), sideOfLink(6, 5, 6), sideOfLanding(7, 3, 5);
+            add(map, start);
+            add(map, entry, east);
+            add(map, intermediate, north);
+            add(map, sideOfLink);
+            add(map, terminal);
+            add(map, sideOfLanding);
+            const Walker walker(map, area);
+            const auto result = walker.walk(start, diagnostics);
+            const auto& middle = result.visited[walker.index(intermediate)];
+            check(
+                middle.point && middle.link && !middle.standing && !result.visited[walker.index(sideOfLink)].point
+                    && result.visited[walker.index(terminal)].standing && result.visited[walker.index(sideOfLanding)].point
+                    && result.links == 2,
+                "Walker exposed intermediate neighbours or missed the terminal landing"
+            );
+        }
+        {
+            BaseMap map;
+            const Position offset(5, 4, 8), loop(5, 5, 8);
+            add(map, start);
+            add(map, entry, down);
+            auto* below = add(map, offset, north);
+            add(map, loop, north);
+            const Walker walker(map, area);
+            const auto result = walker.walk(start, diagnostics);
+            check(
+                result.cycles == 1 && result.links == 2 && result.visited[walker.index(loop)].point
+                    && !result.visited[walker.index(entry)].standing && !result.visited[walker.index(loop)].standing,
+                "Walker did not stop the floor-change cycle"
+            );
+            below->items.push_back(Item::Create(east));
+            bool rejected = false;
+            try {
+                (void)walker.walk(start, diagnostics);
+            } catch (const std::runtime_error& failure) {
+                rejected = std::string_view(failure.what()).starts_with("Unsupported combined floor change");
+            }
+            check(rejected, "Walker accepted combined flags on the lower offset tile");
+        }
+        {
+            BaseMap map;
+            const Position sideOfLanding(6, 4, 7), descent(4, 5, 7), lower(4, 5, 8), ramp(4, 4, 8);
+            add(map, start);
+            add(map, entry, east);
+            add(map, sideOfLanding);
+            add(map, descent, down);
+            add(map, lower);
+            add(map, ramp, east);
+            const Walker walker(map, area);
+            const auto result = walker.walk(start, diagnostics);
+            // The missing upper tile makes BlackTek return the link tile itself as the terminal landing.
+            // The route through the lower ramp also lands on that tile.
+            const auto& reachedBothWays = result.visited[walker.index(entry)];
+            check(
+                reachedBothWays.point && reachedBothWays.link && reachedBothWays.standing && result.links == 3
+                    && result.visited[walker.index(sideOfLanding)].point,
+                "Walker did not explore a terminal tile already visited as a link"
+            );
+        }
+        out << "WALKER_CHECKS_PASS\n";
+    }
 
     void runCase(const std::string& name, const std::optional<fs::path>& source, std::ostream& out)
     {
@@ -533,34 +704,26 @@ namespace {
             area = existingArea(editor->map);
         }
         out << std::format("ORIGIN\t{}\t{}\t{}\t{}\n", area.x, area.y, side, side);
-        uint64_t existingInside = 0;
-        for (const auto& location : editor->map.tiles()) {
-            if (const auto* tile = location.get(); tile && area.contains(tile->getPosition().x, tile->getPosition().y)) {
-                ++existingInside;
-            }
-        }
-        out << std::format("EXISTING\ttiles={}\tinside={}\n", editor->map.getTileCount(), existingInside);
+        reportCoverage(editor->map, area, out);
         const auto initialTiles = editor->map.getTileCount();
-        std::vector<uint8_t> existed(size_t(lastFloor + 1) * side * side, 0);
-        for (const auto& location : editor->map.tiles()) {
-            const auto* tile = location.get();
-            if (tile && area.contains(tile->getPosition().x, tile->getPosition().y)) {
-                const auto& position = tile->getPosition();
-                existed[(size_t(position.z) * side + size_t(position.y - area.y)) * side + size_t(position.x - area.x)] = 1;
-            }
-        }
+        BaseMap before, placed;
+        captureArea(editor->map, area, before);
 
-        generate(*editor, area, out);
+        const auto plannedDoors = generate(*editor, area, out);
         const auto placedTiles = editor->map.getTileCount();
         check(placedTiles > initialTiles, "Place wrote nothing");
+        captureArea(editor->map, area, placed);
+        const auto expected = placedPoints(placed, before, plannedDoors);
+        out << std::format("ENTRANCES\tgaps={}\n", std::ranges::count(expected, std::string_view("gap"), &Walker::Point::kind));
         check(editor->actionQueue->undo() && editor->map.getTileCount() == initialTiles, "Undo did not restore the map");
+        checkArea(editor->map, area, before, "Undo");
         check(editor->actionQueue->redo() && editor->map.getTileCount() == placedTiles, "Redo did not restore the terrain");
+        checkArea(editor->map, area, placed, "Redo");
         out << "E1_UNDO_REDO_PASS\n";
         report(out, editor->map, area);
 
-        const auto placedDigest = digest(editor->map, area);
-        const auto expected = Walker(editor->map, area, existed).points();
-        const auto saved = fs::absolute(name + "-generated.otbm");
+        fs::create_directory(name);
+        const auto saved = fs::absolute(fs::path(name) / "generated.otbm");
         check(g_gui.SaveCurrentMap(FileName(wxString(saved.wstring())), false), "Save the generated map");
         editor->map.clearChanges();
         check(g_gui.CloseAllEditors(), "Close the generated map");
@@ -568,7 +731,7 @@ namespace {
         auto* reopened = g_gui.GetCurrentEditor();
         check(reopened != nullptr, "Reopened map editor missing");
         check(reopened->map.getTileCount() == placedTiles, "Reopened tile count differs");
-        check(digest(reopened->map, area) == placedDigest, "The reopened area differs from the placed area");
+        checkArea(reopened->map, area, placed, "Reopen", true);
         out << "E1_ROUNDTRIP_PASS" << '\n';
 
         if (source) {
@@ -581,7 +744,7 @@ namespace {
             Map empty;
             checkNonDestruction(empty, reopened->map, area, out);
         }
-        Walker(reopened->map, area, existed).run(expected, out);
+        Walker(reopened->map, area).run(expected, out);
         reopened->map.clearChanges();
         check(g_gui.CloseAllEditors(), "Close the maps");
         out << std::format("CASE_PASS\t{}\n", name);
@@ -599,11 +762,16 @@ namespace {
             wxString error;
             std::vector<std::string> warnings;
             check(g_version.LoadVersion("1098-BlackTek", error, warnings), "Load client: " + error.ToStdString());
+            checkWalker(out);
+            if (fs::is_regular_file(".g9-walker-only")) {
+                out.close();
+                std::_Exit(0);
+            }
             g_settings.setInteger(Config::UNDO_MEM_SIZE, 8192);
             g_settings.setInteger(Config::UNDO_SIZE, 400);
             installSamples();
             runCase("new", std::nullopt, out);
-            runCase("existing", fs::absolute("existing.otbm"), out);
+            runCase("existing", fs::absolute(fs::path("source") / "existing.otbm"), out);
             out << "DONE\n";
             out.close();
             std::_Exit(0);

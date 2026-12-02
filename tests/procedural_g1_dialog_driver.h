@@ -20,6 +20,27 @@ struct TerrainBenchmarkProbe {
     {
         return dialog.prepared_.value().preview.getChanges().size();
     }
+
+    static std::vector<Position> plannedDoors(const TerrainGeneratorDialog& dialog)
+    {
+        std::vector<Position> doors;
+        const auto append = [&](const auto& self, const rme::procedural::PreparedTerrain& prepared) -> void {
+            const auto& plan = prepared.plan;
+            const auto& region = plan.config.region;
+            for (size_t i = 0; i < plan.doors.size(); ++i) {
+                if (plan.doors[i]) {
+                    doors.emplace_back(region.x + int(i % region.width), region.y + int(i / region.width), region.z);
+                }
+            }
+            for (const auto* floor : {prepared.cave.get(), prepared.plateau.get()}) {
+                if (floor) {
+                    self(self, *floor);
+                }
+            }
+        };
+        append(append, dialog.prepared_.value());
+        return doors;
+    }
 };
 
 namespace procedural_g1_dialog_driver {
