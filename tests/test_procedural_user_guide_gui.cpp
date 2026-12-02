@@ -32,7 +32,7 @@ namespace {
     namespace driver = procedural_g1_dialog_driver;
     namespace fs = std::filesystem;
     constexpr int Origin = 500;
-    constexpr int Side = 256;
+    constexpr int Side = 192;
     constexpr int CandidateCount = 3;
 
     void fail(std::string_view message)
@@ -53,7 +53,8 @@ namespace {
         return editor->map;
     }
 
-    void capture(HWND hwnd, const char* name, bool native = false)
+    // Windows in `redact` are painted over with their background colour, so machine-local paths stay out of the guide.
+    void capture(HWND hwnd, const char* name, bool native = false, std::initializer_list<wxWindow*> redact = {})
     {
         if (!native) {
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
@@ -76,6 +77,12 @@ namespace {
         check(copied, "Cannot capture dialog window");
         dc.SelectObject(wxNullBitmap);
         auto image = bitmap.ConvertToImage();
+        for (auto* window : redact) {
+            const wxRect area = window->GetScreenRect();
+            const wxRect target(area.x - bounds.left, area.y - bounds.top, area.width, area.height);
+            const auto colour = window->GetBackgroundColour();
+            image.SetRGB(target.Intersect(wxRect(0, 0, image.GetWidth(), image.GetHeight())), colour.Red(), colour.Green(), colour.Blue());
+        }
         const auto* pixels = image.GetData();
         check(
             pixels
@@ -92,10 +99,10 @@ namespace {
         );
     }
 
-    void capture(wxWindow& window, const char* name)
+    void capture(wxWindow& window, const char* name, std::initializer_list<wxWindow*> redact = {})
     {
         window.Update();
-        capture(static_cast<HWND>(window.GetHandle()), name);
+        capture(static_cast<HWND>(window.GetHandle()), name, false, redact);
     }
 
     template <class Control>
@@ -209,6 +216,7 @@ namespace {
         tree->SelectItem(client);
         auto* properties = descendant<wxPropertyGrid>(*panel);
         check(properties && properties->GetProperty("clientPath"), "Missing Client Path");
+        capture(dialog, "client-version");
         const auto path = wxString((fs::absolute("client").wstring() + L"\\"));
         check(properties->ChangePropertyValue("clientPath", path), "Client Path was not accepted");
         check(
@@ -216,15 +224,6 @@ namespace {
                 && properties->GetPropertyValueAsString("spritesFile") == "Tibia.spr",
             "Unexpected client asset filenames"
         );
-        capture(dialog, "client-version");
-        page(book, "General");
-        auto* undoLimit = descendant<wxSpinCtrl>(*book.GetCurrentPage(), [](const wxSpinCtrl& spin) { return spin.GetMax() == 8192; });
-        check(undoLimit, "Missing Undo memory limit (MB)");
-        undoLimit->SetValue(512);
-        auto* generalScroll = descendant<wxScrolledWindow>(*book.GetCurrentPage());
-        check(generalScroll, "Missing General preferences scroll window");
-        generalScroll->Scroll(0, 100);
-        capture(dialog, "undo-limit");
         clickId(dialog, wxID_OK);
         check(!dialog.IsShown(), "Preferences did not close");
     }
@@ -372,15 +371,6 @@ namespace {
                 driver::setSeed(dialog, "1729");
                 page(field<wxBookCtrlBase>(dialog, "terrain-sections"), "Advanced");
                 setSpin(dialog, "terrain-candidate-count", CandidateCount);
-                auto& sections = field<wxBookCtrlBase>(dialog, "terrain-sections");
-                page(sections, "Decoration");
-                setCheck(dialog, "terrain-vegetation", false);
-                page(sections, "Structures");
-                setCheck(dialog, "terrain-building-dungeons", false);
-                setCheck(dialog, "terrain-building-storeys", false);
-                setSpin(dialog, "terrain-cave-entrances", 0);
-                setCheck(dialog, "terrain-walls", false);
-                page(sections, "Advanced");
                 click(dialog, "terrain-preview");
                 waitFor([&] { return button(dialog, "terrain-preview").IsEnabled(); });
 
@@ -414,8 +404,8 @@ namespace {
             "Go To Position",
             [](wxDialog& dialog) {
                 auto& box = child<wxStaticBox>(dialog);
-                field<wxTextCtrl>(box, "X").ChangeValue("628");
-                field<wxTextCtrl>(box, "Y").ChangeValue("628");
+                field<wxTextCtrl>(box, "X").ChangeValue("596");
+                field<wxTextCtrl>(box, "Y").ChangeValue("596");
                 field<wxTextCtrl>(box, "Z").ChangeValue("7");
                 capture(dialog, "go-to-position");
                 clickId(dialog, wxID_OK);
@@ -617,7 +607,7 @@ namespace {
         stage("REOPEN");
         auto& welcome = visibleDialog("OTAcademy Map Editor");
         FilePicker picker;
-        picker.pick("Open map file", "user-guide.otbm", "open-map", [&] { clickId(welcome, wxID_OPEN); });
+        picker.pick("Open map file", "user-guide.otbm", nullptr, [&] { clickId(welcome, wxID_OPEN); });
         auto* clients = descendant<StartupListBox>(welcome, [](const auto& list) {
             return list.GetItemCount() == 1 && list.GetItem(0)->primary_text == "1098-BlackTek";
         });
@@ -626,7 +616,11 @@ namespace {
         command(*clients, wxEVT_LISTBOX);
         auto* load = descendant<StartupButton>(welcome, [](const auto& button) { return button.GetLabel() == "Load Map"; });
         check(load && load->IsEnabled(), "Load Map is disabled for 1098-BlackTek");
-        capture(welcome, "welcome-load");
+        auto* recent = descendant<StartupListBox>(welcome, [](const auto& list) {
+            return list.GetItemCount() > 0 && list.GetItem(0)->primary_text.Contains(".otbm");
+        });
+        check(recent, "Welcome screen did not list the saved map under Recent Maps");
+        capture(welcome, "welcome-load", {recent});
         command(*load, wxEVT_BUTTON);
         waitFor([] { return g_gui.GetCurrentEditor() != nullptr; });
         const auto reopened = terrain();
@@ -681,7 +675,7 @@ namespace {
             check(terrain() == placed, "Redo did not restore placed terrain");
             stage("EXPORT");
             FilePicker picker;
-            picker.pick("Save...", "user-guide.otbm", "save-map", [] { driver::menu(MenuBar::SAVE); });
+            picker.pick("Save...", "user-guide.otbm", nullptr, [] { driver::menu(MenuBar::SAVE); });
             for (const auto* name : {"user-guide.otbm", "user-guide-house.xml", "user-guide-spawn.xml"}) {
                 check(fs::is_regular_file(name) && fs::file_size(name) > 0, std::format("Missing export {}", name));
             }

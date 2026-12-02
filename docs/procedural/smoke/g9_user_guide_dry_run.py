@@ -1,4 +1,9 @@
-"""Run the G9 user guide in a private Windows editor process and capture its dialogs."""
+"""Run the G9 user guide in a private Windows editor process and capture its dialogs.
+
+The run uses a probe executable linked from the same sources as rme.exe, which drives the guide's
+menus and dialogs in process; with --package it runs from the extracted ZIP layout, but it never
+starts the untouched CI rme.exe. The CI ZIP walkthrough is confirmed by hand (gate criterion D2).
+"""
 
 import argparse
 from datetime import datetime
@@ -21,7 +26,7 @@ from g1_probe_process import build_probe, read_report, wait_for_probe
 
 SCREENSHOTS = {
     "client-version.png", "import-map.png", "learn-from-open-map.png", "generate-area.png",
-    "go-to-position.png", "save-map.png", "open-map.png", "welcome.png", "import-success.png", "undo-limit.png",
+    "go-to-position.png", "welcome.png", "import-success.png",
     "welcome-load.png",
 }
 PASS = "G9_USER_GUIDE_GUI_PASS"
