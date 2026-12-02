@@ -695,14 +695,39 @@ std::expected<LearningSample, std::string> inspectLearningSample(const SemanticM
     LearningSample sample;
     sample.stats = *stats;
     sample.present = std::accumulate(stats->kindTiles.begin(), stats->kindTiles.end(), uint64_t{0});
-    sample.recognized = std::accumulate(stats->kindTiles.begin(), stats->kindTiles.begin() + naturalKindCount, uint64_t{0});
-    if (sample.recognized < 1024 || sample.recognized * 2 < sample.present)
-        return std::unexpected(std::format("{} recognized, {} skipped, {} present. Need at least 1024 natural tiles and 50% coverage.",
-            sample.recognized, sample.present - sample.recognized, sample.present));
-    std::vector<KeyTiles> keys;
+    sample.recognized = std::accumulate(stats->kindTiles.begin(), stats->kindTiles.begin() + naturalKindCount, uint64_t {0});
     const auto summary = summarize(map);
-    for (size_t i = 0; i < map.groundKeys().size(); ++i)
+    if (sample.recognized < 1024 || sample.recognized * 2 < sample.present) {
+        // Name the grounds that were skipped most, so the mapping can be fixed where it matters.
+        std::vector<std::pair<uint64_t, std::string>> skipped;
+        for (size_t i = 0; i < map.groundKeys().size(); ++i) {
+            const auto& key = map.groundKeys()[i];
+            const auto entry = std::ranges::find(mapping, key, &KeyMapEntry::key);
+            const auto kind = entry == mapping.end() ? StyleKind::Unmapped : entry->kind;
+            if (size_t(kind) >= naturalKindCount && kind != StyleKind::NoGround && summary.groundKeyStats[i].tiles) {
+                skipped.emplace_back(
+                    summary.groundKeyStats[i].tiles,
+                    std::format("{} ({}, {})", key.empty() ? "-" : key, styleKindName(kind), summary.groundKeyStats[i].tiles)
+                );
+            }
+        }
+        std::ranges::sort(skipped, std::greater {});
+        std::string top;
+        for (size_t i = 0; i < std::min<size_t>(3, skipped.size()); ++i) {
+            top += (i ? ", " : "") + skipped[i].second;
+        }
+        return std::unexpected(
+            std::format(
+                "{} recognized, {} skipped, {} present. Need at least 1024 natural tiles and 50% coverage. Most skipped grounds: {}. "
+                "Map them to Grass, Dirt, Rock, Shore or Water if they are natural ground.",
+                sample.recognized, sample.present - sample.recognized, sample.present, top.empty() ? "-" : top
+            )
+        );
+    }
+    std::vector<KeyTiles> keys;
+    for (size_t i = 0; i < map.groundKeys().size(); ++i) {
         keys.push_back({map.groundKeys()[i], summary.groundKeyStats[i].tiles});
+    }
     sample.palette = choosePalette(mapping, keys);
     auto decor = extractDecorContext(map, mapping, b.z, b.z, stop);
     if (!decor) return std::unexpected("Invalid mapping or analysis cancelled.");
