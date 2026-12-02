@@ -3,7 +3,7 @@
 All source maps were generated from empty maps in RME Redux. The source maps were used only to
 learn these workflow examples. Each user can learn a profile from their own maps.
 
-Tool commit `573eac6f2ee5b6f70943ba0c7f77831c902e8089`. Client 10.98 (`1098-BlackTek`).
+Tool commit `4a14eeae1d30c515b6358c765495aebc5bb9efbc`. Client 10.98 (`1098-BlackTek`).
 
 - `items.otb` SHA-256 `9f73f8bf0d5799cd7caef1b37ec979a14fcaa52405127c7838a13b32ab1a67ee`
 - `Tibia.dat` SHA-256 `14bc3d04b8167744e3207a09da1ae1fecb89d4222e50ed93850defee032458cb`
