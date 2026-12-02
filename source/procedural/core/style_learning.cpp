@@ -991,9 +991,13 @@ std::expected<StyleProfile, std::string> fitLearningSample(const LearningSample&
     profile.overlays = sample.overlays;
     profile.buildings = sample.buildings;
     profile.interiors = sample.interiors;
-    profile.wallStacks = sample.wallStacks;
+    // Wall stacks and carpets belong to buildings. A sample whose walls form no building (fences, lone walls) keeps
+    // them out of the profile, as the combined multi-sample path does.
+    if (sample.buildings.density) {
+        profile.wallStacks = sample.wallStacks;
+        profile.carpet = sample.carpet;
+    }
     profile.structures = sample.structures;
-    profile.carpet = sample.carpet;
     profile.rockOutlinePermille = sample.rockOutlinePermille;
     profile.unreachedRockPermille = sample.unreachedRockPermille;
     profile.unreachedWalkPermille = sample.unreachedWalkPermille;
