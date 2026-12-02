@@ -3679,7 +3679,7 @@ void run() {
         doors(250, report);
         doorsBesideWallStacks(250, report);
         doorGapBesideProtectedWall(report);
-        ruinsAndCamps(250, report);
+		ruinsAndCamps(250, report);
 		campfires(250, report);
 		guiCaves(report);
         // Iteration 50: both wall-brush candidates measured; the ground-brush wall stays supported.

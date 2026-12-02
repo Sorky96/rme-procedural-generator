@@ -701,7 +701,7 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 	uint64_t decorPlacements = 0;
 	uint64_t placements = 0;
     uint64_t doorRequests = 0;
-    // Surface leaves writable cells beside existing ground empty; every other cell must be placed.
+	// Surface leaves writable cells beside existing ground empty; every other cell must be placed.
     const auto keepClear = !cave && !upper && plan.config.algorithm == GenerationAlgorithm::Surface
         ? surfaceKeepClear(snapshot, profileNeedsEdgeClearance(plan.profile))
         : std::vector<uint8_t>();
@@ -799,7 +799,7 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
             }
             ++doorRequests;
         }
-        if (!plan.wallStack.empty() && plan.wallStack[i] && (!plan.items[i] || plan.wallStack[i] > plan.profile.wallStacks.size() ||
+		if (!plan.wallStack.empty() && plan.wallStack[i] && (!plan.items[i] || plan.wallStack[i] > plan.profile.wallStacks.size() ||
 			!plan.profile.wallStacks[plan.wallStack[i] - 1].ppm || (!plan.walls.empty() && plan.walls[i]))) co_return std::unexpected(PreviewError::InvalidPlan);
 		if (!plan.structure.empty() && plan.structure[i]) {
 			const size_t k = size_t(plan.structure[i] - 1) / 256, c = size_t(plan.structure[i] - 1) % 256;
@@ -879,7 +879,7 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
     if (!cave && doorRequests && (!charge(doorRequests, sizeof(size_t)) || !charge(kSnapshotAllocationOverhead))) {
         co_return std::unexpected(PreviewError::Limit);
     }
-    // Grid and vector growth allowances cover the entire clipped context. Tile
+	// Grid and vector growth allowances cover the entire clipped context. Tile
 	// allowances deliberately include a plain ground even for absent halo tiles.
 	// This is a conservative owned-buffer estimate, not an allocator/RSS bound.
 	const uint64_t cells = uint64_t((right-1)/64-left/64+1) * uint64_t((bottom-1)/64-top/64+1);
