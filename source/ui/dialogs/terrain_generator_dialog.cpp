@@ -182,7 +182,7 @@ wxString describe(PreparationInputError error) {
 		case PreparationInputError::InvalidParameters:
 			return "The surface settings are not valid.";
         case PreparationInputError::UpperFloorOccupied:
-            return "The floor above the area is not empty: mountain tops need an empty rectangle.";
+            return "The floor above the area is not empty: mountain tops and building storeys need it empty.";
         case PreparationInputError::NoUpperFloor:
             return "The requested mountain levels extend above z=0; reduce Mountain levels or choose a lower surface floor.";
         case PreparationInputError::NoLowerFloor:
