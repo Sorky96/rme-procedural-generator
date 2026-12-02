@@ -134,3 +134,18 @@ Not verified:
 - Review of `983d45c` and `ef4d093`.
 - `test_universal_rotator` does not link (the generator dialog is compiled only into `rme`, `source/procedural/CMakeLists.txt`); this predates G9 and CI does not build that target.
 - Hosted CI.
+
+## I80 — user guide (2026-12-02)
+
+1. **Guide and dry run** (delegated to Codex): `1eeb962` (`USER_GUIDE.md`, six steps, screenshots), `9b4fe82` (`tests/test_procedural_user_guide_gui.cpp`, `docs/procedural/smoke/g9_user_guide_dry_run.py`: drives the guide's menus and dialogs in a probe process from a clean runtime to a saved and reopened OTBM, then learns from the generated terrain).
+2. **Review (Codex, medium): 1 High, 2 Medium, 2 Low**, fixed by me after Codex hit its usage limit:
+   - High, generator bug: with the shipped `multi-floor` preset at (500, 500, 7), seed 1729, Preview was refused. A wall stack replaced the piece beside a door, RME's wall logic made the door cell a pole and no door fits a pole. `c9108e5` keeps the wall pieces beside doors; `3578e6c` adds `I80_DOORS_BESIDE_WALL_STACKS_PASS` to the resolver probe (stacks on every side mask): it failed before the fix with the same preview error and passes after; `f5e8f78` gives door failures their own error and message instead of the ground-brush one. Shipped samples and G5 unchanged.
+   - Medium: the walkthrough needed a 512 MB Undo limit. `df408b1`, `7462170`: the full `multi-floor` preset (walls, caves, floors) at 192 × 192 fits the default 40 MB; the guide explains the Undo refusal for larger areas. Place refusing over the limit is intended (Hard rule 2 holds: nothing is written).
+   - Medium: the dry run uses a probe executable linked from the same sources, not the untouched CI `rme.exe`; stated in the runner. The CI ZIP walkthrough is confirmed by hand (D2).
+   - Low: screenshots showed local paths. Preferences are captured before the client path is entered, Recent Maps is blanked, native file pickers are no longer captured. Build command and menu name corrected.
+3. **Verification on `7462170`:** `rme` and procedural targets build; `ctest -R test_procedural_` 34/34; dry run `G9_USER_GUIDE_DRY_RUN_PASS` twice; SUITE_PASS; LEARNING_DIALOG_PASS; Rob `G8_ROBUSTNESS_PASS`; Res `--surface` passed with the new marker; after the door fix G5 `--i47` `G5_GATE_PASS` and `g9_check_samples.py --regenerate` `G9_SAMPLES_PASS` (package byte-identical); docs checks 5/5; changed-line format check PASS.
+
+Not verified:
+- Review of `c9108e5`…`7462170` (Codex usage limit; requested after it resets).
+- D2 by hand on the CI ZIP (user).
+- Doors on cave, dungeon and storey floors were not re-examined for the same pole case; the fix covers surface building walls.
