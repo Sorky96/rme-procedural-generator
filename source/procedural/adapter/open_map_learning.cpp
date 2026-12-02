@@ -50,14 +50,19 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
         if (tile->hasOptionalBorder()) traits |= bit(Trait::OptionalBorder);
         if (tile->ground) {
             traits |= bit(Trait::HasGround) | walkTraits(*tile->ground);
-            if (!tile->ground->typeExists() || tile->ground->isInvalidOTBMItem()) traits |= bit(Trait::Unknown);
-            else {
+            if (!tile->ground->typeExists() || tile->ground->isInvalidOTBMItem()) {
+                traits |= bit(Trait::Unknown);
+            } else {
                 grounds[cell] = tile->ground->getID();
-                if (const auto* brush = tile->ground->getGroundBrush()) {
-                    auto interned = destination.internGroundKey(brush->getName());
-                    if (!interned) return std::unexpected("Too many ground names.");
-                    key = *interned;
+                // A ground with no ground brush is keyed by its item name, as reference import does, so it can be
+                // mapped (e.g. a plain "grass" item placed without the brush) instead of counting as no ground.
+                const auto* brush = tile->ground->getGroundBrush();
+                const auto name = brush ? brush->getName() : "item " + std::string(tile->ground->getDefinition().name());
+                auto interned = destination.internGroundKey(name);
+                if (!interned) {
+                    return std::unexpected("Too many ground names.");
                 }
+                key = *interned;
             }
         }
         std::vector<std::string> tileOverlays;
