@@ -55,7 +55,8 @@ def companion_names(path):
         if not attributes or attributes[0] != 2:
             raise ValueError(f"{path}: expected OTBM map-data node")
 
-    tags = {11: "monster" if version == 5 else "spawn", 13: "house", 23: "npc", 24: "zones"}
+    split_spawns = version in (4, 5)  # RME normalizes both on-disk values to MAP_OTBM_5.
+    tags = {11: "monster" if split_spawns else "spawn", 13: "house", 23: "npc", 24: "zones"}
     names = {}
     offset = 1
     while offset < len(attributes):
@@ -79,7 +80,7 @@ def companion_names(path):
             else:
                 names.pop(tags[tag], None)
         offset = end
-    suffixes = ("monster", "npc") if version == 5 else ("spawn",)
+    suffixes = ("monster", "npc") if split_spawns else ("spawn",)
     return names, (*suffixes, "house", "zones", "waypoint")
 
 
