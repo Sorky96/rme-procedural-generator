@@ -356,8 +356,13 @@ void StyleLearningDialog::Tick() {
             // client does not let one walk on (marked "unpassable" when it has no brush) is water whatever its name;
             // the "swamp" and "dark swamp" brushes are bog water too (the Swamp biome uses "swamp" for water), while
             // "walkable swamp", mossy and muddy floors are land.
-            std::vector<KeyRule> rules{{"unpassable", StyleKind::Water}, {"walkable", StyleKind::Grass}, {"swamp", StyleKind::Water},
-                {"mossy", StyleKind::Grass}, {"muddy", StyleKind::Dirt}};
+            std::vector<KeyRule> rules {
+                {"unpassable", StyleKind::Water},
+                {"walkable", StyleKind::Grass},
+                {"swamp", StyleKind::Water},
+                {"mossy", StyleKind::Grass},
+                {"muddy", StyleKind::Dirt}
+            };
             rules.insert(rules.end(), defaultKeyRules().begin(), defaultKeyRules().end());
             auto proposed = proposeKeyMap(sample_->groundKeys(), rules);
             promoteMainLand(proposed, *sample_);

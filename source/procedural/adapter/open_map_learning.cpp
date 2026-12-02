@@ -58,9 +58,9 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
                 // mapped (e.g. a plain "grass" item placed without the brush) instead of counting as no ground. One the
                 // client does not let creatures walk on is marked, so the mapping can tell bog water from land.
                 const auto* brush = tile->ground->getGroundBrush();
-                const auto name = brush ? brush->getName()
-                                        : "item " + std::string(tile->ground->getDefinition().name())
-                        + (tile->ground->isBlocking() ? " (unpassable)" : "");
+                const auto name = brush
+                    ? brush->getName()
+                    : "item " + std::string(tile->ground->getDefinition().name()) + (tile->ground->isBlocking() ? " (unpassable)" : "");
                 auto interned = destination.internGroundKey(name);
                 if (!interned) {
                     return std::unexpected("Too many ground names.");
