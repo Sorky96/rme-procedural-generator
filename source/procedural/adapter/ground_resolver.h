@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "procedural/adapter/generation_input.h"
 #include <array>
 #include <span>
 #include <string>
 #include <vector>
+#include "procedural/adapter/generation_input.h"
+#include "procedural/core/style_profile.h"
 
 namespace rme::procedural {
 
@@ -106,7 +107,8 @@ struct GroundProfile {
 	// Doodad brush or "raw:tree:<id>" of the trees standing in the water (DecorTuning::shoreTreePermille; vegetation only);
 	// empty = such trees are left out.
 	std::string waterTree;
-	bool operator==(const GroundProfile&) const = default;
+    StyleGroundDecorPalettes groundDecor {};
+    bool operator==(const GroundProfile&) const = default;
 	std::string caveEntrance, caveExit, caveGround;
 	std::string caveWall;
     std::string caveDoor; // wall brush supplying closed, unlocked normal doors

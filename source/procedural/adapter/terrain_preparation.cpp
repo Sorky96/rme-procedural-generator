@@ -296,6 +296,23 @@ std::expected<PreparationPreflight, PreparationError> preflight(
 		if (!validName(name.size())) return fail(PreparationInputError::InvalidProfile);
 		profileBytes += stringCopyBytes(name.size());
 	}
+    bool groundDecor = false;
+    for (const auto& palette : profile.groundDecor) {
+        if (!palette) {
+            continue;
+        }
+        if (!vegetation || palette->picks.size() > maxGroundDecorPicks) {
+            return fail(PreparationInputError::InvalidProfile);
+        }
+        groundDecor |= !palette->picks.empty();
+        profileBytes += kSnapshotAllocationOverhead + palette->picks.size() * sizeof(StyleMix);
+        for (const auto& pick : palette->picks) {
+            if (!validName(pick.brush.size())) {
+                return fail(PreparationInputError::InvalidProfile);
+            }
+            profileBytes += stringCopyBytes(pick.brush.size());
+        }
+    }
 	if (profile.structures.size() > GroundProfile::structureCount) return fail(PreparationInputError::InvalidProfile);
 	for (const auto& structure : profile.structures) {
 		if (structure.cells.size() > GroundProfile::structureCells) return fail(PreparationInputError::InvalidProfile);
@@ -381,7 +398,16 @@ std::expected<PreparationPreflight, PreparationError> preflight(
 		semanticBytes += 2 * cellCount + 2 * kSnapshotAllocationOverhead;
 		// The I63 margin mask, alive with them.
 		if (config.protectionMargin) semanticBytes += cellCount + kSnapshotAllocationOverhead;
-		if (background) {
+        if (groundDecor) {
+            // Connectivity uses a decor copy, two input masks, a mutable walkable mask, visited cells and a queue.
+            constexpr uint64_t bytesPerCell = 20;
+            constexpr uint64_t overhead = 6 * kSnapshotAllocationOverhead;
+            if (cellCount > (UINT64_MAX - semanticBytes - overhead) / bytesPerCell) {
+                return fail(PreparationInputError::MemoryLimit);
+            }
+            semanticBytes += cellCount * bytesPerCell + overhead;
+        }
+        if (background) {
 			// The worker owns a mask copy; combined protection is moved into it.
 			if (cellCount > UINT64_MAX - semanticBytes - kSnapshotAllocationOverhead) return fail(PreparationInputError::MemoryLimit);
 			semanticBytes += cellCount + kSnapshotAllocationOverhead;
@@ -612,6 +638,7 @@ TerrainPreparationSteps runPreparation(
                             floorProfile.brushes[0] = profile.plateauGround;
                             floorProfile.wall.clear(); floorProfile.door.clear(); floorProfile.campfire.clear();
                             floorProfile.grassMix = {}; floorProfile.grassMixPermille = {};
+                            floorProfile.groundDecor = {};
                             floorProfile.grassMixDecorKeep = GroundProfile {}.grassMixDecorKeep; floorProfile.grassMixDecor = {}; floorProfile.treeMix = {}; floorProfile.treeMixPermille = {}; floorProfile.bushMix = {}; floorProfile.bushMixPermille = {}; floorProfile.overlay = {}; floorProfile.overlayTreePpm = {}; floorProfile.overlayGroundPpm = {}; floorProfile.interior = {}; floorProfile.interiorPpm = {}; floorProfile.wallStacks = {}; floorProfile.structures = {}; floorProfile.carpet.clear(); floorProfile.carpetPpm = 0; floorProfile.waterTree.clear();
                         }
                         auto resolved = resolveSurfacePlan(floorInput, floorGrid, floorProfile, semanticBytes, stop,
@@ -996,6 +1023,7 @@ TerrainPreparationSteps runPreparation(
                         if (!withStoreys) upperProfile.wall.clear();
                         upperProfile.door.clear();
                         upperProfile.campfire.clear();
+                        upperProfile.groundDecor = {};
                         // Caps and storeys use their own ground; the learned mixes belong to the surface below.
                         upperProfile.grassMix = {}; upperProfile.grassMixPermille = {};
                         upperProfile.grassMixDecorKeep = GroundProfile {}.grassMixDecorKeep; upperProfile.grassMixDecor = {}; upperProfile.treeMix = {}; upperProfile.treeMixPermille = {}; upperProfile.bushMix = {}; upperProfile.bushMixPermille = {}; upperProfile.overlay = {}; upperProfile.overlayTreePpm = {}; upperProfile.overlayGroundPpm = {}; upperProfile.interior = {}; upperProfile.interiorPpm = {}; upperProfile.wallStacks = {}; upperProfile.structures = {}; upperProfile.carpet.clear(); upperProfile.carpetPpm = 0; upperProfile.waterTree.clear();

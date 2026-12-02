@@ -59,7 +59,8 @@ struct SurfaceGrid {
 	// Loose floor tiles around ruins: Grass or Dirt cells drawn with the floor ground (a listed cell that is no longer Grass
 	// or Dirt is ignored). Empty unless set.
 	std::vector<uint32_t> strewn;
-	[[nodiscard]] bool valid() const noexcept;
+    std::vector<uint8_t> fordCells; // Shore stamped to cross water, excluded from learned decoration
+    [[nodiscard]] bool valid() const noexcept;
 	uint64_t fingerprint() const;
 };
 
@@ -109,7 +110,14 @@ void trimSpits(std::vector<SurfaceKind>& kinds, uint32_t width, uint32_t height)
 // Crossings of at least 8 water cells get a natural shape (swinging axis, varying width, iteration 14d) driven by the seed and the
 // absolute position of the area; shorter ones stay straight.
 // `repair` (iteration 23): only components that hold a door or an exit and are not the start's component get a ford, whatever their size.
-struct FordShape { uint64_t seed = 0; int32_t x = 0; int32_t y = 0; bool repair = false; std::span<const uint32_t> sites = {}; };
+struct FordShape {
+    uint64_t seed = 0;
+    int32_t x = 0;
+    int32_t y = 0;
+    bool repair = false;
+    std::span<const uint32_t> sites = {};
+    std::span<uint8_t> fordCells = {};
+};
 
 std::expected<void, SurfaceError> placeFords(std::vector<SurfaceKind>& kinds, uint32_t width, uint32_t height, uint32_t reach,
 	std::span<const uint32_t> doors, std::stop_token stop = {}, FordShape shape = {});

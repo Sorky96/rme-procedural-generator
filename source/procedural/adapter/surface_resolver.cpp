@@ -42,6 +42,7 @@ constexpr uint64_t wallStackStream = 0x73325f77616c6c73ULL; // "s2_walls"
 constexpr uint64_t structureStream = 0x73325f7772656b73ULL; // "s2_wreks"
 constexpr uint64_t carpetStream = 0x73325f6361727065ULL; // "s2_carpe"
 constexpr uint64_t variantStream = 0x73325f7661726e74ULL; // "s2_varnt"
+constexpr uint64_t groundPickStream = 0x6764635f7069636bULL, groundVariantStream = 0x6764635f76617269ULL;
 constexpr uint32_t overlayPatchCut = 39000; // grassPatchValue at or above this: 32% of the cells (measured on 1000 x 1000)
 
 uint64_t mixHash(uint64_t value) {
@@ -49,6 +50,17 @@ uint64_t mixHash(uint64_t value) {
 	value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
 	value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
 	return value ^ (value >> 31);
+}
+
+constexpr size_t decorClass(SurfaceKind kind)
+{
+    if (kind == SurfaceKind::Lake || kind == SurfaceKind::River) {
+        return size_t(StyleKind::Water);
+    }
+    if (kind >= SurfaceKind::Grass && kind <= SurfaceKind::Shore) {
+        return size_t(kind) - size_t(SurfaceKind::Grass);
+    }
+    return naturalKindCount;
 }
 
 constexpr std::string_view fallbackHoleBrush = "cave hole";
@@ -192,6 +204,23 @@ std::expected<DecorSource, ResolveError> checkDecorBrush(std::string_view name, 
 		if (!decorItemPlaceable(source.item(roll))) return std::unexpected(ResolveError::InvalidItem);
 	}
 	return source;
+}
+
+std::expected<DecorSource, ResolveError> checkGroundDecorBrush(std::string_view name, std::stop_token stop)
+{
+    const DecorSource source = findDecorSource(name, maxDecorChance);
+    if (!source) {
+        return std::unexpected(ResolveError::InvalidProfile);
+    }
+    for (uint64_t roll = 1; roll <= (source.raw ? 1 : source.total); ++roll) {
+        if (roll % 1024 == 0 && stop.stop_requested()) {
+            return std::unexpected(ResolveError::Cancelled);
+        }
+        if (!groundDecorItemPlaceable(source.item(roll))) {
+            return std::unexpected(ResolveError::InvalidItem);
+        }
+    }
+    return source;
 }
 
 bool hasCave(const GroundProfile& profile) noexcept {
@@ -425,7 +454,9 @@ std::expected<GroundPlan, ResolveError> resolveSurfacePlan(
 	const bool doored = !profile.door.empty();
 	if (doored && (!walled || !doorTypeOf(profile.door))) return std::unexpected(ResolveError::InvalidProfile);
 	const bool vegetation = input.config.vegetation;
-	if (vegetation != (decor != nullptr) ||
+    const bool groundDecor
+        = vegetation && std::ranges::any_of(profile.groundDecor, [](const auto& palette) { return palette.has_value(); });
+    if (vegetation != (decor != nullptr) ||
 		profile.decorCount != (vegetation ? GroundProfile::decorationCount : 0)) {
 		return std::unexpected(ResolveError::InvalidProfile);
 	}
@@ -539,7 +570,31 @@ std::expected<GroundPlan, ResolveError> resolveSurfacePlan(
 		if (name->size() + 1 > maxPlanBytes - payloadBytes) return std::unexpected(ResolveError::PlanLimit);
 		payloadBytes += name->size() + 1;
 	}
-	for (const auto& name : std::views::join(std::array<std::span<const std::string>, 2> {profile.overlay, profile.interior})) {
+    for (const auto& palette : profile.groundDecor) {
+        if (!palette) {
+            continue;
+        }
+        if (!vegetation || palette->coveragePermille > 1000 || (palette->coveragePermille == 0) != palette->picks.empty()
+            || palette->picks.size() > maxGroundDecorPicks) {
+            return std::unexpected(ResolveError::InvalidProfile);
+        }
+        uint32_t share = 0;
+        for (const auto& pick : palette->picks) {
+            if (pick.brush.empty() || pick.brush.size() > 256 || !pick.permille || pick.permille > 1000) {
+                return std::unexpected(ResolveError::InvalidProfile);
+            }
+            share += pick.permille;
+            const auto bytes = sizeof(StyleMix) + pick.brush.size() + 1;
+            if (bytes > maxPlanBytes - payloadBytes) {
+                return std::unexpected(ResolveError::PlanLimit);
+            }
+            payloadBytes += bytes;
+        }
+        if (share > 1000) {
+            return std::unexpected(ResolveError::InvalidProfile);
+        }
+    }
+    for (const auto& name : std::views::join(std::array<std::span<const std::string>, 2> {profile.overlay, profile.interior})) {
 		if (name.empty()) continue;
 		if (name.size() + 1 > maxPlanBytes - payloadBytes) return std::unexpected(ResolveError::PlanLimit);
 		payloadBytes += name.size() + 1;
@@ -790,7 +845,11 @@ std::expected<GroundPlan, ResolveError> resolveSurfacePlan(
 				if (outline && doored && doorCell[i]) result.doors[i] = 1;
 			}
 			if (vegetation) {
-				const auto placed = decor->cells[i];
+                const auto k = decorClass(grid.cells[i]);
+                if (groundDecor && k < naturalKindCount && profile.groundDecor[k]) {
+                    continue;
+                }
+                const auto placed = decor->cells[i];
 				// On a grass mix patch the decoration thins to the patch's own rate and takes its own brush.
 				const size_t patch = grassSlot.empty() ? 0 : grassSlot[i];
 				const bool kept = placed != DecorKind::None &&
@@ -984,6 +1043,88 @@ std::expected<GroundPlan, ResolveError> resolveSurfacePlan(
 				}
 			}
 		}
+        if (groundDecor) {
+            std::array<std::array<DecorSource, maxGroundDecorPicks>, naturalKindCount> sources {};
+            std::array<uint32_t, naturalKindCount> shares {};
+            for (size_t k = 0; k < naturalKindCount; ++k) {
+                if (!profile.groundDecor[k]) {
+                    continue;
+                }
+                const auto& picks = profile.groundDecor[k]->picks;
+                for (size_t p = 0; p < picks.size(); ++p) {
+                    auto source = checkGroundDecorBrush(picks[p].brush, stop);
+                    if (!source) {
+                        return std::unexpected(source.error());
+                    }
+                    sources[k][p] = *source;
+                    shares[k] += picks[p].permille;
+                }
+            }
+            const uint32_t width = grid.region.width;
+            const uint64_t seed = input.config.seed;
+            bool landBlockers = false;
+            for (size_t i = 0; i < grid.cells.size(); ++i) {
+                if (i % 4096 == 0 && stop.stop_requested()) {
+                    return std::unexpected(ResolveError::Cancelled);
+                }
+                const size_t k = decorClass(grid.cells[i]);
+                if (k == naturalKindCount || !shares[k] || (!strewnCell.empty() && strewnCell[i])
+                    || (!grid.fordCells.empty() && grid.fordCells[i]) || (!result.structure.empty() && result.structure[i])) {
+                    continue;
+                }
+                const auto& palette = *profile.groundDecor[k];
+                const uint32_t x = uint32_t(grid.region.x) + uint32_t(i % width), y = uint32_t(grid.region.y) + uint32_t(i / width);
+                if (!groundDecorCovered(seed, x, y, palette.coveragePermille, input.config.decor.clumpPermille)) {
+                    continue;
+                }
+                if (std::ranges::any_of(grid.entrances, [&](uint32_t e) { return i == e || i == size_t(e) + width; })) {
+                    continue;
+                }
+                const uint64_t pos = mixHash(uint64_t(x) << 32 | y);
+                uint64_t pick = mixHash(seed ^ groundPickStream ^ pos) % shares[k];
+                size_t p = 0;
+                while (pick >= palette.picks[p].permille) {
+                    pick -= palette.picks[p].permille;
+                    ++p;
+                }
+                const auto& source = sources[k][p];
+                result.decor[i] = source.item(mixHash(seed ^ groundVariantStream ^ pos) % source.total + 1);
+                landBlockers |= k != size_t(StyleKind::Water) && !decorItemPassable(result.decor[i]) && decorItemPassable(result.items[i]);
+            }
+            if (landBlockers) {
+                // Start with concrete open land and existing blockers. Only the new decoration may be taken back.
+                std::vector<uint8_t> open(grid.cells.size()), blockers(grid.cells.size());
+                for (size_t i = 0; i < grid.cells.size(); ++i) {
+                    if (i % 4096 == 0 && stop.stop_requested()) {
+                        return std::unexpected(ResolveError::Cancelled);
+                    }
+                    const size_t k = decorClass(grid.cells[i]);
+                    if (k == size_t(StyleKind::Water) || !result.items[i] || !decorItemPassable(result.items[i])
+                        || (!result.structure.empty() && result.structure[i]) || (!result.wallStack.empty() && result.wallStack[i])
+                        || (!result.walls.empty() && result.walls[i] && (result.doors.empty() || !result.doors[i]))) {
+                        continue;
+                    }
+                    open[i] = 1;
+                    if (result.decor[i] && !decorItemPassable(result.decor[i])) {
+                        blockers[i] = k < naturalKindCount && profile.groundDecor[k] ? 1 : 2;
+                    }
+                }
+                auto filtered = *decor;
+                const auto cleared = preserveDecorationConnectivity(filtered, open, {}, blockers, stop);
+                if (!cleared) {
+                    return std::unexpected(
+                        cleared.error() == SurfaceError::Cancelled ? ResolveError::Cancelled : ResolveError::AllocationFailed
+                    );
+                }
+                for (size_t i = 0; i < grid.cells.size(); ++i) {
+                    const size_t k = decorClass(grid.cells[i]);
+                    if (open[i] && !blockers[i] && k < naturalKindCount && profile.groundDecor[k] && result.decor[i]
+                        && !decorItemPassable(result.decor[i])) {
+                        result.decor[i] = 0;
+                    }
+                }
+            }
+        }
 		if (stop.stop_requested()) return std::unexpected(ResolveError::Cancelled);
 		return result;
 	} catch (const std::bad_alloc&) {

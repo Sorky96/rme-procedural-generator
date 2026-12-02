@@ -353,7 +353,16 @@ std::expected<void, SurfaceError> placeFords(std::vector<SurfaceKind>& kinds, ui
 	std::span<const uint32_t> doors, std::stop_token stop, FordShape shape) {
 	const size_t count = kinds.size();
 	std::vector<uint32_t> seen(count, 0), order(count), queue;
-	std::vector<int32_t> parent(count, -1);
+    if (!shape.fordCells.empty() && shape.fordCells.size() != count) {
+        return std::unexpected(SurfaceError::InvalidMask);
+    }
+    const auto stamp = [&](size_t i) {
+        kinds[i] = SurfaceKind::Shore;
+        if (!shape.fordCells.empty()) {
+            shape.fordCells[i] = 1;
+        }
+    };
+    std::vector<int32_t> parent(count, -1);
 	std::vector<uint32_t> depth(count, 0), offset;
 	uint32_t token = 0;
 	queue.reserve(count);
@@ -423,12 +432,19 @@ std::expected<void, SurfaceError> placeFords(std::vector<SurfaceKind>& kinds, ui
 									if (plus && std::abs(dx) + std::abs(dy) > radius) continue;
 									const int32_t mx = cx + dx, my = cy + dy;
 									if (mx < 0 || my < 0 || mx >= int32_t(width) || my >= int32_t(height)) continue;
-									if (const size_t m = size_t(my) * width + size_t(mx); isWater(m)) kinds[m] = SurfaceKind::Shore;
-								}
+                                    if (const size_t m = size_t(my) * width + size_t(mx); isWater(m)) {
+                                        stamp(m);
+                                    }
+                                }
 							}
 						};
-						const auto stampStraight = [&] { for (const size_t cell : crossing) { kinds[cell] = SurfaceKind::Shore; stampSquare(cell, 1, true); } };
-						bool natural = false;
+                        const auto stampStraight = [&] {
+                            for (const size_t cell : crossing) {
+                                stamp(cell);
+                                stampSquare(cell, 1, true);
+                            }
+                        };
+                        bool natural = false;
 						if (crossing.size() >= fordNaturalLength) {
 							// Natural shape (iteration 14d): an axis that swings sideways between the two ends, with a width that varies.
 							const size_t startCell = crossing.back(), endCell = crossing.front();
@@ -455,8 +471,10 @@ std::expected<void, SurfaceError> placeFords(std::vector<SurfaceKind>& kinds, ui
 										const int32_t ax = alongX ? baseMajor : m, ay = alongX ? m : baseMajor;
 										if (ax < 0 || ay < 0 || ax >= int32_t(width) || ay >= int32_t(height)) continue;
 										const size_t axis = size_t(ay) * width + size_t(ax);
-										if (isWater(axis)) kinds[axis] = SurfaceKind::Shore;
-										stampSquare(axis, radius, false);
+                                        if (isWater(axis)) {
+                                            stamp(axis);
+                                        }
+                                        stampSquare(axis, radius, false);
 									}
 									previousMinor = minor;
 								}
@@ -1025,7 +1043,10 @@ bool SurfaceGrid::valid() const noexcept {
         for (size_t i = 0; i < cells.size(); ++i) if (bridgeAxes[i] > BridgeAxis::Vertical ||
             ((bridgeAxes[i] != BridgeAxis::None) != (cells[i] == SurfaceKind::Bridge))) return false;
     }
-	return std::ranges::all_of(cells, [](SurfaceKind kind) { return kind <= SurfaceKind::Bridge; });
+    if (!fordCells.empty() && fordCells.size() != cells.size()) {
+        return false;
+    }
+    return std::ranges::all_of(cells, [](SurfaceKind kind) { return kind <= SurfaceKind::Bridge; });
 }
 
 uint64_t SurfaceGrid::fingerprint() const {
@@ -1491,15 +1512,22 @@ std::expected<SurfaceGrid, SurfaceError> generateSurface(
 		std::vector<uint32_t> openings = doors;
 		openings.insert(openings.end(), gaps.begin(), gaps.end());
 		if (config.tuning.fordLength) {
-			if (const auto fords = placeFords(kinds, width, height, config.tuning.fordLength, openings, stop, FordShape {config.seed, config.region.x, config.region.y}); !fords) return std::unexpected(fords.error());
-		}
+            if (const auto fords = placeFords(
+                    kinds, width, height, config.tuning.fordLength, openings, stop,
+                    FordShape {config.seed, config.region.x, config.region.y, false, {}, crossingMask}
+                );
+                !fords) {
+                return std::unexpected(fords.error());
+            }
+        }
 		// repairReach is applied to the complete multi-floor plan, after decoration and caps.
 		// Classify the complete semantic surface before applying the write mask,
 		// preserving the rule that masking never changes another cell's kind.
 		SurfaceGrid grid { config.region, std::move(kinds), std::move(doors), std::move(gaps), std::move(sites), std::move(fires), std::move(entrances) };
 		grid.bare = std::move(bare);
 		grid.strewn = std::move(strewn);
-		const auto islands = normalizeSandIslands(grid, stop);
+        grid.fordCells = std::move(crossingMask);
+        const auto islands = normalizeSandIslands(grid, stop);
 		if (!islands) return std::unexpected(islands.error());
 
 		for (size_t i = 0; i < count; ++i) {

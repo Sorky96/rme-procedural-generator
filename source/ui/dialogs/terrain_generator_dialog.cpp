@@ -1889,7 +1889,10 @@ std::optional<TerrainGeneratorDialog::Request> TerrainGeneratorDialog::ReadReque
 		copyMix(profile.treeMix, request.profile.treeMix, request.profile.treeMixPermille);
 		copyMix(profile.bushMix, request.profile.bushMix, request.profile.bushMixPermille);
 		if (config.vegetation && !profile.shoreTree.empty() && usableDecor(profile.shoreTree)) request.profile.waterTree = profile.shoreTree;
-		for (size_t i = 0, used = 0; config.vegetation && i < profile.interiors.size() && used < GroundProfile::overlayCount; ++i) {
+        if (config.vegetation) {
+            request.profile.groundDecor = profile.groundDecor;
+        }
+        for (size_t i = 0, used = 0; config.vegetation && i < profile.interiors.size() && used < GroundProfile::overlayCount; ++i) {
 			const auto& interior = profile.interiors[i];
 			if (interior.name.empty() || !usableDecor(interior.name) ||
 				!rme::procedural::decorItemPassable(rme::procedural::findDecorSource(interior.name, 100000).item(1))) continue;

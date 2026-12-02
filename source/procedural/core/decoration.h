@@ -6,19 +6,21 @@
 #include <span>
 
 namespace rme::procedural {
+    // A position-stable roll that uses the same clump shape as legacy vegetation.
+    [[nodiscard]] bool groundDecorCovered(uint64_t seed, uint32_t x, uint32_t y, uint32_t coverage, uint32_t clump);
 
-// Single-tile vegetation and detail kinds placed on top of the surface ground. Pure function of
-// (seed, absolute coordinates, the surface grid), integer math only. Only Grass and Dirt cells
-// ever receive a kind; water, shore, rock and Preserve cells stay None. Water and rock distances
-// look at the grid as given, so cells next to a Preserve cell treat it as plain land.
-enum class DecorKind : uint8_t { None = 0, Tree, Bush, Stone };
-inline constexpr size_t decorKindCount = 3;
+    // Single-tile vegetation and detail kinds placed on top of the surface ground. Pure function of
+    // (seed, absolute coordinates, the surface grid), integer math only. Only Grass and Dirt cells
+    // ever receive a kind; water, shore, rock and Preserve cells stay None. Water and rock distances
+    // look at the grid as given, so cells next to a Preserve cell treat it as plain land.
+    enum class DecorKind : uint8_t { None = 0, Tree, Bush, Stone };
+    inline constexpr size_t decorKindCount = 3;
 
-struct DecorGrid {
-	GenerationRegion region;
-	std::vector<DecorKind> cells;
-	[[nodiscard]] bool valid() const noexcept;
-};
+    struct DecorGrid {
+        GenerationRegion region;
+        std::vector<DecorKind> cells;
+        [[nodiscard]] bool valid() const noexcept;
+    };
 
 
 // Working memory estimate (flags and output), not a measurement.

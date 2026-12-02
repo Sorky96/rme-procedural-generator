@@ -316,6 +316,12 @@ std::expected<LevelRepairReport, ReachabilityError> repairLevelReach(
                         if (world.surface.cells[j] != SurfaceKind::Lake && world.surface.cells[j] != SurfaceKind::River) return;
                         world.surface.cells[j] = bridges ? SurfaceKind::Bridge : SurfaceKind::Shore;
                         if (bridges) world.surface.bridgeAxes[j] = axis;
+                        if (!bridges) {
+                            if (world.surface.fordCells.empty()) {
+                                world.surface.fordCells.resize(n);
+                            }
+                            world.surface.fordCells[j] = 1;
+                        }
                         result.bridges += bridges;
                         clearDecor(f, j);
                     };

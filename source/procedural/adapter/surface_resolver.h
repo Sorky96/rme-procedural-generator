@@ -75,6 +75,7 @@ std::expected<DungeonBrushes, ResolveError> resolveDungeonBrushes(const GroundPr
 // A doodad brush with single-tile items and the sum of their chances, or one RAW item; every reachable item must be a
 // real, plain, non-ground, non-border item. Same errors as checkGroundBrush. GUI thread.
 [[nodiscard]] std::expected<DecorSource, ResolveError> checkDecorBrush(std::string_view name, std::stop_token stop = {});
+[[nodiscard]] std::expected<DecorSource, ResolveError> checkGroundDecorBrush(std::string_view name, std::stop_token stop = {});
 [[nodiscard]] bool hasCave(const GroundProfile& profile) noexcept;
 // Iteration 50: the cave wall may name a wall brush, drawn over cave ground, instead of a ground brush. Returns that
 // brush; null for a ground brush, a wall decoration brush or an unknown name. GUI thread.

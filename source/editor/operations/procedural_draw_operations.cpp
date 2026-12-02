@@ -540,7 +540,15 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 	for (const auto& name : plan.profile.overlay) decorNames.push_back(&name);
 	for (const auto& name : plan.profile.interior) decorNames.push_back(&name);
 	decorNames.push_back(&plan.profile.waterTree);
-	// Overlays come only with vegetation; a plan of a floor or stage without it carries none, whatever its profile says.
+    for (const auto& palette : plan.profile.groundDecor) {
+        if (!palette) {
+            continue;
+        }
+        for (const auto& pick : palette->picks) {
+            decorNames.push_back(&pick.brush);
+        }
+    }
+    // Overlays come only with vegetation; a plan of a floor or stage without it carries none, whatever its profile says.
 	const bool overlaid = std::ranges::any_of(plan.profile.overlay, [](const std::string& name) { return !name.empty(); }) ||
 		std::ranges::any_of(plan.profile.interior, [](const std::string& name) { return !name.empty(); }) || !plan.profile.carpet.empty();
 	if (!plan.overlays.empty() && (!overlaid || !vegetation || plan.overlays.size() != plan.items.size()))

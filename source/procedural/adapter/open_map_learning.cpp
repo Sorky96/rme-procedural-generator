@@ -15,6 +15,7 @@
 #include <typeinfo>
 #include <vector>
 #include "procedural/adapter/decor_source.h"
+#include "procedural/adapter/surface_resolver.h"
 #include "procedural/core/doodad_class.h"
 namespace rme::procedural {
 namespace {
@@ -112,10 +113,13 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
             if (key != noGroundKey && !stack.wallLike && (!item->getAttributesView() || item->getAttributesView()->empty())) {
                 const auto [cached, added] = decorNames.try_emplace(item->getID());
                 if (added && groundDecorItemPlaceable(item->getID())) {
-                    const auto* brush = doodad ? doodad->as<DoodadBrush>() : nullptr;
-                    cached->second = brush && brush->hasSingleObjects(0) && !brush->hasCompositeObjects(0)
-                        ? doodad->getName()
-                        : rawDecorName(item->getID(), kind);
+                    cached->second = rawDecorName(item->getID(), kind);
+                    if (const auto* brush = doodad ? doodad->as<DoodadBrush>() : nullptr; brush && !brush->hasCompositeObjects(0)) {
+                        const auto brushName = doodad->getName();
+                        if (checkGroundDecorBrush(brushName)) {
+                            cached->second = brushName;
+                        }
+                    }
                 }
                 if (!cached->second.empty()) {
                     tileDecor.push_back(&cached->second);

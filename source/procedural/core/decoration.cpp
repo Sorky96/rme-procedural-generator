@@ -50,6 +50,19 @@ std::vector<uint8_t> grow(const SurfaceGrid& grid, bool (*isSeed)(SurfaceKind), 
 
 } // namespace
 
+bool groundDecorCovered(uint64_t seed, uint32_t x, uint32_t y, uint32_t coverage, uint32_t clump)
+{
+    constexpr uint64_t coverageStream = 0x6764635f636f7665ULL, patchStream = 0x6764635f70617463ULL;
+    if (!coverage) {
+        return false;
+    }
+    // Scale around the mean. Fade the modulation near full coverage to avoid clipping off the peaks.
+    const int32_t patch = clump ? int32_t(clumpMultiplier(surfaceValueNoise(seed, patchStream, x, y, clumpStep))) - 1000 : 0;
+    const int32_t amplitude = int32_t(std::min(coverage, 1000 - coverage) * clump / 1000);
+    const uint32_t chance = uint32_t(int32_t(coverage) + patch * amplitude / 1000);
+    return permille(surfaceLattice(seed, coverageStream, x, y)) < chance;
+}
+
 bool DecorGrid::valid() const noexcept {
 	return region.width != 0 && region.height != 0 && uint64_t(region.width) * region.height == cells.size() &&
 		std::ranges::all_of(cells, [](DecorKind kind) { return kind <= DecorKind::Stone; });
