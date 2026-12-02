@@ -657,10 +657,12 @@ void doorGapBesideProtectedWall(std::ostream& report)
     profile.wall = "stone wall";
     profile.door = "Normal door";
     const auto* brush = g_brushes.getBrush(profile.wall)->as<WallBrush>();
-    const uint16_t horizontal = brush->getPlacementItemId();
+    const uint16_t wall = brush->getPlacementItemId();
+    const auto& horizontal = brush->items.getWallNode(WALL_HORIZONTAL).items;
+    check(!horizontal.empty(), "Door gap fixture needs a horizontal wall piece");
     const Position preserved(103, 104, 7), gap(104, 104, 7), door(105, 104, 7);
     auto* existing = editor.map.getOrCreateTile(preserved);
-    existing->addItem(Item::Create(horizontal));
+    existing->addItem(Item::Create(horizontal.front().id));
     const auto original = existing->deepCopy();
 
     auto snapshot = captureGenerationSnapshot(editor.map, config, {cells, 4ULL << 20}, {1000, 4ULL << 20});
@@ -678,7 +680,7 @@ void doorGapBesideProtectedWall(std::ostream& report)
     // The corner has no door variant. The adjacent straight wall does, even though removing the corner leaves it
     // with an attachment on only its east side. The preserved wall would become a pole if realigned.
     for (const Position at : {gap, door, Position(104, 103, 7), Position(106, 104, 7)}) {
-        plan->walls[index(at)] = horizontal;
+        plan->walls[index(at)] = wall;
     }
     plan->doors[index(gap)] = plan->doors[index(door)] = 1;
     auto preview = DrawOperations::prepareTerrainPreview(editor.map, *snapshot, *plan, {1000, 16ULL << 20});
