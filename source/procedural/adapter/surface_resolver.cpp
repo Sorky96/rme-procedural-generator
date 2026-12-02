@@ -881,30 +881,32 @@ std::expected<GroundPlan, ResolveError> resolveSurfacePlan(
 					if (roll < piece.chance) { result.overlays[i] = piece.id; break; }
 					roll -= piece.chance;
 				}
-				if (!result.overlays[i]) return std::unexpected(ResolveError::InvalidItem);
-			}
-		}
-		// A door needs a straight run: wall on both sides along one axis and none across it. Anywhere else (the end or
-		// corner of an outline) RME's wall logic leaves no door piece for the cell, so the entrance stays an open gap,
-		// as it does without doors.
-		if (!result.doors.empty()) {
-			const size_t width = grid.region.width, height = grid.region.height;
-			const auto wall = [&](size_t j) { return result.walls[j] != 0; };
-			for (size_t i = 0; i < grid.cells.size(); ++i) {
-				if (!result.doors[i]) {
-					continue;
-				}
-				const size_t x = i % width, y = i / width;
-				const bool north = y && wall(i - width), south = y + 1 < height && wall(i + width);
-				const bool west = x && wall(i - 1), east = x + 1 < width && wall(i + 1);
-				if ((west && east && !north && !south) || (north && south && !west && !east)) {
-					continue;
-				}
-				result.doors[i] = 0;
-				result.walls[i] = 0;
-			}
-		}
-		// Wall stacks, once every wall piece is known: a wall cell (doors keep their piece) may take a stack learned for the
+                if (!result.overlays[i]) {
+                    return std::unexpected(ResolveError::InvalidItem);
+                }
+            }
+        }
+        // A door needs a straight run: wall on both sides along one axis and none across it. Anywhere else (the end or
+        // corner of an outline) RME's wall logic leaves no door piece for the cell, so the entrance stays an open gap,
+        // as it does without doors.
+        if (!result.doors.empty()) {
+            const size_t width = grid.region.width, height = grid.region.height;
+            const auto wall = [&](size_t j) { return result.walls[j] != 0; };
+            for (size_t i = 0; i < grid.cells.size(); ++i) {
+                if (!result.doors[i]) {
+                    continue;
+                }
+                const size_t x = i % width, y = i / width;
+                const bool north = y && wall(i - width), south = y + 1 < height && wall(i + width);
+                const bool west = x && wall(i - 1), east = x + 1 < width && wall(i + 1);
+                if ((west && east && !north && !south) || (north && south && !west && !east)) {
+                    continue;
+                }
+                result.doors[i] = 0;
+                result.walls[i] = 0;
+            }
+        }
+        // Wall stacks, once every wall piece is known: a wall cell (doors keep their piece) may take a stack learned for the
 		// sides its neighbouring pieces are on, in place of its piece. The masks are read before any piece gives way; each
 		// cell rolls by a hash of its map position, so the other streams are not shifted.
 		if (stacked && !result.walls.empty()) {

@@ -10,8 +10,8 @@
 #include "editor/action_queue.h"
 #include "editor/editor.h"
 #include "editor/persistence/map_load_options.h"
-#include "item_definitions/core/item_definition_store.h"
 #include "map/tile.h"
+#include "item_definitions/core/item_definition_store.h"
 #include "procedural/adapter/snapshot_equal.h"
 #include "procedural/adapter/style_profile_store.h"
 #include "procedural_g1_dialog_driver.h"
@@ -21,7 +21,6 @@
 
 #include <array>
 #include <chrono>
-#include <thread>
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
@@ -30,6 +29,7 @@
 #include <iostream>
 #include <optional>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -55,7 +55,10 @@ namespace {
 
     struct Area {
         int x = 0, y = 0;
-        bool contains(int px, int py) const { return px >= x && px < x + side && py >= y && py < y + side; }
+        bool contains(int px, int py) const
+        {
+            return px >= x && px < x + side && py >= y && py < y + side;
+        }
     };
 
     // Copy the shipped sample profiles and presets where the generator dialog looks for them.
@@ -93,8 +96,10 @@ namespace {
         const auto at = [&](int x, int y) { return size_t(y) * (width + 1) + size_t(x); };
         for (int y = 0; y < height; ++y) {
             for (int x = 0; x < width; ++x) {
-                upper[at(x + 1, y + 1)] = upper[at(x, y + 1)] + upper[at(x + 1, y)] - upper[at(x, y)] + (map.getTile(Position(x, y, 6)) != nullptr);
-                surface[at(x + 1, y + 1)] = surface[at(x, y + 1)] + surface[at(x + 1, y)] - surface[at(x, y)] + (map.getTile(Position(x, y, 7)) != nullptr);
+                upper[at(x + 1, y + 1)]
+                    = upper[at(x, y + 1)] + upper[at(x + 1, y)] - upper[at(x, y)] + (map.getTile(Position(x, y, 6)) != nullptr);
+                surface[at(x + 1, y + 1)]
+                    = surface[at(x, y + 1)] + surface[at(x + 1, y)] - surface[at(x, y)] + (map.getTile(Position(x, y, 7)) != nullptr);
             }
         }
         const auto sum = [&](const std::vector<uint32_t>& table, int x, int y) {
@@ -123,7 +128,10 @@ namespace {
         check(index != wxNOT_FOUND, "The multi-floor sample preset is not offered");
         preset.SetSelection(index);
         command(preset, wxEVT_CHOICE);
-        check(field<wxChoice>(dialog, "terrain-profile").GetStringSelection() == "sample-temperate", "The preset did not select sample-temperate");
+        check(
+            field<wxChoice>(dialog, "terrain-profile").GetStringSelection() == "sample-temperate",
+            "The preset did not select sample-temperate"
+        );
         driver::setScope(dialog, false);
         setSpin(dialog, "terrain-x", area.x);
         setSpin(dialog, "terrain-y", area.y);
@@ -146,7 +154,10 @@ namespace {
                 check(recommended < list.GetItemCount(), "Gallery has no Recommended candidate: " + status);
                 list.SetItemState(recommended, wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED, wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED);
                 waitLong([&] { return !driver::previewRunning(dialog); }, 10min);
-                check(driver::previewReady(dialog), "Recommended candidate is not placeable: " + field<wxWindow>(dialog, "terrain-status").GetLabel().ToStdString());
+                check(
+                    driver::previewReady(dialog),
+                    "Recommended candidate is not placeable: " + field<wxWindow>(dialog, "terrain-status").GetLabel().ToStdString()
+                );
                 out << std::format("CANDIDATES\t{}\tRECOMMENDED\t{}\n", list.GetItemCount(), recommended);
                 click(dialog, "terrain-place");
             } catch (const std::exception& failure) {
@@ -201,7 +212,10 @@ namespace {
                 continue;
             }
             const auto& position = tile->getPosition();
-            check(area.contains(position.x, position.y), std::format("New tile outside the area at {},{},{}", position.x, position.y, position.z));
+            check(
+                area.contains(position.x, position.y),
+                std::format("New tile outside the area at {},{},{}", position.x, position.y, position.z)
+            );
         }
         check(records(before) == records(after), "House, town, waypoint or spawn records differ");
         out << std::format("E2_NON_DESTRUCTION_PASS\t{}\n", compared);
@@ -251,7 +265,9 @@ namespace {
 
         bool floorChange(const Tile& tile) const
         {
-            for (const auto flag : {ItemFlag::FloorChangeDown, ItemFlag::FloorChangeNorth, ItemFlag::FloorChangeSouth, ItemFlag::FloorChangeEast, ItemFlag::FloorChangeWest}) {
+            for (const auto flag :
+                 {ItemFlag::FloorChangeDown, ItemFlag::FloorChangeNorth, ItemFlag::FloorChangeSouth, ItemFlag::FloorChangeEast,
+                  ItemFlag::FloorChangeWest}) {
                 if (has(tile, flag)) {
                     return true;
                 }
@@ -296,7 +312,10 @@ namespace {
             return std::nullopt;
         }
 
-        size_t index(int x, int y, int z) const { return (size_t(z) * side + size_t(y - area_.y)) * side + size_t(x - area_.x); }
+        size_t index(int x, int y, int z) const
+        {
+            return (size_t(z) * side + size_t(y - area_.y)) * side + size_t(x - area_.x);
+        }
 
         void run(std::ostream& out)
         {
@@ -383,7 +402,10 @@ namespace {
                     out << std::format("E3_FLOOR\t{}\t{}\t{}\n", z, reachedPerFloor[size_t(z)], perFloor[size_t(z)]);
                 }
             }
-            out << std::format("E3_WALK\tstart={},{},{}\tpoints={}\treached={}\tlinks={}\tbadLandings={}\n", start->x, start->y, start->z, points, reached, links, badLandings);
+            out << std::format(
+                "E3_WALK\tstart={},{},{}\tpoints={}\treached={}\tlinks={}\tbadLandings={}\n", start->x, start->y, start->z, points, reached,
+                links, badLandings
+            );
             check(points > 0, "No point of interest in the area");
             check(reached == points && badLandings == 0, "The walker did not reach every point of interest");
             out << "E3_WALK_PASS\n";
