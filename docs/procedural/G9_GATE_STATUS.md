@@ -164,3 +164,7 @@ Not verified:
 - No regression test for a one-sided entrance; no broken-walker run.
 - The walker models one floor-change direction per tile and treats every door as openable (only generated doors are points).
 - E5 (unseen maps) and E6.
+
+## I82 — unseen maps E5 (2026-12-02)
+
+**BLOCKED.** Every map in `local-data` (M01–M19) was used in a G4–G8 fit, so no unseen family exists, and the user chose not to add new maps for G9. E5 is not PASS, and E6 (`G9_FINAL_PASS`, which needs E5) is not reached; `g9_final.py` prints `G9_FINAL_E1_E4_PASS`. E5 stays open for a later release with new maps.
