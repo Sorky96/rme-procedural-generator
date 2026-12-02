@@ -42,6 +42,16 @@ namespace rme::procedural {
                 return problem;
             }
         }
+        for (const auto& palette : profile.groundDecor) {
+            if (!palette) {
+                continue;
+            }
+            for (const auto& pick : palette->picks) {
+                if (auto problem = brush(pick.brush, true)) {
+                    return problem;
+                }
+            }
+        }
         for (const auto& mix : profile.grassMix) {
             if (auto problem = brush(mix.brush)) {
                 return problem;

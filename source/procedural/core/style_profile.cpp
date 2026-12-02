@@ -210,6 +210,31 @@ std::expected<void, ProfileError> validateProfile(const StyleProfile& p, std::st
             return fail(ProfileError::InvalidKey, "a doodad brush name contains a tab or line break");
         }
     }
+    for (const auto& palette : p.groundDecor) {
+        if (!palette) {
+            continue;
+        }
+        if (palette->coveragePermille > 1000 || (palette->coveragePermille == 0) != palette->picks.empty()
+            || palette->picks.size() > maxGroundDecorPicks) {
+            return fail(ProfileError::InvalidRange, "ground decoration coverage and picks do not agree");
+        }
+        uint32_t share = 0;
+        for (const auto& pick : palette->picks) {
+            if (pick.brush.empty() || bad(pick.brush)) {
+                return fail(ProfileError::InvalidKey, "a ground decoration name is empty or contains a tab or line break");
+            }
+            if (!pick.permille || pick.permille > 1000) {
+                return fail(ProfileError::InvalidRange, "a ground decoration share must be 1 to 1000 per mille");
+            }
+            if (std::ranges::count(palette->picks, pick.brush, &StyleMix::brush) > 1) {
+                return fail(ProfileError::DuplicateKey, "a ground decoration name is repeated for one class");
+            }
+            share += pick.permille;
+        }
+        if (share > 1000) {
+            return fail(ProfileError::InvalidRange, "ground decoration shares add up to more than 1000 per mille");
+        }
+    }
     for (const auto* group : {&p.grassMix, &p.treeMix, &p.bushMix}) {
         uint32_t share = 0;
         for (const StyleMix& mix : *group) {
@@ -398,7 +423,15 @@ std::expected<std::string, ProfileError> serializeProfile(const StyleProfile& p)
 			out += '\n';
 		}
 	}
-	if (p.decorTarget) {
+    for (size_t k = 0; k < p.groundDecor.size(); ++k) {
+        if (const auto& palette = p.groundDecor[k]) {
+            out += std::format("decor\t{}\t{}\n", kindNames[k], palette->coveragePermille);
+            for (const auto& pick : palette->picks) {
+                out += std::format("decorpick\t{}\t{}\t{}\n", kindNames[k], pick.permille, pick.brush);
+            }
+        }
+    }
+    if (p.decorTarget) {
 		for (size_t i = 0; i < p.decorTarget->cell.size(); ++i) {
 			const DecorCell& d = p.decorTarget->cell[i];
 			out += "decor\tcell\t" + std::to_string(i) + '\t' + std::to_string(d.tiles) + '\t' + std::to_string(d.trees) + '\t' +
@@ -643,6 +676,27 @@ std::expected<StyleProfile, ProfileError> parseProfile(std::string_view text) {
 			if (!p.target) p.target = StyleTarget {};
 			for (size_t i = 0; i < naturalKindCount; ++i) if (!parseU32(f[3 + i], p.target->adjacencyPpm[a][i])) return std::unexpected(ProfileError::BadFormat);
 			haveAdjacency[a] = true;
+        } else if ((type == "decor" && f.size() == 3 && f[1] != "clump") || (type == "decorpick" && f.size() == 4)) {
+            StyleKind kind;
+            if (!parseStyleKind(f[1], kind) || size_t(kind) >= naturalKindCount) {
+                return std::unexpected(ProfileError::UnknownKind);
+            }
+            auto& palette = p.groundDecor[size_t(kind)];
+            uint32_t value = 0;
+            if (!parseU32(f[2], value)) {
+                return std::unexpected(ProfileError::BadFormat);
+            }
+            if (type == "decor") {
+                if (palette) {
+                    return std::unexpected(ProfileError::BadFormat);
+                }
+                palette = StyleGroundDecor {value, {}};
+            } else {
+                if (!palette || palette->picks.size() == maxGroundDecorPicks) {
+                    return std::unexpected(ProfileError::BadFormat);
+                }
+                palette->picks.push_back({std::string(f[3]), value});
+            }
         } else if (type == "decor" && f.size() == 7 && f[1] == "cell") {
             uint64_t index = 0;
             if (!parseUnsigned(f[2], index) || index >= 8 || haveDecorCell[index]) return std::unexpected(ProfileError::BadFormat);

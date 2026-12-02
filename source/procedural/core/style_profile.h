@@ -160,6 +160,16 @@ struct StyleMix {
 	uint32_t permille = 0; // 1..1000 when brush is set, else 0
 	bool operator==(const StyleMix&) const = default;
 };
+
+inline constexpr size_t maxGroundDecorPicks = 8;
+
+struct StyleGroundDecor {
+    uint32_t coveragePermille = 0;
+    std::vector<StyleMix> picks;
+    bool operator==(const StyleGroundDecor&) const = default;
+};
+
+using StyleGroundDecorPalettes = std::array<std::optional<StyleGroundDecor>, naturalKindCount>;
 inline constexpr size_t maxTreeMix = 3, maxGrassMix = 3, maxOverlays = 32;
 
 // An item laid over other vegetation or bare land (cobwebs, leaves, debris): any learned item that is not a tree,
@@ -234,7 +244,8 @@ struct StyleProfile {
 	std::optional<DecorTuning> decorTuning;    // vegetation chances fitted to decorTarget
 	StylePalette palette;                      // brushes the style used (see StylePalette)
 	StyleDecorPalette decorPalette;            // doodad brushes the style used (see StyleDecorPalette)
-	// Learned mixes (empty brush = none): further grass brushes in patches, each covering `permille` of the grass,
+    StyleGroundDecorPalettes groundDecor {};
+    // Learned mixes (empty brush = none): further grass brushes in patches, each covering `permille` of the grass,
 	// and further tree (bush) brushes, each standing in for the tree (bush) brush on `permille` of the trees (bushes).
 	std::array<StyleMix, maxGrassMix> grassMix;
 	uint32_t grassPatchStep = 0; // lattice step of the grassMix patch noise, 1..64; 0 = the built-in one
