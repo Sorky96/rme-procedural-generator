@@ -4,7 +4,16 @@ All formats below are text. The dialog looks for local profiles and indexes unde
 
 ## Learned profile (.profile)
 
-The first nonblank line must be `g4-profile/6`. Use tab-separated records and a final newline. The parser skips blank lines and accepts LF or CRLF. Unknown records, wrong column counts, duplicate singleton records, missing required records and invalid numeric syntax give `BadFormat`. A different `g4-profile/` version gives `UnsupportedSchema`. The loader limits files to 1 MiB and scans up to 64 profiles. A profile offered in the dialog needs matching client, exact OTB/DAT identity strings, floor 7 in the surface range, valid surface tuning and available named assets.
+The first nonblank line must be `g4-profile/6`. Use tab-separated records and a final newline. The parser skips blank lines and accepts LF or CRLF. Unknown records, wrong column counts, duplicate singleton records, missing required records and invalid numeric syntax give `BadFormat`. A different `g4-profile/` version gives `UnsupportedSchema`. The loader limits files to 8 MiB and scans up to 64 profiles. A profile offered in the dialog needs matching client, exact OTB/DAT identity strings, floor 7 in the surface range, valid surface tuning and available named assets.
+
+Open-map learning adds one optional `exemplar/1` record. Its single payload column contains a hexadecimal encoding of the following little-endian data in order.
+
+1. Four unsigned 16-bit integers give width, height, ground count and label count.
+2. Each ground gives a 16-bit server item ID, a one-byte brush flag, a one-byte I53 natural class (0–4 or 255 for absent), and a 16-bit byte length followed by the name. The name is a brush name or `item <name>` and uses at most 256 bytes.
+3. Each label gives a one-based 16-bit ground index and a one-byte count followed by up to 16 nonzero 16-bit server item IDs in stack order.
+4. The remaining bytes give one 16-bit label index per cell in row-major order. Index zero marks an unsampled cell.
+
+Each rectangle is at most 512 × 512. A profile learned from several rectangles stacks them vertically with two empty rows between them. The combined grid allows up to 1,048,576 cells and the two dictionaries each allow up to 65,535 entries. The profile stores relative tile patterns and item IDs. Store learned profiles only where you are permitted to share that sample data. Profiles without this record retain their existing encoding and generation behavior.
 
 Kind columns use this order for vectors and matrix columns. Natural kinds are `Grass`, `Dirt`, `Rock`, `Shore`, `Water`. The full set adds `Other`, `Unmapped`, `NoGround` in that order. Unrecognized or disallowed kinds give `UnknownKind` on kind-parsing rows. Explicitly empty required strings give `EmptyField` or `BadFormat` as indicated. Names and keys may contain spaces. Tabs and line breaks cannot be embedded in names.
 
