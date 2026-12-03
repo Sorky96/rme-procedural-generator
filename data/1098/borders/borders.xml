@@ -2050,4 +2050,34 @@
         <borderitem edge="dsw" item="12181" />
         <borderitem edge="dse" item="12180" />
     </border>
+    <!-- muddy floor -->
+    <border id="226">
+        <borderitem edge="n" item="18568" />
+        <borderitem edge="w" item="18569" />
+        <borderitem edge="s" item="18570" />
+        <borderitem edge="e" item="18571" />
+        <borderitem edge="cnw" item="18572" />
+        <borderitem edge="cne" item="18573" />
+        <borderitem edge="cse" item="18574" />
+        <borderitem edge="csw" item="18575" />
+        <borderitem edge="dnw" item="18576" />
+        <borderitem edge="dne" item="18577" />
+        <borderitem edge="dse" item="18578" />
+        <borderitem edge="dsw" item="18579" />
+    </border>
+    <!-- mossy floor (same item order as muddy floor, not seen on a map) -->
+    <border id="227">
+        <borderitem edge="n" item="17673" />
+        <borderitem edge="w" item="17674" />
+        <borderitem edge="s" item="17675" />
+        <borderitem edge="e" item="17676" />
+        <borderitem edge="cnw" item="17677" />
+        <borderitem edge="cne" item="17678" />
+        <borderitem edge="cse" item="17679" />
+        <borderitem edge="csw" item="17680" />
+        <borderitem edge="dnw" item="17681" />
+        <borderitem edge="dne" item="17682" />
+        <borderitem edge="dse" item="17683" />
+        <borderitem edge="dsw" item="17684" />
+    </border>
 </materials>

@@ -1395,7 +1395,7 @@
         <border align="outer" id="15" />
         <border align="inner" to="none" id="1" />
     </brush>
-    <!-- Swamp grounds without a brush before G9: bog water (unpassable), muddy and mossy floors. -->
+    <!-- Swamp grounds without a brush before G9: bog water (unpassable), muddy and mossy floors. Muddy and mossy floors draw their border over neighbouring ground, so they sit above swamp water. -->
     <brush name="swamp water" type="ground" server_lookid="18580" z-order="4001">
         <item id="18580" chance="1184" />
         <item id="18581" chance="114" />
@@ -1409,7 +1409,7 @@
         <item id="18589" chance="330" />
         <item id="18590" chance="545" />
     </brush>
-    <brush name="muddy floor" type="ground" server_lookid="18560" z-order="3500">
+    <brush name="muddy floor" type="ground" server_lookid="18560" z-order="4100">
         <item id="18560" chance="470" />
         <item id="18561" chance="128" />
         <item id="18562" chance="105" />
@@ -1418,8 +1418,9 @@
         <item id="18565" chance="42" />
         <item id="18566" chance="169" />
         <item id="18567" chance="45" />
+        <border align="outer" id="226" />
     </brush>
-    <brush name="mossy floor" type="ground" server_lookid="17668" z-order="3600">
+    <brush name="mossy floor" type="ground" server_lookid="17668" z-order="4050">
         <item id="17665" chance="55" />
         <item id="17666" chance="26" />
         <item id="17667" chance="73" />
@@ -1428,6 +1429,7 @@
         <item id="17670" chance="87" />
         <item id="17671" chance="91" />
         <item id="17672" chance="63" />
+        <border align="outer" id="227" />
     </brush>
     <brush name="flat roof" type="ground" server_lookid="920" z-order="8000">
         <item id="920" chance="1" />
