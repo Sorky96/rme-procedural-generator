@@ -79,6 +79,10 @@ namespace rme::procedural {
             || sample.labels.size() > maxExemplarEntries || (!sample.groups.empty() && sample.groups.size() != sample.cells.size())) {
             return false;
         }
+        if (sample.bareBorders.size() > 4096 || std::ranges::find(sample.bareBorders, 0) != sample.bareBorders.end()
+            || std::ranges::adjacent_find(sample.bareBorders, std::greater_equal {}) != sample.bareBorders.end()) {
+            return false;
+        }
         size_t bytes = 8 + 2 * sample.cells.size() + 3 * sample.groups.size();
         for (size_t i = 0; i < sample.groups.size(); ++i) {
             const auto group = sample.groups[i];
@@ -248,7 +252,10 @@ namespace rme::procedural {
             }
             atlas.width = std::max(atlas.width, sample->width);
             height += sample->height + 2;
+            atlas.bareBorders.insert(atlas.bareBorders.end(), sample->bareBorders.begin(), sample->bareBorders.end());
         }
+        std::ranges::sort(atlas.bareBorders);
+        atlas.bareBorders.erase(std::ranges::unique(atlas.bareBorders).begin(), atlas.bareBorders.end());
         if (!height || height - 2 > exemplarAtlasHeight || !validDimensions(atlas.width, uint16_t(height - 2))) {
             return std::unexpected("The combined exemplar exceeds the cell limit. Use smaller sample rectangles.");
         }

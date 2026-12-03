@@ -1099,6 +1099,11 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 					!charge(uint64_t(tile->items.size())+maxBorderItems, 3*sizeof(std::unique_ptr<Item>)) ||
 					!charge(borderScratchBytes)) co_return std::unexpected(PreviewError::Limit);
 				GroundBorderCalculator::calculate(result.buffer_.get(), tile, true);
+                if (exemplar && !exemplar->bareBorders.empty()) {
+                    std::erase_if(tile->items, [&](const auto& item) {
+                        return item->isBorder() && std::ranges::binary_search(exemplar->bareBorders, uint16_t(item->getID()));
+                    });
+                }
 				const auto memory = estimateSnapshotTileMemory(*tile, tileBytes[i]+used-before, stop);
 				if (!memory) co_return std::unexpected(memory.error() == SnapshotMemoryError::Cancelled ? PreviewError::Cancelled : PreviewError::Limit);
 				used = before;

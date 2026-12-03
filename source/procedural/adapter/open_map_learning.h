@@ -35,6 +35,9 @@ struct SampleCounts {
     Exemplar exemplar;
     std::map<std::pair<uint16_t, uint16_t>, uint16_t> exemplarGrounds;
     std::map<std::pair<uint16_t, ExemplarStack>, uint16_t> exemplarLabels;
+    // Per auto-border item: boundary tiles where the sample shows it, and where the ground brushes would draw it but the
+    // sample does not.
+    std::map<uint16_t, std::pair<uint32_t, uint32_t>> autoBorders;
 };
 // GUI-thread read only. One row (at most 512 cells) per call; never holds tile/brush pointers.
 // A tile holding a tree, bush or stone doodad gets the matching decor trait (classifyDoodadBrush); a tile with a

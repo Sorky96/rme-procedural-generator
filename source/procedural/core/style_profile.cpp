@@ -9,6 +9,7 @@
 #include <format>
 #include <map>
 #include <new>
+#include <ranges>
 #include <set>
 #include <unordered_map>
 
@@ -511,6 +512,14 @@ std::expected<std::string, ProfileError> serializeProfile(const StyleProfile& p)
 	}
 	if (p.exemplar) {
         out += "exemplar/1\t" + encodeExemplar(*p.exemplar) + '\n';
+        // Its own line, only when set, so exemplars without bare borders keep their bytes.
+        if (!p.exemplar->bareBorders.empty()) {
+            out += "exemplarbare\t";
+            for (const auto id : p.exemplar->bareBorders) {
+                out += std::format("{}{}", id == p.exemplar->bareBorders.front() ? "" : ",", id);
+            }
+            out += '\n';
+        }
     }
 	return out;
 }
@@ -543,7 +552,19 @@ std::expected<StyleProfile, ProfileError> parseProfile(std::string_view text) {
         if (type == "plateauEdge" && f.size() == 2) {
             continue;
         }
-        if (type == "exemplar/1" && f.size() == 2 && !p.exemplar) {
+        if (type == "exemplarbare") {
+            // Follows the exemplar line it belongs to; validExemplar checks the ids.
+            if (!p.exemplar || !p.exemplar->bareBorders.empty() || f.size() != 2) {
+                return std::unexpected(ProfileError::BadFormat);
+            }
+            for (const auto field : std::views::split(f[1], ',')) {
+                uint32_t id = 0;
+                if (!parseU32(std::string_view(field.begin(), field.end()), id) || id > UINT16_MAX) {
+                    return std::unexpected(ProfileError::BadFormat);
+                }
+                p.exemplar->bareBorders.push_back(uint16_t(id));
+            }
+        } else if (type == "exemplar/1" && f.size() == 2 && !p.exemplar) {
             if (size > maxStyleProfileBytes) {
                 return std::unexpected(ProfileError::BadFormat);
             }

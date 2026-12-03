@@ -233,7 +233,7 @@ bool learnFootprints(Exemplar& sample)
 }
 } // namespace
 std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap& destination, SampleCounts& counts, int row) try {
-    auto& [doodads, items, overlays, walls, placed, carpets, grounds, groundDecor, decoratedCells, decorNames, walkwayKeys, walkwayItems, exemplar, exemplarGrounds, exemplarLabels]
+    auto& [doodads, items, overlays, walls, placed, carpets, grounds, groundDecor, decoratedCells, decorNames, walkwayKeys, walkwayItems, exemplar, exemplarGrounds, exemplarLabels, autoBorders]
         = counts;
     if (!wxIsMainThread() || destination.floors().size() != 1) return std::unexpected("Invalid map read context.");
     const auto b = destination.floors().front().bounds;
@@ -290,11 +290,14 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
                         ground->second = uint16_t(exemplar.grounds.size());
                     }
                     std::optional<Tile> automatic;
-                    if (x > b.x0 && x + 1 < b.x0 + b.width && row > 0 && row + 1 < b.height
-                        && std::ranges::any_of(tile->items, [](const auto& item) { return item->isBorder(); })) {
+                    if (x > b.x0 && x + 1 < b.x0 + b.width && row > 0 && row + 1 < b.height) {
                         automatic.emplace(x, b.y0 + row, b.z);
                         automatic->ground = Item::Create(id);
                         GroundBorderCalculator::calculate(&source, &*automatic, true);
+                        for (const auto& item : automatic->items) {
+                            auto& [shown, missing] = autoBorders[uint16_t(item->getID())];
+                            ++(std::ranges::any_of(tile->items, [&](const auto& own) { return own->getID() == item->getID(); }) ? shown : missing);
+                        }
                     }
                     ExemplarStack stack {};
                     size_t n = 0;
@@ -434,6 +437,13 @@ std::optional<Exemplar> learningExemplar(const SampleCounts& counts, const Seman
         const auto mapped = std::ranges::find(mapping, sample.groundKeys()[key.first], &KeyMapEntry::key);
         if (mapped != mapping.end() && size_t(mapped->kind) < naturalKindCount) {
             exemplar.grounds[index - 1].naturalClass = uint8_t(mapped->kind);
+        }
+    }
+    // An auto-border the sample leaves out at most boundaries (ground laid without its brush, e.g. bog water) is not
+    // drawn in the output either.
+    for (const auto& [id, seen] : counts.autoBorders) {
+        if (seen.second >= 4 && seen.second > 3 * seen.first) {
+            exemplar.bareBorders.push_back(id);
         }
     }
     return learnFootprints(exemplar) && validExemplar(exemplar) ? std::optional(std::move(exemplar)) : std::nullopt;

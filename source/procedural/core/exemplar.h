@@ -47,6 +47,8 @@ namespace rme::procedural {
         std::vector<uint16_t> cells; // one-based label, zero for unsampled ground
         // One-based index of the first cell in an indivisible object; zero for ordinary cells.
         std::vector<uint32_t> groups;
+        // Auto-border items the sample leaves out, ascending; the output drops them after auto-bordering.
+        std::vector<uint16_t> bareBorders;
         bool operator==(const Exemplar&) const = default;
     };
 
