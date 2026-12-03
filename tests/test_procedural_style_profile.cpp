@@ -162,6 +162,17 @@ void testWalkway()
     check(text.contains(line) && parseProfile(text) == profile, "walkway record round trip");
     check(parseProfile(text + line).error() == ProfileError::BadFormat, "duplicate walkway refused");
     check(parseProfile(oldText + "walkway\tplank\t-1\n").error() == ProfileError::BadFormat, "invalid walkway number refused");
+    auto shaped = profile;
+    shaped.matchSurfaceCoverage = true;
+    shaped.walkwayShape = WalkwayShape {1, 3, 3, 8, 55};
+    shaped.walkwayItems[0] = {6219, 190};
+    shaped.walkwayItems[1] = {7653, 12};
+    const auto shapedText = serializeProfile(shaped).value();
+    check(parseProfile(shapedText) == shaped, "walkway shape, items and coverage mode round trip");
+    for (const auto invalid : {"walkshape\t1\t2\t3\t8\t55\n", "walkitem\t6219\t1\n", "walkitem\t6218\t900\n"}) {
+        check(!parseProfile(shapedText + invalid), "duplicate shape or invalid walkway item frequencies refused");
+    }
+    check(!parseProfile(text + "walkitem\t6219\t1\n"), "walkway item requires shape");
     std::string reason;
     profile.walkway->permille = 0;
     check(

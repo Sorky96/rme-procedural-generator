@@ -67,6 +67,16 @@ constexpr uint64_t inputBudget = 4 * 1024 * 1024, planBudget = 4 * 1024 * 1024;
 
 void groundClassDecoration(std::ostream& report)
 {
+    WallBrush planks;
+    planks.items.addWallItem(WALL_HORIZONTAL, 100, 4);
+    planks.items.addWallItem(WALL_HORIZONTAL, 101, 0);
+    planks.items.addWallItem(WALL_HORIZONTAL, 102, 2);
+    const BridgeBrush weighted {100, 0, &planks};
+    check(
+        weighted.pick(true, 0) == 100 && weighted.pick(true, 3) == 100 && weighted.pick(true, 4) == 102 && weighted.pick(true, 5) == 102
+            && weighted.pick(true, 6) == 100 && !weighted.contains(101, true),
+        "Walkway uses cumulative wall chances and skips zero-weight variants"
+    );
     Map map;
     map.initializeEmpty();
     GenerationConfig config {{100, 100, 7, 16, 16}, 1729};
@@ -132,6 +142,17 @@ void groundClassDecoration(std::ostream& report)
     }
     const auto unchanged = resolveSurfacePlan(*input, grid, legacy->profile, planBudget, {}, &*legacyDecor);
     check(unchanged && unchanged->fingerprint() == legacy->fingerprint(), "Ford metadata alone cannot affect legacy placement");
+
+    active.matchDecorCoverage = true;
+    active.groundDecor[size_t(StyleKind::Grass)] = StyleGroundDecor {485, {{"raw:item:6217", 1000}}};
+    active.groundDecor[size_t(StyleKind::Shore)].reset();
+    active.brushes[size_t(StyleKind::Shore)] = active.brushes[size_t(StyleKind::Grass)];
+    SurfaceGrid shore {config.region, std::vector<SurfaceKind>(256, SurfaceKind::Shore)};
+    auto shoreInput = captureGenerationInput(map, config, coreBudget, inputBudget);
+    check(bool(shoreInput), "Coverage fixture input");
+    const auto shoreDecor = generateDecoration(shore, config.seed, config.decor);
+    const auto exact = resolveSurfacePlan(*shoreInput, shore, active, planBudget, {}, &*shoreDecor);
+    check(exact && std::ranges::count_if(exact->decor, [](uint16_t id) { return id != 0; }) == 124, "Grass palette covers aliased Shore");
     report << "GROUND_CLASS_DECOR_PASS\n";
 }
 

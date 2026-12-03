@@ -37,13 +37,15 @@ uint32_t walkTraits(const Item& item) {
 }
 } // namespace
 std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap& destination, SampleCounts& counts, int row) try {
-    auto& [doodads, items, overlays, walls, placed, carpets, grounds, groundDecor, decoratedCells, decorNames, walkwayKeys] = counts;
+    auto& [doodads, items, overlays, walls, placed, carpets, grounds, groundDecor, decoratedCells, decorNames, walkwayKeys, walkwayItems]
+        = counts;
     if (!wxIsMainThread() || destination.floors().size() != 1) return std::unexpected("Invalid map read context.");
     const auto b = destination.floors().front().bounds;
     if (b.z < 0 || b.z > 7 || b.width > 512 || b.height > 512 || row < 0 || row >= b.height
         || b.x0 < 0 || b.y0 < 0 || b.x0 + b.width > source.getWidth() || b.y0 + b.height > source.getHeight())
         return std::unexpected("Rectangle must be inside the map, up to 512 x 512, floor 0-7.");
     grounds.resize(size_t(b.width) * size_t(b.height), 0);
+    walkwayItems.resize(grounds.size());
     for (int x = b.x0; x < b.x0 + b.width; ++x) {
         const auto* tile = source.getTile(x, b.y0 + row, b.z);
         if (!tile || tile->empty()) continue;
@@ -83,10 +85,15 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
         // (a container, teleport, depot or podium carries state the generator does not place).
         PlacedStack stack {cell};
         bool blocking = false, door = false, natural = false, special = false;
+        const auto walkway = walkwayKeys.find(key);
         stack.plainWall = true;
         for (const auto& item : tile->items) {
             if (!item->typeExists() || item->isInvalidOTBMItem()) continue;
             traits |= walkTraits(*item);
+            if (walkway != walkwayKeys.end() && walkway->second && (!item->getAttributesView() || item->getAttributesView()->empty())
+                && groundDecorItemPlaceable(item->getID())) {
+                walkwayItems[cell] = item->getID();
+            }
             // A wall piece one can walk through (spider webs are a wall brush) is decoration, learned as an overlay.
             if (item->isDoor()) { traits |= bit(Trait::Door); door = true; continue; }
             if (item->isWall() && item->isBlocking()) {

@@ -990,6 +990,111 @@ bool componentSizes(const std::vector<uint8_t>& flag, uint32_t width, uint32_t h
 
 // From each water cell, trace the four cardinal rays to their first bank. Joining two rays
 // gives either a straight crossing or a crossing with a single bend at that cell.
+bool placeShapedWalkways(SurfaceGrid& grid, const SurfaceConfig& config, std::stop_token stop)
+{
+    const auto& shape = *config.walkwayShape;
+    const auto [x0, y0, z, width, height] = grid.region;
+    const size_t count = grid.cells.size();
+    uint64_t natural = 0, wet = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (i % 4096 == 0 && stop.stop_requested()) {
+            return false;
+        }
+        const auto kind = grid.cells[i];
+        natural += kind >= SurfaceKind::Grass && kind <= SurfaceKind::River;
+        wet += kind == SurfaceKind::Lake || kind == SurfaceKind::River;
+    }
+    const auto wanted = std::min<uint64_t>(wet, walkwayBudget(natural, config.walkwayPermille));
+    if (!wanted) {
+        return !stop.stop_requested();
+    }
+
+    constexpr uint64_t stream = 0x706c616e6b73ULL;
+    constexpr int dx[] = {1, 0, -1, 0}, dy[] = {0, 1, 0, -1};
+    const auto water = [&](int x, int y) {
+        if (x < 0 || y < 0 || x >= int(width) || y >= int(height)) {
+            return false;
+        }
+        const auto kind = grid.cells[size_t(y) * width + x];
+        return kind == SurfaceKind::Lake || kind == SurfaceKind::River;
+    };
+    const auto stamp = [&](int x, int y, size_t direction) {
+        if (grid.walkwayCells.size() == wanted || !water(x, y)) {
+            return false;
+        }
+        if (grid.bridgeAxes.empty()) {
+            grid.bridgeAxes.resize(count);
+        }
+        const size_t cell = size_t(y) * width + x;
+        grid.cells[cell] = SurfaceKind::Bridge;
+        grid.bridgeAxes[cell] = direction % 2 ? BridgeAxis::Vertical : BridgeAxis::Horizontal;
+        grid.walkwayCells.push_back(uint32_t(cell));
+        return true;
+    };
+    const auto order = mix(config.seed ^ stream ^ (uint64_t(x0) << 32) ^ (uint64_t(y0) << 8) ^ uint64_t(z));
+    size_t cell = order % count, stride = mix(order) % count;
+    while (std::gcd(stride, count) != 1) {
+        ++stride;
+    }
+    grid.walkwayCells.reserve(wanted);
+    for (size_t visited = 0; visited < count && grid.walkwayCells.size() < wanted; ++visited, cell = (cell + stride) % count) {
+        if (visited % 1024 == 0 && stop.stop_requested()) {
+            return false;
+        }
+        const auto bank = grid.cells[cell];
+        if (bank != SurfaceKind::Grass && bank != SurfaceKind::Dirt && bank != SurfaceKind::Shore && bank != SurfaceKind::Path) {
+            continue;
+        }
+        const int x = int(cell % width), y = int(cell / width);
+        const auto roll = surfaceLattice(config.seed, stream, x0 + x, y0 + y);
+        const auto direction = roll % 4;
+        const int length = int(shape.minRun + (roll >> 2) % (shape.maxRun - shape.minRun + 1));
+        const auto side = (direction + (roll & 0x8000 ? 1 : 3)) % 4;
+        int reach = 0;
+        while (reach < length && water(x + dx[direction] * (reach + 1), y + dy[direction] * (reach + 1))) {
+            ++reach;
+        }
+        if (reach < int(shape.minRun)) {
+            continue;
+        }
+
+        // A wide run contributes more measured tiles than a narrow one, so wider runs need fewer starts.
+        const auto widthChoices = shape.maxWidth - shape.minWidth + 1;
+        const auto baseWidth = shape.minWidth + std::min(mix(roll) % widthChoices, mix(roll ^ 0x9eu) % widthChoices);
+        for (int step = 1; step <= reach; ++step) {
+            const int nx = x + dx[direction] * step, ny = y + dy[direction] * step;
+            if (!stamp(nx, ny, direction)) {
+                break;
+            }
+            // Widen some sections into platforms. Every row still has a common route to the bank.
+            const auto variation = surfaceLattice(config.seed, stream + 1, x0 + nx, y0 + ny);
+            const auto rowWidth = step > reach / 2 && variation % 4 == 0 ? shape.maxWidth : baseWidth;
+            for (int offset = 1; offset < int(rowWidth); ++offset) {
+                if (!stamp(nx + dx[side] * offset, ny + dy[side] * offset, direction)) {
+                    break;
+                }
+            }
+        }
+        // Put a short pier on the other side of a section. A junction spans several tiles, so
+        // use the measured junction density over a run, rather than a roll on every deck tile.
+        if (reach >= 3 && mix(roll ^ 0x82u) % 1000 < std::min(1000u, shape.junctionPermille * uint32_t(reach))) {
+            const auto pier = (side + 2) % 4;
+            const int joint = 1 + reach / 2;
+            const int nx = x + dx[direction] * joint, ny = y + dy[direction] * joint;
+            for (int offset = 1; offset <= reach / 2; ++offset) {
+                if (!stamp(nx + dx[pier] * offset, ny + dy[pier] * offset, pier)) {
+                    break;
+                }
+                if (baseWidth >= 2) {
+                    stamp(nx + dx[pier] * offset - dx[direction], ny + dy[pier] * offset - dy[direction], pier);
+                }
+            }
+        }
+    }
+    std::ranges::sort(grid.walkwayCells);
+    return !stop.stop_requested();
+}
+
 bool placeWalkways(SurfaceGrid& grid, const SurfaceConfig& config, std::stop_token stop)
 {
     const auto [x0, y0, z, width, height] = grid.region;
@@ -1233,7 +1338,8 @@ std::expected<SurfaceLayout, SurfaceError> validateSurface(
         || config.tuning.transitionWidth > 32768 || config.tuning.meander > 8
         || config.tuning.ruinFloorPercent > 100 || config.tuning.compoundPercent > 100
         || config.tuning.islandPermille > 900 || config.tuning.dirtSize > 4096
-        || config.tuning.cleanEdges > 1 || config.walkwayPermille > 1000) {
+        || config.tuning.cleanEdges > 1 || config.walkwayPermille > 1000 || config.waterSharePpm.value_or(0) > 1000000
+        || (config.walkwayShape && (!config.walkwayPermille || !validWalkwayShape(*config.walkwayShape)))) {
         return std::unexpected(SurfaceError::InvalidParameters);
     }
     // Region, mask and budget rules are shared with v1 through a unit-weight config.
@@ -1252,7 +1358,7 @@ std::expected<SurfaceLayout, SurfaceError> validateSurface(
         return std::unexpected(SurfaceError::OutputLimit);
     }
     const uint64_t working = count * (workingBytesPerCell + (config.tuning.fordLength || config.tuning.repairReach ? fordBytesPerCell : 0))
-        + uint64_t(noiseBins) * sizeof(uint32_t) + walkwayBytes;
+        + uint64_t(noiseBins) * sizeof(uint32_t) + walkwayBytes + (config.waterSharePpm ? 2 * count : 0);
 	if (working > budget.maxWorkingBytes) return std::unexpected(SurfaceError::WorkingLimit);
 	return SurfaceLayout {layout->cellCount, size_t(layout->outputBytes + walkwayBytes), working};
 }
@@ -1282,18 +1388,26 @@ std::expected<SurfaceGrid, SurfaceError> generateSurface(
 		// Lakes (lowest cells) and rock (highest cells), then drop patches that are too small.
 		const uint32_t rockLevel = config.tuning.rockPermille ? lowCut(elevation, 1000 - config.tuning.rockPermille) : noiseBins;
 		std::vector<uint8_t> lake(count), rock(count);
-		const auto makePonds = [&](uint32_t permille) {
-			const uint32_t lakeLevel = permille ? lowCut(elevation, permille) : 0;
-			for (size_t i = 0; i < count; ++i) lake[i] = elevation[i] < lakeLevel;
+        const auto waterShare = config.tuning.riverCount ? std::nullopt : config.waterSharePpm;
+        const auto makePonds = [&](uint32_t lakeLevel) {
+            for (size_t i = 0; i < count; ++i) {
+                if (i % 4096 == 0 && stop.stop_requested()) {
+                    return false;
+                }
+                lake[i] = elevation[i] < lakeLevel;
+            }
 			return dropSmall(lake, width, height, config.tuning.minLakeCells, stop) &&
 				(!config.tuning.cleanEdges || keepBlocks(lake, width, height, stop));
 		};
-		if (!makePonds(config.tuning.lakePermille)) return cancelled();
-		if (config.tuning.cleanEdges && config.tuning.lakePermille) {
+        if (!waterShare && !makePonds(lowCut(elevation, config.tuning.lakePermille))) {
+            return cancelled();
+        }
+        if (!waterShare && config.tuning.cleanEdges && config.tuning.lakePermille) {
 			// Cleaning drops the smallest ponds; one second cut at a raised share brings the water back to the target.
 			const uint64_t wanted = uint64_t(count) * config.tuning.lakePermille / 1000;
 			const uint64_t made = uint64_t(std::ranges::count(lake, uint8_t(1)));
-			if (made && made < wanted && !makePonds(uint32_t(std::min<uint64_t>(500, config.tuning.lakePermille * wanted / made))))
+            if (made && made < wanted
+                && !makePonds(lowCut(elevation, uint32_t(std::min<uint64_t>(500, config.tuning.lakePermille * wanted / made)))))
 				return cancelled();
 		}
 		if (config.tuning.islandPermille) {
@@ -1309,7 +1423,9 @@ std::expected<SurfaceGrid, SurfaceError> generateSurface(
 				const uint32_t wobble = fractalNoise(config.seed, coastStream, uint32_t(config.region.x) + x, uint32_t(config.region.y) + y, coastStep, 3);
 				coast[i] = uint16_t((inland + wobble) / 2);
 			}
-			const uint32_t seaLevel = lowCut(coast, config.tuning.islandPermille);
+            const uint32_t seaPermille
+                = waterShare ? std::min(config.tuning.islandPermille, *waterShare / 1000) : config.tuning.islandPermille;
+            const uint32_t seaLevel = lowCut(coast, seaPermille);
 			std::vector<uint8_t> sea(count);
 			for (size_t i = 0; i < count; ++i) sea[i] = coast[i] < seaLevel;
 			// The fine noise of a small feature size leaves one-tile channels and spurs along the coast;
@@ -1331,8 +1447,56 @@ std::expected<SurfaceGrid, SurfaceError> generateSurface(
 			}
 			for (size_t i = 0; i < count; ++i) lake[i] = lake[i] || sea[i];
 		}
-		if (config.tuning.cleanEdges && !keepBlocks(lake, width, height, stop)) return cancelled();
-		if (!fillEnclosed(lake, width, height, islandCells, stop)) return cancelled();
+        const auto cleanWater = [&] {
+            return (!config.tuning.cleanEdges || keepBlocks(lake, width, height, stop))
+                && fillEnclosed(lake, width, height, islandCells, stop);
+        };
+        if (waterShare) {
+            // The profile counts natural tiles only. Reserve water for the planks that will replace it.
+            const uint32_t inset = config.waterShareInsideBorder && width > 2 && height > 2 ? 1 : 0;
+            const uint64_t area = uint64_t(width - 2 * inset) * (height - 2 * inset);
+            const uint64_t planks = walkwayBudget(area, config.walkwayPermille);
+            const uint64_t wanted = planks + ((area - planks) * *waterShare + 500000) / 1000000;
+            const auto sea = lake;
+            auto best = lake;
+            uint64_t bestError = count + 1;
+            uint32_t lo = 0, hi = noiseBins;
+            while (lo <= hi) {
+                const uint32_t cut = (lo + hi) / 2;
+                if (!makePonds(cut)) {
+                    return cancelled();
+                }
+                for (size_t i = 0; i < count; ++i) {
+                    lake[i] |= sea[i];
+                }
+                if (!cleanWater()) {
+                    return cancelled();
+                }
+                uint64_t made = 0;
+                for (uint32_t y = inset; y < height - inset; ++y) {
+                    if (stop.stop_requested()) {
+                        return cancelled();
+                    }
+                    made += std::ranges::count(std::span(lake).subspan(size_t(y) * width + inset, width - 2 * inset), uint8_t(1));
+                }
+                const uint64_t error = made > wanted ? made - wanted : wanted - made;
+                if (error < bestError) {
+                    bestError = error;
+                    best = lake;
+                }
+                if (error <= area / 500 || (cut == 0 && made > wanted)) {
+                    break;
+                }
+                if (made < wanted) {
+                    lo = cut + 1;
+                } else {
+                    hi = cut - 1;
+                }
+            }
+            lake = std::move(best);
+        } else if (!cleanWater()) {
+            return cancelled();
+        }
 		for (size_t i = 0; i < count; ++i) rock[i] = !lake[i] && elevation[i] >= rockLevel;
 		if (!dropSmall(rock, width, height, config.tuning.minRockCells, stop)) return cancelled();
 
@@ -1652,6 +1816,7 @@ std::expected<SurfaceGrid, SurfaceError> generateSurface(
 		grid.bare = std::move(bare);
 		grid.strewn = std::move(strewn);
         grid.fordCells = std::move(crossingMask);
+        grid.keepNaturalIslands = config.keepNaturalIslands;
         const auto islands = normalizeSandIslands(grid, stop);
 		if (!islands) return std::unexpected(islands.error());
 
@@ -1677,7 +1842,8 @@ std::expected<SurfaceGrid, SurfaceError> generateSurface(
 				if (const auto again = normalizeSandIslands(grid, stop); !again) return std::unexpected(again.error());
 			}
 		}
-        if (config.walkwayPermille && !placeWalkways(grid, config, stop)) {
+        if (config.walkwayPermille
+            && !(config.walkwayShape ? placeShapedWalkways(grid, config, stop) : placeWalkways(grid, config, stop))) {
             return std::unexpected(SurfaceError::Cancelled);
         }
 		return grid;
@@ -1743,6 +1909,12 @@ std::expected<SandIslandReport, SurfaceError> sandIslandsOf(const SurfaceGrid& g
 } catch (const std::bad_alloc&) { return std::unexpected(SurfaceError::AllocationFailed); }
 
 std::expected<void, SurfaceError> normalizeSandIslands(SurfaceGrid& grid, std::stop_token stop) {
+    if (grid.keepNaturalIslands) {
+        if (stop.stop_requested()) {
+            return std::unexpected(SurfaceError::Cancelled);
+        }
+        return {};
+    }
 	const auto islands = sandIslandsOf(grid, stop);
 	if (!islands) return std::unexpected(islands.error());
 	for (const auto i : islands->cells) {

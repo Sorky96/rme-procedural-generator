@@ -250,7 +250,7 @@ std::expected<std::pair<LearningSample, std::vector<KeyMapEntry>>, std::string> 
     }
     auto sample = inspectLearningSample(
         *sample_, *mapping, doodadItems, permission_->GetValue(), {}, overlayItems, wallBrushes, counts_.placed, carpetItems,
-        counts_.grounds, {groundDecor, counts_.decoratedCells}, walkwayKeys
+        counts_.grounds, {groundDecor, counts_.decoratedCells}, walkwayKeys, counts_.walkwayItems
     );
     if (!sample) return std::unexpected(sample.error());
     return std::pair(std::move(*sample), std::move(*mapping));

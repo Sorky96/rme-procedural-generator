@@ -753,11 +753,72 @@ namespace {
     }
 } // namespace
 
+static bool learnWalkway(
+    LearningSample& sample, const SemanticFloor& floor, uint16_t key, uint64_t tiles, std::span<const uint16_t> items, std::stop_token stop
+)
+{
+    const int width = floor.bounds.width, height = floor.bounds.height;
+    std::array<uint32_t, maxWalkwayWidth + 1> widths {};
+    std::array<uint32_t, maxWalkwayRun + 1> runs {};
+    std::map<uint16_t, uint32_t> itemCounts;
+    uint32_t junctions = 0;
+    for (size_t i = 0; i < floor.ground.size(); ++i) {
+        if (i % 1024 == 0 && stop.stop_requested()) {
+            return false;
+        }
+        if (floor.ground[i] != key) {
+            continue;
+        }
+        const int x = int(i % width), y = int(i / width);
+        const auto reach = [&](int dx, int dy) {
+            uint32_t length = 0;
+            for (int nx = x + dx, ny = y + dy; nx >= 0 && nx < width && ny >= 0 && ny < height; nx += dx, ny += dy) {
+                if (floor.ground[size_t(ny) * width + nx] != key || length == maxWalkwayRun - 1) {
+                    break;
+                }
+                ++length;
+            }
+            return length;
+        };
+        const auto left = reach(-1, 0), right = reach(1, 0), up = reach(0, -1), down = reach(0, 1);
+        const auto across = left + right + 1, along = up + down + 1;
+        ++widths[std::min({maxWalkwayWidth, across, along})];
+        ++runs[std::min(maxWalkwayRun, std::max(across, along))];
+        junctions += int(left >= 2) + int(right >= 2) + int(up >= 2) + int(down >= 2) >= 3;
+        if (!items.empty() && items[i]) {
+            ++itemCounts[items[i]];
+        }
+    }
+    const auto percentile = [tiles](const auto& histogram, uint32_t percent) {
+        uint64_t seen = 0;
+        for (uint32_t value = 1; value < histogram.size(); ++value) {
+            seen += histogram[value];
+            if (seen * 100 >= tiles * percent) {
+                return value;
+            }
+        }
+        return uint32_t(histogram.size() - 1);
+    };
+    sample.walkwayShape = WalkwayShape {
+        percentile(widths, 25), percentile(widths, 85), percentile(runs, 25), percentile(runs, 90), permilleOf(junctions, tiles)
+    };
+    std::vector<std::pair<uint16_t, uint32_t>> ranked(itemCounts.begin(), itemCounts.end());
+    std::ranges::sort(ranked, [](const auto& a, const auto& b) { return a.second != b.second ? a.second > b.second : a.first < b.first; });
+    for (size_t i = 0; i < std::min(ranked.size(), sample.walkwayItems.size()); ++i) {
+        const auto [id, count] = ranked[i];
+        const auto chance = uint16_t(uint64_t(count) * 1000 / tiles);
+        if (chance) {
+            sample.walkwayItems[i] = {id, chance};
+        }
+    }
+    return !stop.stop_requested();
+}
+
 std::expected<LearningSample, std::string> inspectLearningSample(
     const SemanticMap& map, std::span<const KeyMapEntry> mapping, std::span<const GroundDoodadItems> doodadItems, bool permission,
     std::stop_token stop, std::span<const GroundOverlayItems> overlayItems, std::span<const GroundDoodadItems> wallBrushes,
     std::span<const PlacedStack> placedStacks, std::span<const GroundDoodadItems> carpetItems, std::span<const uint16_t> groundItems,
-    GroundDecorObservations groundDecor, std::span<const uint16_t> walkwayKeys
+    GroundDecorObservations groundDecor, std::span<const uint16_t> walkwayKeys, std::span<const uint16_t> walkwayItems
 )
 try {
     if (!permission) return std::unexpected("Confirm your right to use this map before analysis.");
@@ -806,6 +867,7 @@ try {
     }
     std::string_view walkwayBrush;
     uint64_t walkwayTiles = 0;
+    uint16_t walkwayKey = noGroundKey;
     for (const uint16_t index : walkwayKeys) {
         if (index >= map.groundKeys().size()) {
             continue;
@@ -823,11 +885,19 @@ try {
         if (tiles > walkwayTiles || (tiles == walkwayTiles && brush < walkwayBrush)) {
             walkwayTiles = tiles;
             walkwayBrush = brush;
+            walkwayKey = index;
         }
     }
     if (walkwayTiles) {
         const auto share = permilleOf(walkwayTiles, sample.recognized + walkwayTiles);
         sample.walkway = StyleMix {std::string(walkwayBrush), std::max(1u, share)};
+        const auto& floor = map.floors().front();
+        if (!walkwayItems.empty() && walkwayItems.size() != floor.ground.size()) {
+            return std::unexpected("Walkway items do not match the sample rectangle.");
+        }
+        if (!learnWalkway(sample, floor, walkwayKey, walkwayTiles, walkwayItems, stop)) {
+            return std::unexpected("Analysis cancelled.");
+        }
     }
     std::vector<KeyTiles> keys;
     for (size_t i = 0; i < map.groundKeys().size(); ++i) {
@@ -1133,6 +1203,9 @@ std::expected<StyleProfile, std::string> fitLearningSample(const LearningSample&
     }
     profile.structures = sample.structures;
     profile.walkway = sample.walkway;
+    profile.walkwayShape = sample.walkwayShape;
+    profile.walkwayItems = sample.walkwayItems;
+    profile.matchSurfaceCoverage = sample.walkway.has_value();
     profile.rockOutlinePermille = sample.rockOutlinePermille;
     profile.unreachedRockPermille = sample.unreachedRockPermille;
     profile.unreachedWalkPermille = sample.unreachedWalkPermille;
@@ -1255,6 +1328,18 @@ std::expected<LearningSample, std::string> mergeLearningSamples(std::span<const 
     });
     if (!walkways.empty()) {
         out.walkway = StyleMix {walkways.front().key, uint32_t(walkways.front().rate)};
+        const LearningSample* representative = nullptr;
+        const auto rank = [](const LearningSample& s) { return std::tie(s.present, s.walkwayShape, s.walkwayItems); };
+        for (const auto& s : samples) {
+            if (s.walkway && s.walkway->brush == out.walkway->brush && s.walkwayShape
+                && (!representative || rank(s) > rank(*representative))) {
+                representative = &s;
+            }
+        }
+        if (representative) {
+            out.walkwayShape = representative->walkwayShape;
+            out.walkwayItems = representative->walkwayItems;
+        }
     }
     for (size_t k = 0; k < naturalKindCount; ++k)
         out.palette[k] = heaviestName(samples, [k](const LearningSample& s) -> const std::string& { return s.palette[k]; });

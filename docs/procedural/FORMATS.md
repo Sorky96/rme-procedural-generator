@@ -16,6 +16,9 @@ Kind columns use this order for vectors and matrix columns. Natural kinds are `G
 | `assets` | `otb_sha256` or `dat_sha256`, then identity string | Each required once. Empty gives `EmptyField`. The parser accepts nonempty strings, and the loader compares them verbatim with the loaded assets. |
 | `source` | Nonempty source alias, then weight 0–1000‰ | Repeatable. Empty alias gives `EmptyField`. Invalid weight gives `BadFormat`. No total-weight requirement. |
 | `walkway` | Wall brush name, then share 1–1000‰ of natural surface tiles, including the sampled walkway | Optional once for surface profiles. The brush needs walkable ground variants in both directions. An invalid name gives `InvalidKey`. An out-of-range share or an underground profile gives `InvalidRange`. |
+| `walkshape` | `minWidth`, `maxWidth`, `minRun`, `maxRun`, and `junctionPermille` | Optional once with `walkway`. Widths are 1–8 and run lengths 1–32. Enables shaped decks and chance-weighted plank variants. |
+| `walkitem` | Server item ID and frequency in permille of all walkway tiles | Up to 32 distinct items with a combined frequency of at most 1000‰. Requires `walkshape`. |
+| `surface-coverage` | `1` | Optional once. Enables class decoration quotas and uses the learned water share for surfaces without rivers. A style with zero learned Shore share keeps the natural ground on islands. |
 | `key` | Full kind, rule string (`-` for no rule), ground key string | Repeatable. Duplicate ground keys give `DuplicateKey`. Embedded tabs or line breaks give `InvalidKey` if retained in parsed text. |
 | `stat` `kind_tiles` | Eight u64 tile counts (`kindTiles`) | Required once. |
 | `stat` `pairs` | Full row kind, eight u64 neighbor counts | All eight rows required once. |

@@ -86,12 +86,20 @@ void testWalkway()
     const auto plain = inspectLearningSample(map, mapping, {}, true);
     check(plain && !plain->walkway, "a name without a resolved bridge brush is ignored");
     const std::array eligible {blocked, plank};
-    const auto inspect = [&] { return inspectLearningSample(map, mapping, {}, true, {}, {}, {}, {}, {}, {}, {}, eligible); };
+    std::vector<uint16_t> items(4096);
+    std::fill_n(items.begin() + 38 * 64, 16, 6217);
+    const auto inspect = [&] { return inspectLearningSample(map, mapping, {}, true, {}, {}, {}, {}, {}, {}, {}, eligible, items); };
     const auto sample = inspect();
     check(sample && sample->walkway == StyleMix {"grimy wooden plank", 10}, "only the eligible walkable ground sets the quota");
     if (sample) {
+        check(sample->walkwayShape == WalkwayShape {1, 1, 32, 32, 0}, "a straight walkway has a single width and no junctions");
+        check(sample->walkwayItems.front() == WalkwayItem {6217, 500}, "walkway overlay frequency uses only walkway tiles");
         const auto fitted = fitLearningSample(*sample, mapping, "10.98", "otb", "dat");
-        check(fitted && fitted->walkway == sample->walkway, "walkway survives fitting");
+        check(
+            fitted && fitted->walkway == sample->walkway && fitted->walkwayShape == sample->walkwayShape
+                && fitted->walkwayItems == sample->walkwayItems && fitted->matchSurfaceCoverage,
+            "walkway and coverage mode survive fitting"
+        );
         if (plain) {
             const auto merged = mergeLearningSamples(std::array {*plain, *sample});
             check(merged && merged->walkway == StyleMix {"grimy wooden plank", 5}, "multisample quota includes samples without walkways");

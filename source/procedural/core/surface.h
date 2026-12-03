@@ -3,9 +3,11 @@
 
 #include "procedural/core/generation.h"
 
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <vector>
@@ -21,11 +23,30 @@ enum class BridgeAxis : uint8_t { None, Horizontal, Vertical };
 
 // All fields below are pure functions of (seed, absolute coordinates) and of
 // whole-region thresholds. Integer math only, so results do not depend on the FPU.
+struct WalkwayShape {
+    uint32_t minWidth = 1, maxWidth = 1;
+    uint32_t minRun = 1, maxRun = 1;
+    uint32_t junctionPermille = 0;
+    auto operator<=>(const WalkwayShape&) const = default;
+};
+
+inline constexpr uint32_t maxWalkwayWidth = 8, maxWalkwayRun = 32;
+
+constexpr bool validWalkwayShape(const WalkwayShape& shape)
+{
+    return shape.minWidth >= 1 && shape.minWidth <= shape.maxWidth && shape.maxWidth <= maxWalkwayWidth && shape.minRun >= 1
+        && shape.minRun <= shape.maxRun && shape.maxRun <= maxWalkwayRun && shape.junctionPermille <= 1000;
+}
+
 struct SurfaceConfig {
 	GenerationRegion region;
 	uint64_t seed = 0;
 	SurfaceTuning tuning;
 	uint32_t walkwayPermille = 0; // routes use only writable ground and water
+    std::optional<uint32_t> waterSharePpm; // natural water share, excluding learned walkways
+    std::optional<WalkwayShape> walkwayShape;
+    bool keepNaturalIslands = false;
+    bool waterShareInsideBorder = false; // preview reserves a one-cell outer border
 };
 
 // Working memory is an upper-bound estimate, not a measurement.
@@ -53,6 +74,7 @@ struct SurfaceGrid {
 	std::vector<uint32_t> entrances;
     std::vector<BridgeAxis> bridgeAxes; // empty without bridges; one axis per cell otherwise
     std::vector<uint32_t> walkwayCells; // learned bridges, sorted by row-major index
+    bool keepNaturalIslands = false;
 	// Floor cells of ruins drawn with the land ground instead of the floor (SurfaceTuning::ruinFloorPercent; a listed cell that
 	// is no longer Floor is ignored); they keep the
 	// building's walls. Empty unless set.

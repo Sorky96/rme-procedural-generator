@@ -18,7 +18,12 @@ class WallBrush;
 
 namespace rme::procedural {
 
-struct BridgeBrush { uint16_t horizontal = 0, vertical = 0; };
+struct BridgeBrush {
+        uint16_t horizontal = 0, vertical = 0;
+        const WallBrush* brush = nullptr;
+        [[nodiscard]] uint16_t pick(bool useHorizontal, uint64_t roll) const;
+        [[nodiscard]] bool contains(uint16_t id, bool weighted) const;
+    };
 std::expected<BridgeBrush, ResolveError> resolveBridgeBrush(std::string_view name);
 struct CaveDoorBrush { uint16_t wall = 0, horizontal = 0, vertical = 0; };
 std::expected<CaveDoorBrush, ResolveError> resolveCaveDoorBrush(std::string_view name);

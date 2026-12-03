@@ -170,6 +170,23 @@ std::expected<std::vector<KeyMapEntry>, ProfileError> parseKeyMap(std::string_vi
 	return keymap;
 }
 
+bool validWalkwayItems(const WalkwayItems& items) noexcept
+{
+    uint32_t total = 0;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const auto [id, chance] = items[i];
+        if (!id) {
+            return std::ranges::all_of(std::span(items).subspan(i), [](const auto& item) { return item == WalkwayItem {}; });
+        }
+        total += chance;
+        const auto previous = std::span(items).first(i);
+        if (!chance || total > 1000 || std::ranges::find(previous, id, &WalkwayItem::id) != previous.end()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::expected<void, ProfileError> validateProfile(const StyleProfile& p, std::string* reason)
 {
     // The first broken rule, in words, for messages that would otherwise only say "invalid".
@@ -200,6 +217,10 @@ std::expected<void, ProfileError> validateProfile(const StyleProfile& p, std::st
         if (p.level != StyleLevel::Surface || !permille || permille > 1000) {
             return fail(ProfileError::InvalidRange, "a walkway needs a surface profile and a share of 1 to 1000 permille");
         }
+    }
+    if ((p.walkwayShape && (!p.walkway || !validWalkwayShape(*p.walkwayShape))) || (p.walkwayItems.front().id && !p.walkwayShape)
+        || !validWalkwayItems(p.walkwayItems)) {
+        return fail(ProfileError::InvalidRange, "invalid walkway shape or item frequencies");
     }
     for (const auto& s : p.sources) {
         if (s.alias.empty()) {
@@ -377,6 +398,19 @@ std::expected<std::string, ProfileError> serializeProfile(const StyleProfile& p)
 	for (const auto& s : p.sources) out += "source\t" + s.alias + '\t' + std::to_string(s.weightPermille) + '\n';
     if (p.walkway) {
         out += std::format("walkway\t{}\t{}\n", p.walkway->brush, p.walkway->permille);
+    }
+    if (p.matchSurfaceCoverage) {
+        out += "surface-coverage\t1\n";
+    }
+    if (p.walkwayShape) {
+        const auto& [minWidth, maxWidth, minRun, maxRun, junctions] = *p.walkwayShape;
+        out += std::format("walkshape\t{}\t{}\t{}\t{}\t{}\n", minWidth, maxWidth, minRun, maxRun, junctions);
+        for (const auto& [id, chance] : p.walkwayItems) {
+            if (!id) {
+                break;
+            }
+            out += std::format("walkitem\t{}\t{}\n", id, chance);
+        }
     }
 	for (const auto& e : p.keymap) out += std::string("key\t") + styleKindName(e.kind) + '\t' + (e.rule.empty() ? "-" : e.rule) + '\t' + e.key + '\n';
 	appendStatLines(out, p.stats);
@@ -729,6 +763,23 @@ std::expected<StyleProfile, ProfileError> parseProfile(std::string_view text) {
         } else if (type == "decor" && f.size() == 3 && f[1] == "clump" && p.decorTuning && !p.decorTuning->clumpPermille) {
             if (!parseU32(f[2], p.decorTuning->clumpPermille) || !p.decorTuning->clumpPermille || p.decorTuning->clumpPermille > 1000)
                 return std::unexpected(ProfileError::BadFormat);
+        } else if (type == "surface-coverage" && f.size() == 2 && f[1] == "1" && !p.matchSurfaceCoverage) {
+            p.matchSurfaceCoverage = true;
+        } else if (type == "walkshape" && f.size() == 6 && !p.walkwayShape) {
+            WalkwayShape shape;
+            if (!parseU32(f[1], shape.minWidth) || !parseU32(f[2], shape.maxWidth) || !parseU32(f[3], shape.minRun)
+                || !parseU32(f[4], shape.maxRun) || !parseU32(f[5], shape.junctionPermille)) {
+                return std::unexpected(ProfileError::BadFormat);
+            }
+            p.walkwayShape = shape;
+        } else if (type == "walkitem" && f.size() == 3) {
+            uint32_t id = 0, chance = 0;
+            const auto open = std::ranges::find(p.walkwayItems, 0, &WalkwayItem::id);
+            if (open == p.walkwayItems.end() || !parseU32(f[1], id) || !id || id > UINT16_MAX || !parseU32(f[2], chance) || !chance
+                || chance > 1000) {
+                return std::unexpected(ProfileError::BadFormat);
+            }
+            *open = {uint16_t(id), uint16_t(chance)};
         } else if (type == "walkway" && f.size() == 3 && !p.walkway) {
             uint32_t permille;
             if (!parseU32(f[2], permille)) {

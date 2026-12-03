@@ -114,16 +114,30 @@ std::expected<MountainStage, SurfaceError> buildMountains(SurfaceGrid surface, c
 	return MountainStage{std::move(surface), std::move(floors)};
 }
 
-SurfaceResult buildSurface(const GenerationConfig& config, MapExtent extent, SurfaceBudget budget,
-	std::span<const uint8_t> mask,
-    std::span<const uint8_t> protection, uint32_t walkwayPermille, std::stop_token stop
+SurfaceConfig surfaceConfigOf(const GenerationConfig& config, const GroundProfile& profile)
+{
+    return {
+        config.region,
+        config.seed,
+        config.surface,
+        profile.walkway ? profile.walkway->permille : 0,
+        profile.waterSharePpm,
+        profile.walkwayShape,
+        profile.keepNaturalIslands,
+        profile.waterSharePpm && profileNeedsEdgeClearance(profile)
+    };
+}
+
+SurfaceResult buildSurface(
+    const SurfaceConfig& config, bool vegetation, MapExtent extent, SurfaceBudget budget, std::span<const uint8_t> mask,
+    std::span<const uint8_t> protection, const DecorTuning& decorTuning, std::stop_token stop
 )
 {
-    auto grid = generateSurface({config.region, config.seed, config.surface, walkwayPermille}, extent, budget, mask, protection, stop);
+    auto grid = generateSurface(config, extent, budget, mask, protection, stop);
 	if (!grid) return std::unexpected(grid.error());
 	std::optional<DecorGrid> decor;
-	if (config.vegetation) {
-		auto generated = generateDecoration(*grid, config.seed, config.decor, stop);
+	if (vegetation) {
+        auto generated = generateDecoration(*grid, config.seed, decorTuning, stop);
 		if (!generated) return std::unexpected(generated.error());
 		decor = std::move(*generated);
 	}
@@ -394,8 +408,8 @@ std::expected<PreparationPreflight, PreparationError> preflight(
 	uint64_t semanticBytes = outputBytes + kSnapshotAllocationOverhead;
 	if (config.algorithm == GenerationAlgorithm::Surface) {
 		// The surface generator also holds working fields and queues; reserve its bound up front.
-		const auto surface = validateSurface(
-            {config.region, config.seed, config.surface, profile.walkway ? profile.walkway->permille : 0}, extent,
+		const auto surface
+            = validateSurface(surfaceConfigOf(config, profile), extent,
 			{ budget.maxCells, UINT64_MAX, UINT64_MAX }, mask, {}, stop);
 		if (!surface) return fail(fromSurface(surface.error()));
 		if (surface->workingBytes > std::numeric_limits<uint64_t>::max() - semanticBytes) {
@@ -409,10 +423,10 @@ std::expected<PreparationPreflight, PreparationError> preflight(
 		semanticBytes += 2 * cellCount + 2 * kSnapshotAllocationOverhead;
 		// The I63 margin mask, alive with them.
 		if (config.protectionMargin) semanticBytes += cellCount + kSnapshotAllocationOverhead;
-        if (groundDecor) {
-            // Connectivity uses a decor copy, two input masks, a mutable walkable mask, visited cells and a queue.
-            constexpr uint64_t bytesPerCell = 20;
-            constexpr uint64_t overhead = 6 * kSnapshotAllocationOverhead;
+        if (groundDecor || (vegetation && profile.walkwayItems.front().id)) {
+            // Connectivity scratch and, for matching coverage, up to five ranked lists with spare capacity.
+            const uint64_t bytesPerCell = profile.matchDecorCoverage ? 36 : 20;
+            const uint64_t overhead = (profile.matchDecorCoverage ? 11 : 6) * kSnapshotAllocationOverhead;
             if (cellCount > (UINT64_MAX - semanticBytes - overhead) / bytesPerCell) {
                 return fail(PreparationInputError::MemoryLimit);
             }
@@ -526,13 +540,15 @@ TerrainPreparationSteps runPreparation(
 				std::vector<uint8_t> protection = input.protection;
 				for (size_t i = 0; i < protection.size(); ++i) protection[i] |= keepClear[i];
 				const SurfaceBudget surfaceBudget{budget.maxCells, semanticBytes, semanticBytes};
-				const auto walkwayPermille = profile.walkway ? profile.walkway->permille : 0;
+                const auto surfaceConfig = surfaceConfigOf(input.config, profile);
 				SurfaceResult generated = std::unexpected(SurfaceError::Cancelled);
 				if (background) {
                     const auto completion = std::exchange(surfaceWorkerCompletionProbe, nullptr);
-                    CoreTask<SurfaceResult> task([config = input.config, extent = input.extent, surfaceBudget, mask = input.mask,
-                                                  protection = std::move(protection), walkwayPermille, completion](std::stop_token token) {
-                        auto result = buildSurface(config, extent, surfaceBudget, mask, protection, walkwayPermille, token);
+                    CoreTask<SurfaceResult> task([surfaceConfig, config = input.config, extent = input.extent, surfaceBudget,
+                                                  mask = input.mask, protection = std::move(protection),
+                                                  completion](std::stop_token token) {
+                        auto result
+                            = buildSurface(surfaceConfig, config.vegetation, extent, surfaceBudget, mask, protection, config.decor, token);
                         if (completion) {
                             completion(token);
                         }
@@ -544,7 +560,10 @@ TerrainPreparationSteps runPreparation(
 					}
 					generated = task.take();
 				} else {
-					generated = buildSurface(input.config, input.extent, surfaceBudget, input.mask, protection, walkwayPermille, stop);
+					generated = buildSurface(
+                        surfaceConfig, input.config.vegetation, input.extent, surfaceBudget, input.mask, protection, input.config.decor,
+                        stop
+                    );
 				}
 				if (stop.stop_requested()) co_return fail(PreparationInputError::Cancelled);
 				if (g_version.GetAssetRevision() != input.assetRevision) co_return fail(PreviewError::StaleSnapshot);
@@ -652,6 +671,8 @@ TerrainPreparationSteps runPreparation(
                             floorProfile.grassMix = {}; floorProfile.grassMixPermille = {};
                             floorProfile.groundDecor = {};
                             floorProfile.walkway.reset();
+                            floorProfile.walkwayShape.reset();
+                            floorProfile.walkwayItems = {};
                             floorProfile.grassMixDecorKeep = GroundProfile {}.grassMixDecorKeep; floorProfile.grassMixDecor = {}; floorProfile.treeMix = {}; floorProfile.treeMixPermille = {}; floorProfile.bushMix = {}; floorProfile.bushMixPermille = {}; floorProfile.overlay = {}; floorProfile.overlayTreePpm = {}; floorProfile.overlayGroundPpm = {}; floorProfile.interior = {}; floorProfile.interiorPpm = {}; floorProfile.wallStacks = {}; floorProfile.structures = {}; floorProfile.carpet.clear(); floorProfile.carpetPpm = 0; floorProfile.waterTree.clear();
                         }
                         auto resolved = resolveSurfacePlan(floorInput, floorGrid, floorProfile, semanticBytes, stop,
@@ -1040,6 +1061,8 @@ TerrainPreparationSteps runPreparation(
                         upperProfile.campfire.clear();
                         upperProfile.groundDecor = {};
                         upperProfile.walkway.reset();
+                        upperProfile.walkwayShape.reset();
+                        upperProfile.walkwayItems = {};
                         // Caps and storeys use their own ground; the learned mixes belong to the surface below.
                         upperProfile.grassMix = {}; upperProfile.grassMixPermille = {};
                         upperProfile.grassMixDecorKeep = GroundProfile {}.grassMixDecorKeep; upperProfile.grassMixDecor = {}; upperProfile.treeMix = {}; upperProfile.treeMixPermille = {}; upperProfile.bushMix = {}; upperProfile.bushMixPermille = {}; upperProfile.overlay = {}; upperProfile.overlayTreePpm = {}; upperProfile.overlayGroundPpm = {}; upperProfile.interior = {}; upperProfile.interiorPpm = {}; upperProfile.wallStacks = {}; upperProfile.structures = {}; upperProfile.carpet.clear(); upperProfile.carpetPpm = 0; upperProfile.waterTree.clear();

@@ -708,6 +708,20 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
         || (!cave && !upper && !plan.profile.door.empty() && (!doorType || !wallBrush || plan.doors.size() != plan.items.size()))) {
         co_return std::unexpected(PreviewError::InvalidPlan);
     }
+    if (vegetation && plan.profile.walkwayItems.front().id) {
+        if (!plan.profile.walkwayShape || !validWalkwayItems(plan.profile.walkwayItems)) {
+            co_return std::unexpected(PreviewError::InvalidPlan);
+        }
+        for (const auto& [id, chance] : plan.profile.walkwayItems) {
+            if (!id) {
+                break;
+            }
+            if (!groundDecorItemPlaceable(id)) {
+                co_return std::unexpected(PreviewError::InvalidItem);
+            }
+            decorIds.push_back(id);
+        }
+    }
     std::ranges::sort(decorIds);
 	decorIds.erase(std::ranges::unique(decorIds).begin(), decorIds.end());
 	uint64_t decorPlacements = 0;
@@ -853,8 +867,7 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 		if (!ground || !ground.isGroundTile() || !ground.clientId() || ground.isMetaItem()) co_return std::unexpected(PreviewError::InvalidItem);
 		bool found = false;
         if (!cave && !upper) {
-            const auto allows = [id = plan.items[i]](const BridgeBrush& brush) { return id == brush.horizontal || id == brush.vertical; };
-            found = allows(*bridge) || allows(*walkway);
+            found = bridge->contains(plan.items[i], false) || walkway->contains(plan.items[i], plan.profile.walkwayShape.has_value());
         }
 		for (const auto* brush : std::span(brushes).first(plan.profile.count)) {
 			if (ground.editorData().brush != brush) continue;

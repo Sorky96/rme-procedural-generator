@@ -35,6 +35,8 @@ struct PlacedStack {
 };
 struct LearningSample {
     std::optional<StyleMix> walkway;
+    std::optional<WalkwayShape> walkwayShape;
+    WalkwayItems walkwayItems {};
     StyleStats stats;
     uint64_t present = 0, recognized = 0;
     StylePalette palette;
@@ -81,7 +83,8 @@ std::expected<LearningSample, std::string> inspectLearningSample(
     const SemanticMap& map, std::span<const KeyMapEntry> mapping, std::span<const GroundDoodadItems> doodadItems, bool permission,
     std::stop_token stop = {}, std::span<const GroundOverlayItems> overlayItems = {}, std::span<const GroundDoodadItems> wallBrushes = {},
     std::span<const PlacedStack> placedStacks = {}, std::span<const GroundDoodadItems> carpetItems = {},
-    std::span<const uint16_t> groundItems = {}, GroundDecorObservations groundDecor = {}, std::span<const uint16_t> walkwayKeys = {}
+    std::span<const uint16_t> groundItems = {}, GroundDecorObservations groundDecor = {}, std::span<const uint16_t> walkwayKeys = {},
+    std::span<const uint16_t> walkwayItems = {} // one eligible overlay item ID per sample cell
 );
 std::expected<StyleProfile, std::string> fitLearningSample(const LearningSample& sample,
     std::vector<KeyMapEntry> mapping, std::string client, std::string otb, std::string dat,

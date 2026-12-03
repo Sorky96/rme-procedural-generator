@@ -7,6 +7,7 @@
 
 namespace rme::procedural {
     // A position-stable roll that uses the same clump shape as legacy vegetation.
+    [[nodiscard]] int32_t groundDecorScore(uint64_t seed, uint32_t x, uint32_t y, uint32_t coverage, uint32_t clump);
     [[nodiscard]] bool groundDecorCovered(uint64_t seed, uint32_t x, uint32_t y, uint32_t coverage, uint32_t clump);
 
     // Single-tile vegetation and detail kinds placed on top of the surface ground. Pure function of

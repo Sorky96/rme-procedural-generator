@@ -108,6 +108,9 @@ struct GroundProfile {
 	// empty = such trees are left out.
 	std::string waterTree;
     StyleGroundDecorPalettes groundDecor {};
+    bool matchDecorCoverage = false;
+    std::optional<uint32_t> waterSharePpm;
+    bool keepNaturalIslands = false;
     bool operator==(const GroundProfile&) const = default;
 	std::string caveEntrance, caveExit, caveGround;
 	std::string caveWall;
@@ -116,6 +119,8 @@ struct GroundProfile {
     std::string plateauCliff = "mountain";
     std::string bridgeBrush; // empty: sand fords; otherwise walkable wall-brush ground variants
     std::optional<StyleMix> walkway; // learned crossing material and quota, also the fallback repair material
+    std::optional<WalkwayShape> walkwayShape;
+    WalkwayItems walkwayItems {};
     std::string buildingStairs; // ramp-like doodad for storey stairs; set exactly when SurfaceTuning::buildingStoreys is
     // Iteration 45, set exactly when SurfaceTuning::buildingDungeons is: dungeon floor (ground brush), walls with closed,
     // unlocked normal doors (wall brush), the ramp-like doodad for the stairs up in the dungeon and (iteration 45b) the

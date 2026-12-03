@@ -161,6 +161,15 @@ struct StyleMix {
 	bool operator==(const StyleMix&) const = default;
 };
 
+struct WalkwayItem {
+    uint16_t id = 0;
+    uint16_t permille = 0;
+    auto operator<=>(const WalkwayItem&) const = default;
+};
+using WalkwayItems = std::array<WalkwayItem, 32>;
+
+[[nodiscard]] bool validWalkwayItems(const WalkwayItems& items) noexcept;
+
 inline constexpr size_t maxGroundDecorPicks = 8;
 
 struct StyleGroundDecor {
@@ -231,7 +240,10 @@ struct StyleStructure {
 };
 
 struct StyleProfile {
-	std::optional<StyleMix> walkway;
+    bool matchSurfaceCoverage = false;
+    std::optional<StyleMix> walkway;
+    std::optional<WalkwayShape> walkwayShape;
+    WalkwayItems walkwayItems {};
 	std::string client;
 	std::string otbSha256, datSha256;   // lowercase hex of the client's items.otb and Tibia.dat
 	StyleLevel level = StyleLevel::Surface;

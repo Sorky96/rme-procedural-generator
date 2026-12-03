@@ -1381,6 +1381,11 @@ void TerrainGeneratorDialog::OnProfileChosen(wxCommandEvent& event) {
 	const auto& entry = profiles_[static_cast<size_t>(picked) - 1];
 	// A saved adjusted version keeps its own generation settings (restored above); learned defaults do not replace them.
 	const bool adjusted = !entry.versionId.empty() && entry.adjustment.has_value();
+    if (!adjusted && entry.profile.matchSurfaceCoverage
+        && (entry.profile.walkwayItems.front().id
+            || std::ranges::any_of(entry.profile.groundDecor, [](const auto& palette) { return palette && palette->coveragePermille; }))) {
+        vegetation_check_->SetValue(true);
+    }
 	wxString applied, skipped;
 	const auto note = [](wxString& list, const char* label, const wxString& name) {
 		list += (list.empty() ? "" : ", ") + wxString(label) + ": " + name;
@@ -1862,6 +1867,17 @@ std::optional<TerrainGeneratorDialog::Request> TerrainGeneratorDialog::ReadReque
 	if (const int picked = profile_choice_->GetSelection(); natural && picked > 0 && static_cast<size_t>(picked) <= profiles_.size()) {
 		const auto& profile = profiles_[static_cast<size_t>(picked) - 1].profile;
 		request.profile.walkway = profile.walkway;
+        request.profile.walkwayShape = profile.walkwayShape;
+        if (config.vegetation) {
+            request.profile.walkwayItems = profile.walkwayItems;
+        }
+        if (profile.matchSurfaceCoverage) {
+            request.profile.matchDecorCoverage = config.vegetation;
+            if (profile.target) {
+                request.profile.waterSharePpm = profile.target->sharesPpm[size_t(StyleKind::Water)];
+                request.profile.keepNaturalIslands = !profile.target->sharesPpm[size_t(StyleKind::Shore)];
+            }
+        }
 		for (size_t i = 0, used = 0; i < profile.grassMix.size() && used < GroundProfile::grassMixCount; ++i) {
 			const auto& mix = profile.grassMix[i];
 			const auto* brush = mix.brush.empty() ? nullptr : g_brushes.getBrush(mix.brush);

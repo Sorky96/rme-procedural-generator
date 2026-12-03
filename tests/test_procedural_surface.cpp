@@ -213,6 +213,36 @@ void learnedWalkways()
             && selected->cells[crossed->walkwayCells.back()] == SurfaceKind::Preserve,
         "walkway touched a masked or protected cell"
     );
+
+    config.waterSharePpm = 605000;
+    config.tuning.riverCount = 0;
+    config.tuning.shoreWidth = 0;
+    config.tuning.islandPermille = 464;
+    config.tuning.cleanEdges = 1;
+    config.keepNaturalIslands = true;
+    config.walkwayShape = WalkwayShape {2, 3, 3, 8, 100};
+    const auto shaped = generateSurface(config, extent, budget);
+    const auto replay = generateSurface(config, extent, budget);
+    require(shaped && replay && shaped->valid() && shaped->fingerprint() == replay->fingerprint(), "shaped walkway is deterministic");
+    const auto water = std::ranges::count(shaped->cells, SurfaceKind::Lake);
+    const auto natural = shaped->cells.size() - shaped->walkwayCells.size();
+    require(water * 1000 / natural >= 600 && water * 1000 / natural <= 610, "water target accounts for planks and cleanup");
+    require(countOf(*shaped, SurfaceKind::Shore) == 0, "shoreless profile keeps inland island ground");
+    require(
+        std::ranges::any_of(
+            shaped->walkwayCells,
+            [&](size_t i) {
+                return (i % 128 < 127 && i / 128 < 127) && shaped->cells[i + 1] == SurfaceKind::Bridge
+                    && shaped->cells[i + 128] == SurfaceKind::Bridge && shaped->cells[i + 129] == SurfaceKind::Bridge;
+            }
+        ),
+        "shaped walkway must include a wider section"
+    );
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    require(
+        generateSurface(config, extent, budget, {}, {}, cancelled.get_token()).error() == SurfaceError::Cancelled, "cancel shaped walkway"
+    );
 }
 
 struct Tally { size_t cells = 0, grass = 0, dirt = 0, rock = 0, shore = 0, lake = 0, river = 0; std::array<size_t, 5> shoreAt {}; };
