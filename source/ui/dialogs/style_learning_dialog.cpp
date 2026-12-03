@@ -248,9 +248,13 @@ std::expected<std::pair<LearningSample, std::vector<KeyMapEntry>>, std::string> 
             walkwayKeys.push_back(key);
         }
     }
+    auto exemplar = learningExemplar(counts_, *sample_, *mapping);
+    if (!exemplar) {
+        return std::unexpected("The rectangle has no eligible ground for an exemplar.");
+    }
     auto sample = inspectLearningSample(
         *sample_, *mapping, doodadItems, permission_->GetValue(), {}, overlayItems, wallBrushes, counts_.placed, carpetItems,
-        counts_.grounds, {groundDecor, counts_.decoratedCells}, walkwayKeys, counts_.walkwayItems
+        counts_.grounds, {groundDecor, counts_.decoratedCells}, walkwayKeys, counts_.walkwayItems, std::move(exemplar)
     );
     if (!sample) return std::unexpected(sample.error());
     return std::pair(std::move(*sample), std::move(*mapping));

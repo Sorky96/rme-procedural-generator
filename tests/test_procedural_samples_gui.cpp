@@ -317,14 +317,15 @@ namespace {
         if (error) {
             std::rethrow_exception(error);
         }
-        // The published samples predate ground-class palettes. Reproduce their original inputs
+        // The published samples predate ground-class palettes and exemplars. Reproduce their original inputs
         // after exercising the current Learn and Save workflow on the synthetic sources.
         const auto path = styles / (std::string(name) + ".profile");
         std::ifstream input(path, std::ios::binary);
         const std::string text(std::istreambuf_iterator<char> {input}, {});
         input.close();
         auto profile = parseProfile(text);
-        check(profile.has_value(), "Cannot read the learned sample profile");
+        check(profile && profile->exemplar, "Cannot read the learned sample profile and its exemplar");
+        profile->exemplar.reset();
         profile->groundDecor = {};
         const auto legacy = serializeProfile(*profile);
         check(legacy.has_value(), "Cannot serialize the published profile inputs");

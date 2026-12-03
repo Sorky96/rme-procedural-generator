@@ -32,9 +32,13 @@ struct SampleCounts {
     std::map<uint16_t, std::string> decorNames; // cached palette eligibility and name by item ID
     std::map<uint16_t, bool> walkwayKeys; // bridge brush eligibility by unbrushed ground key
     std::vector<uint16_t> walkwayItems; // one plain eligible item per walkway tile, last in stack
+    Exemplar exemplar;
+    std::map<std::pair<uint16_t, uint16_t>, uint16_t> exemplarGrounds;
+    std::map<std::pair<uint16_t, ExemplarStack>, uint16_t> exemplarLabels;
 };
 // GUI-thread read only. One row (at most 512 cells) per call; never holds tile/brush pointers.
 // A tile holding a tree, bush or stone doodad gets the matching decor trait (classifyDoodadBrush); a tile with a
 // blocking wall piece gets Trait::Wall, one with a door Trait::Door.
 std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap& destination, SampleCounts& counts, int row);
+std::optional<Exemplar> learningExemplar(const SampleCounts& counts, const SemanticMap& sample, std::span<const KeyMapEntry> mapping);
 }

@@ -1379,6 +1379,9 @@ void TerrainGeneratorDialog::OnProfileChosen(wxCommandEvent& event) {
 		return;
 	}
 	const auto& entry = profiles_[static_cast<size_t>(picked) - 1];
+    if (entry.profile.exemplar) {
+        vegetation_check_->SetValue(true);
+    }
 	// A saved adjusted version keeps its own generation settings (restored above); learned defaults do not replace them.
 	const bool adjusted = !entry.versionId.empty() && entry.adjustment.has_value();
     if (!adjusted && entry.profile.matchSurfaceCoverage
@@ -1748,6 +1751,24 @@ std::optional<TerrainGeneratorDialog::Request> TerrainGeneratorDialog::ReadReque
 	config.seed = value;
 
 	const bool natural = NaturalSurface();
+    const int pickedProfile = profile_choice_->GetSelection();
+    if (natural && pickedProfile > 0 && size_t(pickedProfile) <= profiles_.size()) {
+        const auto& exemplar = profiles_[size_t(pickedProfile) - 1].profile.exemplar;
+        if (exemplar) {
+            config.algorithm = GenerationAlgorithm::Surface;
+            config.region = selection_ ? selection_->region
+                                       : GenerationRegion {
+                                             x_spin_->GetValue(), y_spin_->GetValue(), z_spin_->GetValue(),
+                                             uint32_t(width_spin_->GetValue()), uint32_t(height_spin_->GetValue())
+                                         };
+            config.vegetation = vegetation_check_->GetValue();
+            config.protectionMargin = uint32_t(margin_spin_->GetValue());
+            config.surface.repairReach = repair_check_->GetValue();
+            request.profile.count = 0;
+            request.profile.exemplar = exemplar;
+            return request;
+        }
+    }
 	if (natural) {
 		// Weights belong to the classic mix only; the surface algorithm keeps the defaults.
 		config.algorithm = GenerationAlgorithm::Surface;
@@ -2399,7 +2420,8 @@ void TerrainGeneratorDialog::FinishCandidate(rme::procedural::PreparedTerrain& r
     const bool learnedReach = request.profile.unreachedCapPermille || request.profile.unreachedWalkPermille;
     const bool hardFail = result.copyAssessment.hardFail()
         || (result.levels
-            && (learnedReach ? candidateHardFail(
+            && (request.profile.exemplar ? result.levels->repair.unrepaired
+                    : learnedReach       ? candidateHardFail(
                                    true, result.levels->plan, result.levels->report, result.levels->repair,
                                    {request.profile.unreachedCapPermille, request.profile.unreachedWalkPermille}
                                )
@@ -2764,7 +2786,11 @@ std::pair<size_t, size_t> TerrainGeneratorDialog::ShowReport(const Request& requ
     if (request.profile.unreachedCapPermille || request.profile.unreachedWalkPermille)
         input.tolerance = ReachTolerance {request.profile.unreachedCapPermille, request.profile.unreachedWalkPermille};
     std::vector<std::string> aliases;
-    if (copy_index_) {
+    if (prepared_->copyAssessment.exemplar) {
+        input.copy = &prepared_->copyAssessment;
+        aliases.emplace_back("learned sample");
+        input.aliases = aliases;
+    } else if (copy_index_) {
         input.copy = &prepared_->copyAssessment;
         for (const auto& reference : copy_index_->references) aliases.push_back(reference.alias);
         input.aliases = aliases;

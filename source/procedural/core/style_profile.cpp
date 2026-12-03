@@ -197,6 +197,9 @@ std::expected<void, ProfileError> validateProfile(const StyleProfile& p, std::st
         return std::unexpected(error);
     };
     auto bad = [](std::string_view s) { return s.find_first_of("\t\r\n") != std::string_view::npos; };
+    if (p.exemplar && !validExemplar(*p.exemplar)) {
+        return fail(ProfileError::BadFormat, "invalid exemplar");
+    }
     if (p.client.empty() || p.otbSha256.empty() || p.datSha256.empty()) {
         return fail(ProfileError::EmptyField, "the client or asset identity is empty");
     }
@@ -506,10 +509,14 @@ std::expected<std::string, ProfileError> serializeProfile(const StyleProfile& p)
 		if (t.dirtSize) out += std::format("tuning\tdirtsize\t{}\n", t.dirtSize);
 		if (t.cleanEdges) out += "tuning\tcleanedges\t1\n";
 	}
+	if (p.exemplar) {
+        out += "exemplar/1\t" + encodeExemplar(*p.exemplar) + '\n';
+    }
 	return out;
 }
 
 std::expected<StyleProfile, ProfileError> parseProfile(std::string_view text) {
+    const auto size = text.size();
     if (!text.ends_with('\n')) {
         return std::unexpected(ProfileError::BadFormat);
     }
@@ -536,7 +543,15 @@ std::expected<StyleProfile, ProfileError> parseProfile(std::string_view text) {
         if (type == "plateauEdge" && f.size() == 2) {
             continue;
         }
-        if (type == "client" && f.size() == 2 && !haveClient) {
+        if (type == "exemplar/1" && f.size() == 2 && !p.exemplar) {
+            if (size > maxStyleProfileBytes) {
+                return std::unexpected(ProfileError::BadFormat);
+            }
+            p.exemplar = decodeExemplar(f[1]);
+            if (!p.exemplar) {
+                return std::unexpected(ProfileError::BadFormat);
+            }
+        } else if (type == "client" && f.size() == 2 && !haveClient) {
             p.client = f[1];
             haveClient = true;
         } else if (type == "level" && f.size() == 2 && !haveLevel) {

@@ -37,7 +37,7 @@ uint32_t walkTraits(const Item& item) {
 }
 } // namespace
 std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap& destination, SampleCounts& counts, int row) try {
-    auto& [doodads, items, overlays, walls, placed, carpets, grounds, groundDecor, decoratedCells, decorNames, walkwayKeys, walkwayItems]
+    auto& [doodads, items, overlays, walls, placed, carpets, grounds, groundDecor, decoratedCells, decorNames, walkwayKeys, walkwayItems, exemplar, exemplarGrounds, exemplarLabels]
         = counts;
     if (!wxIsMainThread() || destination.floors().size() != 1) return std::unexpected("Invalid map read context.");
     const auto b = destination.floors().front().bounds;
@@ -46,6 +46,9 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
         return std::unexpected("Rectangle must be inside the map, up to 512 x 512, floor 0-7.");
     grounds.resize(size_t(b.width) * size_t(b.height), 0);
     walkwayItems.resize(grounds.size());
+    exemplar.width = uint16_t(b.width);
+    exemplar.height = uint16_t(b.height);
+    exemplar.cells.resize(grounds.size());
     for (int x = b.x0; x < b.x0 + b.width; ++x) {
         const auto* tile = source.getTile(x, b.y0 + row, b.z);
         if (!tile || tile->empty()) continue;
@@ -71,6 +74,39 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
                     return std::unexpected("Too many ground names.");
                 }
                 key = *interned;
+                if (!tile->isHouseTile() && exampleItemPlaceable(*tile->ground, true)) {
+                    const auto id = uint16_t(tile->ground->getID());
+                    const auto [ground, newGround] = exemplarGrounds.try_emplace({key, brush ? uint16_t(0) : id});
+                    if (newGround) {
+                        if (exemplar.grounds.size() == maxExemplarEntries) {
+                            return std::unexpected("Too many exemplar grounds.");
+                        }
+                        exemplar.grounds.push_back(
+                            {brush ? name : "item " + std::string(tile->ground->getDefinition().name()), id, brush != nullptr}
+                        );
+                        ground->second = uint16_t(exemplar.grounds.size());
+                    }
+                    ExemplarStack stack {};
+                    size_t n = 0;
+                    for (const auto& item : tile->items) {
+                        if (!exampleItemPlaceable(*item, false)) {
+                            continue;
+                        }
+                        if (n == stack.size()) {
+                            return std::unexpected("An exemplar tile exceeds the 16-item stack limit.");
+                        }
+                        stack[n++] = item->getID();
+                    }
+                    const auto [label, newLabel] = exemplarLabels.try_emplace({ground->second, stack});
+                    if (newLabel) {
+                        if (exemplar.labels.size() == maxExemplarEntries) {
+                            return std::unexpected("Too many exemplar labels.");
+                        }
+                        exemplar.labels.push_back({ground->second, stack});
+                        label->second = uint16_t(exemplar.labels.size());
+                    }
+                    exemplar.cells[cell] = label->second;
+                }
                 if (!brush && !name.ends_with(" (unpassable)")) {
                     const auto [entry, added] = walkwayKeys.try_emplace(key, false);
                     if (added && name.size() > 5) {
@@ -173,4 +209,19 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
     decoratedCells.resize(destination.groundKeys().size());
     return {};
 } catch (const std::bad_alloc&) { return std::unexpected("Not enough memory to read the sample."); }
+
+std::optional<Exemplar> learningExemplar(const SampleCounts& counts, const SemanticMap& sample, std::span<const KeyMapEntry> mapping)
+{
+    if (!validExemplar(counts.exemplar)) {
+        return std::nullopt;
+    }
+    auto exemplar = counts.exemplar;
+    for (const auto& [key, index] : counts.exemplarGrounds) {
+        const auto mapped = std::ranges::find(mapping, sample.groundKeys()[key.first], &KeyMapEntry::key);
+        if (mapped != mapping.end() && size_t(mapped->kind) < naturalKindCount) {
+            exemplar.grounds[index - 1].naturalClass = uint8_t(mapped->kind);
+        }
+    }
+    return exemplar;
+}
 }

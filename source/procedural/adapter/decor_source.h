@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string_view>
 class DoodadBrush;
+class Item;
 namespace rme::procedural {
 // Where a vegetation item comes from: a doodad brush with single-tile items, picked by a roll of 1..total
 // over the brush's chances, or one RAW item (a "raw:<id>" name) that every roll places.
@@ -22,6 +23,7 @@ struct DecorSource {
 [[nodiscard]] bool decorItemPlaceable(uint16_t id);
 // Ground-class palettes also exclude doors and floor transitions.
 [[nodiscard]] bool groundDecorItemPlaceable(uint16_t id);
+[[nodiscard]] bool exampleItemPlaceable(const Item& item, bool ground);
 // One can walk through it: overlays must be, as paths and reachability are planned without them.
 [[nodiscard]] bool decorItemPassable(uint16_t id);
 }

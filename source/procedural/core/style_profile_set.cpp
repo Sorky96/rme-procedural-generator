@@ -32,6 +32,34 @@ namespace rme::procedural {
             }
             return std::format("Brush '{}' is unavailable in the loaded client.", name);
         };
+        if (profile.exemplar) {
+            std::vector<uint8_t> checked(size_t(UINT16_MAX) + 1);
+            for (const auto& ground : profile.exemplar->grounds) {
+                if (auto problem = item(ground.item)) {
+                    return problem;
+                }
+                if (ground.brush) {
+                    if (auto problem = brush(ground.name)) {
+                        return problem;
+                    }
+                }
+            }
+            for (const auto& label : profile.exemplar->labels) {
+                for (const auto id : label.items) {
+                    if (!id) {
+                        break;
+                    }
+                    if (checked[id]) {
+                        continue;
+                    }
+                    if (auto problem = item(id)) {
+                        return problem;
+                    }
+                    checked[id] = 1;
+                }
+            }
+            return {};
+        }
         for (const auto& name : profile.palette) {
             if (auto problem = brush(name)) {
                 return problem;

@@ -49,4 +49,20 @@ bool groundDecorItemPlaceable(uint16_t id)
     }
     return decorItemPlaceable(id);
 }
+bool exampleItemPlaceable(const Item& item, bool ground)
+{
+    const auto definition = item.getDefinition();
+    if (!definition || !definition.clientId() || definition.isMetaItem() || item.isInvalidOTBMItem() || definition.isGroundTile() != ground
+        || definition.isDoor() || typeid(item) != typeid(Item) || (item.getAttributesView() && !item.getAttributesView()->empty())
+        || (!ground && (item.isBorder() || definition.attribute(ItemAttributeKey::BorderBaseGroundId) > 0))) {
+        return false;
+    }
+    return std::ranges::none_of(
+        std::array {
+            ItemFlag::FloorChange, ItemFlag::FloorChangeDown, ItemFlag::FloorChangeNorth, ItemFlag::FloorChangeSouth,
+            ItemFlag::FloorChangeEast, ItemFlag::FloorChangeWest
+        },
+        [&](ItemFlag flag) { return definition.hasFlag(flag); }
+    );
+}
 }

@@ -5,6 +5,7 @@
 #include "procedural/core/decor_stats.h"
 #include "procedural/core/decoration.h"
 #include "procedural/core/generation.h"
+#include "procedural/core/exemplar.h"
 #include "procedural/core/semantic_map.h"
 
 #include <array>
@@ -240,6 +241,7 @@ struct StyleStructure {
 };
 
 struct StyleProfile {
+	std::optional<Exemplar> exemplar;
     bool matchSurfaceCoverage = false;
     std::optional<StyleMix> walkway;
     std::optional<WalkwayShape> walkwayShape;

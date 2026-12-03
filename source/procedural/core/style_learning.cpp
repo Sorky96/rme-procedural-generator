@@ -818,7 +818,8 @@ std::expected<LearningSample, std::string> inspectLearningSample(
     const SemanticMap& map, std::span<const KeyMapEntry> mapping, std::span<const GroundDoodadItems> doodadItems, bool permission,
     std::stop_token stop, std::span<const GroundOverlayItems> overlayItems, std::span<const GroundDoodadItems> wallBrushes,
     std::span<const PlacedStack> placedStacks, std::span<const GroundDoodadItems> carpetItems, std::span<const uint16_t> groundItems,
-    GroundDecorObservations groundDecor, std::span<const uint16_t> walkwayKeys, std::span<const uint16_t> walkwayItems
+    GroundDecorObservations groundDecor, std::span<const uint16_t> walkwayKeys, std::span<const uint16_t> walkwayItems,
+    std::optional<Exemplar> exemplar
 )
 try {
     if (!permission) return std::unexpected("Confirm your right to use this map before analysis.");
@@ -834,11 +835,12 @@ try {
     auto stats = accumulateKindStats(map, mapping, b.z, b.z, stop);
     if (!stats) return std::unexpected("Invalid mapping or analysis cancelled.");
     LearningSample sample;
+    sample.exemplar = std::move(exemplar);
     sample.stats = *stats;
     sample.present = std::accumulate(stats->kindTiles.begin(), stats->kindTiles.end(), uint64_t{0});
     sample.recognized = std::accumulate(stats->kindTiles.begin(), stats->kindTiles.begin() + naturalKindCount, uint64_t {0});
     const auto summary = summarize(map);
-    if (sample.recognized < 1024 || sample.recognized * 2 < sample.present) {
+    if (!sample.exemplar && (sample.recognized < 1024 || sample.recognized * 2 < sample.present)) {
         // Name the grounds that were skipped most, so the mapping can be fixed where it matters.
         std::vector<std::pair<uint64_t, std::string>> skipped;
         for (size_t i = 0; i < map.groundKeys().size(); ++i) {
@@ -1041,16 +1043,32 @@ try {
 
 std::expected<StyleProfile, std::string> fitLearningSample(const LearningSample& sample,
     std::vector<KeyMapEntry> mapping, std::string client, std::string otb, std::string dat, std::stop_token stop) {
-    if (sample.recognized < 1024 || sample.recognized * 2 < sample.present)
-        return std::unexpected("Insufficient sample coverage.");
+    if (stop.stop_requested()) {
+        return std::unexpected("Analysis cancelled.");
+    }
     const auto target = targetFromStats(sample.stats);
-    if (!target) return std::unexpected("No natural neighbour pairs in the sample.");
+    if (!target || sample.recognized < 1024 || sample.recognized * 2 < sample.present) {
+        if (!sample.exemplar) {
+            return std::unexpected(!target ? "No natural neighbour pairs in the sample." : "Insufficient sample coverage.");
+        }
+        StyleProfile profile;
+        profile.client = std::move(client);
+        profile.otbSha256 = std::move(otb);
+        profile.datSha256 = std::move(dat);
+        profile.sources = {{"user-local-surface", 1000}};
+        profile.keymap = std::move(mapping);
+        profile.stats = sample.stats;
+        profile.tuning = SurfaceTuning {};
+        profile.exemplar = sample.exemplar;
+        return profile;
+    }
     FitOptions options;
     options.eval = {160, {1, 2, 3, 4, 5, 6}};
     options.maxPasses = 4;
     auto steps = fitTuning(*target, *target, SurfaceTuning{}, options, stop);
     if (!steps) return std::unexpected(stop.stop_requested() ? "Analysis cancelled." : "Surface fit failed.");
     StyleProfile profile;
+    profile.exemplar = sample.exemplar;
     profile.client = std::move(client); profile.otbSha256 = std::move(otb); profile.datSha256 = std::move(dat);
     // Generic provenance: never persist map names, paths, coordinates, or reference aliases.
     profile.sources = {{"user-local-surface", 1000}};
@@ -1308,6 +1326,17 @@ std::expected<LearningSample, std::string> mergeLearningSamples(std::span<const 
         total += s.present;
     }
     LearningSample out;
+    if (std::ranges::any_of(samples, [](const LearningSample& sample) { return sample.exemplar.has_value(); })) {
+        std::vector<const Exemplar*> exemplars;
+        for (const auto& sample : samples) {
+            exemplars.push_back(sample.exemplar ? &*sample.exemplar : nullptr);
+        }
+        auto atlas = mergeExemplars(exemplars);
+        if (!atlas) {
+            return std::unexpected(atlas.error());
+        }
+        out.exemplar = std::move(*atlas);
+    }
     for (const auto& s : samples) {
         out.sampleWeights.push_back(s.present);
         for (size_t a = 0; a < styleKindCount; ++a) {
@@ -1478,7 +1507,9 @@ std::expected<void, std::string> saveLearnedProfile(const std::filesystem::path&
     if (!validLearnedProfileName(name)) return std::unexpected("Use 1-64 letters, digits, '-' or '_'; no paths or device names.");
     const auto text = serializeProfile(profile);
     if (!text) return std::unexpected("Invalid profile; nothing saved.");
-    if (text->size() > (1u << 20)) return std::unexpected("Profile exceeds the generator's 1 MiB read limit; nothing saved.");
+    if (text->size() > maxStyleProfileBytes) {
+        return std::unexpected("Profile exceeds the generator's 8 MiB read limit; nothing saved.");
+    }
     std::error_code ec;
     std::filesystem::create_directories(directory, ec);
     if (ec) return std::unexpected("Cannot create the local profile directory.");

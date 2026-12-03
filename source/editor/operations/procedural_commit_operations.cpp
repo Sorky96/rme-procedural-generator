@@ -102,6 +102,18 @@ DrawOperations::commitValidatedTerrain(Editor& editor, const PreparedTerrain& pr
 		for (const auto& name : unit.plan.profile.activeDecor()) {
 			if (!charge(name.capacity() + 1 + kSnapshotAllocationOverhead)) return std::unexpected(TerrainCommitFailure::MemoryLimit);
 		}
+        if (const auto& exemplar = unit.plan.profile.exemplar) {
+            if (!charge(unit.plan.exampleLabels.capacity(), sizeof(uint16_t)) || !charge(exemplar->cells.capacity(), sizeof(uint16_t))
+                || !charge(exemplar->labels.capacity(), sizeof(ExemplarLabel))
+                || !charge(exemplar->grounds.capacity(), sizeof(ExemplarGround))) {
+                return std::unexpected(TerrainCommitFailure::MemoryLimit);
+            }
+            for (const auto& ground : exemplar->grounds) {
+                if (!charge(ground.name.capacity() + 1 + kSnapshotAllocationOverhead)) {
+                    return std::unexpected(TerrainCommitFailure::MemoryLimit);
+                }
+            }
+        }
 		for (const auto& names : unit.plan.profile.grassMixDecor) for (const auto& name : names) {
 			if (!charge(name.capacity() + 1 + kSnapshotAllocationOverhead)) return std::unexpected(TerrainCommitFailure::MemoryLimit);
 		}

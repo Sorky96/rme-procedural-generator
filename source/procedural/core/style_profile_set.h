@@ -61,7 +61,7 @@ struct StyleProfileFolder {
 
 [[nodiscard]] StyleProfileFolder scanStyleProfiles(
     const std::filesystem::path& folder, std::string_view client, std::string_view otbSha256, std::string_view datSha256,
-    const ProfileAssetLookup& assets, size_t maxFiles = 64, size_t maxFileBytes = 1u << 20
+    const ProfileAssetLookup& assets, size_t maxFiles = 64, size_t maxFileBytes = maxStyleProfileBytes
 );
 
 } // namespace rme::procedural

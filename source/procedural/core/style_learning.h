@@ -70,6 +70,7 @@ struct LearningSample {
     CandidateMetrics metrics {};
     // Present tiles of each merged sample, heaviest first; empty for a sample read as one.
     std::vector<uint64_t> sampleWeights;
+    std::optional<Exemplar> exemplar;
 };
 inline constexpr size_t maxLearningSamples = 8;
 // The generator builds its land from the Grass kind. A sample whose land is mostly sand (a desert) has almost no
@@ -84,7 +85,7 @@ std::expected<LearningSample, std::string> inspectLearningSample(
     std::stop_token stop = {}, std::span<const GroundOverlayItems> overlayItems = {}, std::span<const GroundDoodadItems> wallBrushes = {},
     std::span<const PlacedStack> placedStacks = {}, std::span<const GroundDoodadItems> carpetItems = {},
     std::span<const uint16_t> groundItems = {}, GroundDecorObservations groundDecor = {}, std::span<const uint16_t> walkwayKeys = {},
-    std::span<const uint16_t> walkwayItems = {} // one eligible overlay item ID per sample cell
+    std::span<const uint16_t> walkwayItems = {}, std::optional<Exemplar> exemplar = {}
 );
 std::expected<StyleProfile, std::string> fitLearningSample(const LearningSample& sample,
     std::vector<KeyMapEntry> mapping, std::string client, std::string otb, std::string dat,

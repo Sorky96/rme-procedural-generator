@@ -233,6 +233,43 @@ std::expected<CopyAssessment, SimilarityError> assessCopy(const SurfaceGrid& sur
     return assessCopy(*fp, index, stop);
 }
 
+std::expected<CopyAssessment, SimilarityError> assessExampleCopy(
+    const Exemplar& sample, const GenerationRegion& region, std::span<const uint16_t> grounds, const CopyIndex* additional,
+    std::stop_token stop
+)
+{
+    std::vector<uint16_t> source;
+    source.reserve(sample.cells.size());
+    for (const auto label : sample.cells) {
+        source.push_back(label ? sample.labels[label - 1].ground : 0);
+    }
+    auto reference = classFingerprint(sample.width, sample.height, exampleClasses(sample, source), stop);
+    if (!reference) {
+        return std::unexpected(reference.error());
+    }
+    auto candidate = classFingerprint(region.width, region.height, exampleClasses(sample, grounds), stop);
+    if (!candidate) {
+        return std::unexpected(candidate.error());
+    }
+    CopyAssessment local;
+    local.state = CopyState::TooSmall;
+    local.before = local.after = candidate->hashes.size();
+    if (reference->hashes.size() >= minCopyReferenceWindows) {
+        CopyIndex index;
+        index.references.push_back({"exemplar", {}, {}, {}, std::move(*reference)});
+        auto assessed = assessCopy(*candidate, index, stop);
+        if (!assessed) {
+            return std::unexpected(assessed.error());
+        }
+        local = std::move(*assessed);
+    }
+    local.exemplar = true;
+    if (!additional || local.hardFail()) {
+        return local;
+    }
+    return assessCopy(*candidate, *additional, stop);
+}
+
 std::string serializeCopyIndex(const CopyIndex& index) {
     auto text = std::format("{} {} {}\n{} {} {}\nreferences {}\n", copyIndexSchema, copyProjection, copyFingerprintKind,
         index.client, index.otbSha256, index.datSha256, index.references.size());

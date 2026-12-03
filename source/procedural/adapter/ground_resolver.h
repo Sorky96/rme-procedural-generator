@@ -11,6 +11,7 @@
 namespace rme::procedural {
 
 struct GroundProfile {
+	std::optional<Exemplar> exemplar;
 	// GroundRoll: Grass, Dirt, Water (count 3). Surface: Grass, Dirt, Rock, Shore, Lake, River (count 6), or with a
 	// seventh brush for Path cells (count 7), or with an eighth for Floor cells as well (count 8). A grid may only
 	// contain the kinds its profile has brushes for.
@@ -169,6 +170,7 @@ struct GroundPlan {
     std::vector<uint16_t> plateauRamps;
     // Surface plan with storeys: stairs and tail items on the ground floor (0 = none); empty otherwise.
     std::vector<uint16_t> stairs;
+    std::vector<uint16_t> exampleLabels;
 };
 
 // True when a ground brush of the profile has an outer border to "nothing": the border calculator then draws

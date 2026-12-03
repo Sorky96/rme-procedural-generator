@@ -153,6 +153,11 @@ bool profileNeedsEdgeClearance(const GroundProfile& profile) {
 		const auto* ground = brush ? brush->as<GroundBrush>() : nullptr;
         return ground && ground->hasOuterZilchBorder();
     };
+    if (profile.exemplar) {
+        return std::ranges::any_of(profile.exemplar->grounds, [&](const ExemplarGround& ground) {
+            return ground.brush && needsClearance(ground.name);
+        });
+    }
     if (std::ranges::any_of(profile.active(), needsClearance)) return true;
     // Whole caps can reach the surface rock boundary. Reserve space for their
     // actual cliff and grass autoborders before generating that surface.

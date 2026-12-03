@@ -38,6 +38,7 @@ struct CopyAssessment {
     uint64_t before = 0, after = 0;
     std::vector<uint64_t> referenceBefore, referenceAfter, shared; // per reference, in index order
     std::vector<uint32_t> permille;
+    bool exemplar = false;
     bool operator==(const CopyAssessment&) const = default;
     [[nodiscard]] bool hardFail() const noexcept { return state == CopyState::Copy; }
 };
@@ -53,6 +54,10 @@ struct CopyAssessment {
     const Fingerprint& candidate, const CopyIndex& index, std::stop_token stop = {});
 [[nodiscard]] std::expected<CopyAssessment, SimilarityError> assessCopy(
     const SurfaceGrid& surface, const CopyIndex& index, std::stop_token stop = {});
+[[nodiscard]] std::expected<CopyAssessment, SimilarityError> assessExampleCopy(
+    const Exemplar& sample, const GenerationRegion& region, std::span<const uint16_t> grounds, const CopyIndex* additional = nullptr,
+    std::stop_token stop = {}
+);
 // Shared series budget must charge this estimate in addition to the retained index.
 [[nodiscard]] constexpr uint64_t copyWorkingBytes(uint64_t cells) noexcept {
     return cells > (UINT64_MAX - 65536) / 64 ? UINT64_MAX : cells * 64 + 65536;
