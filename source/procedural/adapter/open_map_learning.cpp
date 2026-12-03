@@ -296,7 +296,8 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
                         GroundBorderCalculator::calculate(&source, &*automatic, true);
                         for (const auto& item : automatic->items) {
                             auto& [shown, missing] = autoBorders[uint16_t(item->getID())];
-                            ++(std::ranges::any_of(tile->items, [&](const auto& own) { return own->getID() == item->getID(); }) ? shown : missing);
+                            ++(std::ranges::any_of(tile->items, [&](const auto& own) { return own->getID() == item->getID(); }) ? shown
+                                                                                                                                : missing);
                         }
                     }
                     ExemplarStack stack {};
