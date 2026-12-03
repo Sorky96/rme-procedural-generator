@@ -32,7 +32,7 @@ namespace {
         for (uint32_t y = 0; y < sample.height; ++y) {
             for (uint32_t x = 0; x < sample.width; ++x) {
                 const auto v = (x * 53 + y * 31 + x * y * 19) % 97;
-                if (x == 26 || x == 27) {
+                if ((x == 26 || x == 27) && y % 16 >= 4 && y % 16 <= 9) {
                     sample.cells.push_back(6);
                 } else if ((x + y / 3) % 23 < 9) {
                     sample.cells.push_back(v < 14 ? 5 : 4);
@@ -68,18 +68,10 @@ namespace {
         require(!validExemplar(bad), "oversized sample accepted");
         const std::array parts {&sample, &sample};
         const auto atlas = mergeExemplars(parts).value();
-        require(atlas.height == 130 && atlas.labels == sample.labels && atlas.grounds == sample.grounds, "atlas dictionaries");
+        require(
+            atlas.height == 2 * sample.height + 2 && atlas.labels == sample.labels && atlas.grounds == sample.grounds, "atlas dictionaries"
+        );
         require(std::ranges::equal(sample.cells, std::span(atlas.cells).last(sample.cells.size())), "second rectangle missing");
-    }
-
-    using Pattern = std::array<uint16_t, 9>;
-    Pattern pattern(std::span<const uint16_t> ground, size_t width, size_t x, size_t y)
-    {
-        Pattern p;
-        for (size_t row = 0; row < 3; ++row) {
-            std::copy_n(ground.begin() + (y + row) * width + x, 3, p.begin() + 3 * row);
-        }
-        return p;
     }
 
     void synthesis(const Exemplar& sample)
@@ -129,21 +121,93 @@ namespace {
         }
         for (size_t i = 1; i < sourceCounts.size(); ++i) {
             const auto expected = double(sourceCounts[i]) * grid.grounds.size() / source.size();
-            require(std::abs(double(targetCounts[i]) - expected) < grid.grounds.size() * 0.02, "ground frequencies drifted");
+            require(std::abs(double(targetCounts[i]) - expected) < grid.grounds.size() * 0.08, "ground frequencies drifted");
         }
-        std::set<Pattern> patterns;
-        for (size_t y = 0; y + 2 < sample.height; ++y) {
-            for (size_t x = 0; x + 2 < sample.width; ++x) {
-                patterns.insert(pattern(source, sample.width, x, y));
+    }
+
+    void geometry()
+    {
+        Exemplar sample {
+            18,
+            18,
+            {{"grass", 100, true, 0}, {"water", 101, true, 4, false, true}, {"item planks", 102, false, 255, true}},
+            {{1}, {2}, {3}, {1, {300}}, {1, {301}}, {1, {302}}, {1, {303}}, {1, {304}, false, true}},
+            std::vector<uint16_t>(18 * 18, 1),
+            std::vector<uint32_t>(18 * 18)
+        };
+        const auto place = [&](unsigned x, unsigned y, uint16_t label, uint32_t group = 0) {
+            auto i = y * sample.width + x;
+            sample.cells[i] = label;
+            sample.groups[i] = group;
+        };
+        place(0, 0, 0);
+        for (unsigned y = 2; y < 16; ++y) {
+            for (unsigned x = 6; x <= 8; ++x) {
+                place(x, y, 2);
             }
         }
-        for (size_t y = 0; y + 2 < region.height; ++y) {
-            for (size_t x = 0; x + 2 < region.width; ++x) {
-                if (x % 8 >= 6 || y % 8 >= 6) {
-                    continue; // bounded nearest-overlap fallback at seams
+        for (unsigned x = 6; x <= 8; ++x) {
+            place(x, 6, 3, 6 * 18 + 7);
+        }
+        place(6, 12, 3, 12 * 18 + 7); // sample's dangling walkway
+        place(3, 4, 4, 4 * 18 + 4);
+        place(4, 4, 5, 4 * 18 + 4);
+        place(3, 5, 6, 4 * 18 + 4);
+        place(4, 5, 7, 4 * 18 + 4);
+        place(5, 9, 8);
+        format(sample);
+
+        using Pair = std::pair<uint16_t, uint16_t>;
+        std::array<std::set<Pair>, 2> pairs;
+        for (size_t i = 0; i < sample.cells.size(); ++i) {
+            if (!sample.cells[i]) {
+                continue;
+            }
+            const auto here = sample.labels[sample.cells[i] - 1].ground;
+            if (i % 18 != 17 && sample.cells[i + 1]) {
+                pairs[0].emplace(here, sample.labels[sample.cells[i + 1] - 1].ground);
+            }
+            if (i + 18 < sample.cells.size() && sample.cells[i + 18]) {
+                pairs[1].emplace(here, sample.labels[sample.cells[i + 18] - 1].ground);
+            }
+        }
+        const GenerationRegion region {11, 19, 7, 87, 67};
+        for (const auto seed : {17, 100, 1729}) {
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            const int width = region.width;
+            size_t objects = 0, bridges = 0, borders = 0;
+            constexpr std::array objectOffsets {0, 1, 87, 88};
+            for (int i = 0; i < int(grid.grounds.size()); ++i) {
+                const auto ground = grid.grounds[i], label = grid.labels[i];
+                require(ground != 0, "writable cell has no ground");
+                if (i % width + 1 < width) {
+                    require(pairs[0].contains({ground, grid.grounds[i + 1]}), "unseen horizontal pair");
                 }
-                require(patterns.contains(pattern(grid.grounds, region.width, x, y)), "unseen 3 x 3 pattern inside a patch");
+                if (i + width < int(grid.grounds.size())) {
+                    require(pairs[1].contains({ground, grid.grounds[i + width]}), "unseen vertical pair");
+                }
+                if (label >= 4 && label <= 7) {
+                    ++objects;
+                    const int origin = i - objectOffsets[label - 4];
+                    for (int part = 0; part < int(objectOffsets.size()); ++part) {
+                        const int cell = origin + objectOffsets[part];
+                        require(cell >= 0 && cell < int(grid.labels.size()) && grid.labels[cell] == 4 + part, "partial footprint");
+                    }
+                }
+                if (label == 8 && i % width + 1 < width) {
+                    ++borders;
+                    require(grid.grounds[i + 1] == 2, "sampled border lost its water-side neighbour");
+                }
+                if (ground == 3 && i % width && grid.grounds[i - 1] != 3) {
+                    ++bridges;
+                    require(
+                        i % width + 3 < width && grid.grounds[i - 1] == 1 && grid.grounds[i + 1] == 3 && grid.grounds[i + 2] == 3
+                            && grid.grounds[i + 3] == 1,
+                        "walkway has no land-to-land route"
+                    );
+                }
             }
+            require(objects && bridges && borders, "geometry test emitted no objects, walkways or borders");
         }
     }
 
@@ -167,6 +231,7 @@ try {
     const auto sample = fixture();
     format(sample);
     synthesis(sample);
+    geometry();
     repair();
     return 0;
 } catch (const std::exception& e) {

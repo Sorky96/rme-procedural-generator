@@ -53,8 +53,7 @@ bool exampleItemPlaceable(const Item& item, bool ground)
 {
     const auto definition = item.getDefinition();
     if (!definition || !definition.clientId() || definition.isMetaItem() || item.isInvalidOTBMItem() || definition.isGroundTile() != ground
-        || definition.isDoor() || typeid(item) != typeid(Item) || (item.getAttributesView() && !item.getAttributesView()->empty())
-        || (!ground && (item.isBorder() || definition.attribute(ItemAttributeKey::BorderBaseGroundId) > 0))) {
+        || definition.isDoor() || typeid(item) != typeid(Item) || (item.getAttributesView() && !item.getAttributesView()->empty())) {
         return false;
     }
     return std::ranges::none_of(

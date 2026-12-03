@@ -256,8 +256,8 @@ std::expected<PreparationPreflight, PreparationError> preflight(
         }
         const uint64_t cells = layout->cellCount;
         const uint64_t exemplarBytes = exemplar.cells.size() * sizeof(uint16_t) + exemplar.labels.size() * sizeof(ExemplarLabel)
-            + exemplar.grounds.size() * (sizeof(ExemplarGround) + 320);
-        const uint64_t planBytes = sizeof(GroundPlan) + cells * 4 + exemplarBytes;
+            + exemplar.grounds.size() * (sizeof(ExemplarGround) + 320) + exemplar.groups.size() * sizeof(uint32_t);
+        const uint64_t planBytes = sizeof(GroundPlan) + cells * 5 + exemplarBytes;
         const uint64_t semanticBytes = exampleWorkingBytes(exemplar, cells) + copyWorkingBytes(exemplar.cells.size())
             + copyWorkingBytes(cells) + exemplarBytes + cells * (config.surface.repairReach ? 100 : 12);
         if (!reserve(planBytes) || !reserve(semanticBytes)) {
@@ -554,7 +554,8 @@ TerrainPreparationSteps runPreparation(
                 for (size_t i = 0; i < margin.size(); ++i) {
                     preserved.marginCells += margin[i] && input.mask[i] && !input.protection[i];
                 }
-                auto keepClear = surfaceKeepClear(*snapshot, profileNeedsEdgeClearance(profile));
+                // Exemplar previews never place outer borders on empty tiles.
+                auto keepClear = surfaceKeepClear(*snapshot);
                 for (size_t i = 0; i < cellCount; ++i) {
                     keepClear[i] |= input.protection[i];
                 }
@@ -587,8 +588,16 @@ TerrainPreparationSteps runPreparation(
                         surface.region = region;
                         surface.cells.reserve(grid->grounds.size());
                         for (const auto label : grid->grounds) {
-                            const auto kind = label ? exemplar.grounds[label - 1].naturalClass : 255;
-                            surface.cells.push_back(!label ? SurfaceKind::Preserve : kind < 5 ? kinds[kind] : SurfaceKind::Path);
+                            if (!label) {
+                                surface.cells.push_back(SurfaceKind::Preserve);
+                                continue;
+                            }
+                            const auto& ground = exemplar.grounds[label - 1];
+                            surface.cells.push_back(
+                                ground.walkway                           ? SurfaceKind::Bridge
+                                    : ground.naturalClass < kinds.size() ? kinds[ground.naturalClass]
+                                                                         : SurfaceKind::Path
+                            );
                         }
                         std::optional<CandidateMetrics> metrics;
                         if (measure) {
@@ -638,9 +647,8 @@ TerrainPreparationSteps runPreparation(
                     }
                     ++surfaceCells[size_t(stage->surface.cells[i])];
                 }
-                if (config.vegetation) {
-                    plan.exampleLabels = std::move(stage->grid.labels);
-                }
+                plan.exampleLabels = std::move(stage->grid.labels);
+                plan.exampleAtomic = std::move(stage->grid.atomic);
                 preserved.contacts = preservedContacts(*snapshot, stage->surface.cells);
                 copyAssessment = std::move(stage->copy);
                 candidateMetrics = std::move(stage->metrics);
@@ -1428,12 +1436,18 @@ TerrainPreparationSteps runPreparation(
                     const auto* tile = previews[f]->getBuffer().getTile(position);
                     levels->plan.floors[f].walkable[i] &= tile && tile->ground;
                     uint8_t blocks = tile && tile->ground && tile->ground->isBlocking() ? 2 : 0;
-                    if (tile) for (const auto& item : tile->items) if (item->isBlocking() &&
-                        !(!plans[f]->doors.empty() && plans[f]->doors[i] && item->isBrushDoor() && !item->isLocked())) {
+                    if (tile) {
                         const auto& floorPlan = *plans[f];
-                                const bool example = !floorPlan.exampleLabels.empty() && floorPlan.exampleLabels[i] && !item->isWall();
-                                const bool decor = example || (!floorPlan.decor.empty() && floorPlan.decor[i] == item->getID());
-                        blocks = std::max<uint8_t>(blocks, item->isBorder() || decor ? 1 : 2);
+                        const bool exemplarCell = !floorPlan.exampleAtomic.empty() && floorPlan.exampleAtomic[i];
+                        for (const auto& item : tile->items) {
+                            if (!item->isBlocking()
+                                || (!floorPlan.doors.empty() && floorPlan.doors[i] && item->isBrushDoor() && !item->isLocked())) {
+                                continue;
+                            }
+                            const bool example = !floorPlan.exampleLabels.empty() && floorPlan.exampleLabels[i] && !item->isWall();
+                            const bool decor = example || (!floorPlan.decor.empty() && floorPlan.decor[i] == item->getID());
+                            blocks = std::max<uint8_t>(blocks, !exemplarCell && (item->isBorder() || decor) ? 1 : 2);
+                        }
                     }
                     levels->blockingMask[f * cellCount + i] = blocks != 0;
                     repairMask[f * cellCount + i] = blocks;

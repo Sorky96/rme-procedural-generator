@@ -198,6 +198,10 @@ uint64_t hashPreviewSource(const GenerationSnapshot& snapshot, const GroundPlan&
         for (const auto label : plan.exampleLabels) {
             hashField(hash, label, 2);
         }
+        hashField(hash, plan.exampleAtomic.size());
+        for (const auto atomic : plan.exampleAtomic) {
+            hashField(hash, atomic, 1);
+        }
         for (const auto& label : plan.profile.exemplar->labels) {
             hashField(hash, label.ground, 2);
             for (const auto id : label.items) {
@@ -526,7 +530,7 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
     std::vector<uint16_t> exampleGroundIds, decorIds;
     if (exemplar) {
         if (plan.profile.count || plan.config.algorithm != GenerationAlgorithm::Surface || cave || upper || !validExemplar(*exemplar)
-            || plan.exampleLabels.size() != (plan.config.vegetation ? plan.items.size() : 0)) {
+            || plan.exampleLabels.size() != plan.items.size() || plan.exampleAtomic.size() != plan.items.size()) {
             co_return std::unexpected(PreviewError::InvalidPlan);
         }
         for (const auto& ground : exemplar->grounds) {
@@ -562,7 +566,7 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
                 checked[id] = 1;
             }
         }
-    } else if (!plan.exampleLabels.empty()) {
+    } else if (!plan.exampleLabels.empty() || !plan.exampleAtomic.empty()) {
         co_return std::unexpected(PreviewError::InvalidPlan);
     }
 	// The cave floor's ground and wall come from their own profile fields, never from the surface brush slots.
@@ -904,7 +908,7 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 		}
         if (!plan.exampleLabels.empty()) {
             const auto label = plan.exampleLabels[i];
-            if (bool(label) != bool(plan.items[i]) || label > exemplar->labels.size()) {
+            if ((label && !plan.items[i]) || label > exemplar->labels.size()) {
                 co_return std::unexpected(PreviewError::InvalidPlan);
             }
             if (label) {
@@ -1080,7 +1084,14 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 			for (uint32_t x = 0; x < c.width; ++x) {
 				const size_t i = size_t(y)*c.width+x;
 				if (!affected[i]) continue;
-				auto* tile = result.buffer_->getOrCreateTile(Position(c.x+int(x),c.y+int(y),c.z));
+                const Position position(c.x + int(x), c.y + int(y), c.z);
+                auto* tile = result.buffer_->getTile(position);
+                if (exemplar && (!tile || !tile->ground)) {
+                    continue;
+                }
+                if (!tile) {
+                    tile = result.buffer_->getOrCreateTile(position);
+                }
 				// At most two clusters per neighbour, four directions per cluster,
 				// two components per diagonal. Specific cases replace/delete only.
 				const uint64_t before = used;
@@ -1180,7 +1191,18 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
                 if (!id) {
                     break;
                 }
-                tile->addItem(Item::Create(id));
+                auto item = Item::Create(id);
+                if (!item) {
+                    co_return std::unexpected(PreviewError::InvalidItem);
+                }
+                if (item->isBorder()) {
+                    if (std::ranges::find(tile->items, id, &Item::getID) != tile->items.end()) {
+                        continue;
+                    }
+                } else if (!plan.config.vegetation) {
+                    continue;
+                }
+                tile->addItem(std::move(item));
             }
         }
         // Doors replace the aligned wall piece with RME's own door logic. A building entrance whose aligned piece has no

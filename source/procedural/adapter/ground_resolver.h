@@ -171,6 +171,7 @@ struct GroundPlan {
     // Surface plan with storeys: stairs and tail items on the ground floor (0 = none); empty otherwise.
     std::vector<uint16_t> stairs;
     std::vector<uint16_t> exampleLabels;
+    std::vector<uint8_t> exampleAtomic;
 };
 
 // True when a ground brush of the profile has an outer border to "nothing": the border calculator then draws

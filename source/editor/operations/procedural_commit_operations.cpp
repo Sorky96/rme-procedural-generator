@@ -104,6 +104,7 @@ DrawOperations::commitValidatedTerrain(Editor& editor, const PreparedTerrain& pr
 		}
         if (const auto& exemplar = unit.plan.profile.exemplar) {
             if (!charge(unit.plan.exampleLabels.capacity(), sizeof(uint16_t)) || !charge(exemplar->cells.capacity(), sizeof(uint16_t))
+                || !charge(unit.plan.exampleAtomic.capacity(), sizeof(uint8_t)) || !charge(exemplar->groups.capacity(), sizeof(uint32_t))
                 || !charge(exemplar->labels.capacity(), sizeof(ExemplarLabel))
                 || !charge(exemplar->grounds.capacity(), sizeof(ExemplarGround))) {
                 return std::unexpected(TerrainCommitFailure::MemoryLimit);

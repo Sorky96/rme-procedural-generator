@@ -25,6 +25,8 @@ namespace rme::procedural {
         uint16_t item = 0;
         bool brush = false;
         uint8_t naturalClass = 255; // I53 projection, or absent
+        bool walkway = false;
+        bool blocking = false;
         bool operator==(const ExemplarGround&) const = default;
     };
 
@@ -33,6 +35,8 @@ namespace rme::procedural {
     struct ExemplarLabel {
         uint16_t ground = 0; // one-based
         ExemplarStack items {}; // bottom first, zero padded
+        bool blocking = false;
+        bool manualBorder = false;
         bool operator==(const ExemplarLabel&) const = default;
     };
 
@@ -41,6 +45,8 @@ namespace rme::procedural {
         std::vector<ExemplarGround> grounds;
         std::vector<ExemplarLabel> labels;
         std::vector<uint16_t> cells; // one-based label, zero for unsampled ground
+        // One-based index of the first cell in an indivisible object; zero for ordinary cells.
+        std::vector<uint32_t> groups;
         bool operator==(const Exemplar&) const = default;
     };
 
@@ -51,6 +57,7 @@ namespace rme::procedural {
 
     struct ExampleGrid {
         std::vector<uint16_t> grounds, labels;
+        std::vector<uint8_t> atomic;
         bool operator==(const ExampleGrid&) const = default;
     };
 
