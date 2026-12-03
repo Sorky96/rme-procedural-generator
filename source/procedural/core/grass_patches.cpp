@@ -11,6 +11,34 @@ uint64_t mixHash(uint64_t value) noexcept {
 	value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
 	return value ^ (value >> 31);
 }
+// Value noise in 0..65535 at a point given in 1/256 cells, on a lattice of `step` cells, with smoothstep weights so the
+// field has no creases along the lattice lines.
+uint32_t smoothNoise(uint64_t seed, int64_t x, int64_t y, int64_t step) noexcept {
+	const auto corner = [&](int64_t cx, int64_t cy) {
+		return int64_t(mixHash(seed ^ mixHash(uint64_t(cx) * 0x100000001b3ULL ^ uint64_t(cy))) & 0xffff);
+	};
+	const int64_t s = std::max<int64_t>(1, step) * 256;
+	const auto floorDiv = [](int64_t v, int64_t d) { return v >= 0 ? v / d : (v - d + 1) / d; };
+	const int64_t cx = floorDiv(x, s), cy = floorDiv(y, s);
+	const auto weight = [&](int64_t f) { // 0..65536
+		const int64_t t = f * 65536 / s;
+		return t * t / 65536 * (3 * 65536 - 2 * t) / 65536;
+	};
+	const int64_t wx = weight(x - cx * s), wy = weight(y - cy * s);
+	const int64_t top = corner(cx, cy) * (65536 - wx) + corner(cx + 1, cy) * wx;
+	const int64_t bottom = corner(cx, cy + 1) * (65536 - wx) + corner(cx + 1, cy + 1) * wx;
+	return uint32_t((top / 65536 * (65536 - wy) + bottom / 65536 * wy) / 65536);
+}
+
+// The field the grass mix patches are cut from: two octaves, sampled at a point displaced by up to half a step, so the
+// patch edges wander instead of following the lattice.
+uint32_t patchField(uint64_t seed, int64_t x, int64_t y, int64_t step) noexcept {
+	const int64_t px = x * 256 + 128, py = y * 256 + 128;
+	const int64_t dx = (int64_t(smoothNoise(seed ^ 0x7761727078ULL, px, py, step)) - 32768) * step * 128 / 32768;
+	const int64_t dy = (int64_t(smoothNoise(seed ^ 0x7761727079ULL, px, py, step)) - 32768) * step * 128 / 32768;
+	const int64_t fine = std::max<int64_t>(1, step / 2);
+	return (2 * smoothNoise(seed, px + dx, py + dy, step) + smoothNoise(seed ^ 0x66696e65ULL, px + dx, py + dy, fine)) / 3;
+}
 } // namespace
 
 uint32_t grassPatchValue(uint64_t seed, int64_t x, int64_t y, uint32_t step) noexcept {
@@ -38,7 +66,7 @@ std::vector<uint8_t> assignGrassPatches(const SurfaceGrid& grid, uint64_t seed,
 		values.clear();
 		for (size_t i = 0; i < grid.cells.size(); ++i) {
 			if (grid.cells[i] != SurfaceKind::Grass || slot[i]) continue;
-			values.emplace_back(grassPatchValue(seed ^ grassPatchStreams[m], grid.region.x + int64_t(i % width),
+			values.emplace_back(patchField(seed ^ grassPatchStreams[m], grid.region.x + int64_t(i % width),
 				grid.region.y + int64_t(i / width), step), uint32_t(i));
 		}
 		const size_t wanted = std::min(values.size(), grassCells * permille[m] / 1000);
