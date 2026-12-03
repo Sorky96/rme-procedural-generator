@@ -9,9 +9,10 @@ The first nonblank line must be `g4-profile/6`. Use tab-separated records and a 
 Open-map learning adds one optional `exemplar/1` record. Its single payload column contains a hexadecimal encoding of the following little-endian data in order.
 
 1. Four unsigned 16-bit integers give width, height, ground count and label count.
-2. Each ground gives a 16-bit server item ID, a one-byte brush flag, a one-byte I53 natural class (0–4 or 255 for absent), and a 16-bit byte length followed by the name. The name is a brush name or `item <name>` and uses at most 256 bytes.
-3. Each label gives a one-based 16-bit ground index and a one-byte count followed by up to 16 nonzero 16-bit server item IDs in stack order.
-4. The remaining bytes give one 16-bit label index per cell in row-major order. Index zero marks an unsampled cell.
+2. Each ground gives a 16-bit server item ID, one byte of flags, a one-byte I53 natural class (0–4 or 255 for absent), and a 16-bit byte length followed by the name. Flags use bits 0 (brush), 1 (walkway) and 2 (blocking). The name is a brush name or `item <name>` and uses at most 256 bytes.
+3. Each label gives a one-based 16-bit ground index and one byte with the item count in bits 0–5, a retained-border flag in bit 6 and a blocking-stack flag in bit 7. Up to 16 nonzero 16-bit server item IDs follow in stack order.
+4. One 16-bit label index per cell follows in row-major order. Index zero marks an unsampled cell.
+5. If the sample contains multi-cell footprints or walkways, one unsigned 24-bit index per cell follows in the same order. Zero marks an independent cell. A nonzero value is the one-based index of the first cell in that footprint.
 
 Each rectangle is at most 512 × 512. A profile learned from several rectangles stacks them vertically with two empty rows between them. The combined grid allows up to 1,048,576 cells and the two dictionaries each allow up to 65,535 entries. The profile stores relative tile patterns and item IDs. Store learned profiles only where you are permitted to share that sample data. Profiles without this record retain their existing encoding and generation behavior.
 
