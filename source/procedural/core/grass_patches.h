@@ -19,10 +19,9 @@ inline constexpr std::array<uint64_t, grassPatchKinds> grassPatchStreams {0x7332
 [[nodiscard]] uint32_t grassPatchValue(uint64_t seed, int64_t x, int64_t y, uint32_t step = defaultGrassPatchStep) noexcept;
 
 // Grass mix per cell (0 = the Grass brush, m + 1 = mix m; 0 off the Grass cells). Each mix with a share in turn takes
-// the unclaimed Grass cells whose own patch field (two octaves, domain warped) lies lowest, as many as its share (permille) of all Grass cells,
-// so the shares hold for any region; then a cell with fewer than two 4-neighbours of its own mix joins the mix most
-// of its Grass neighbours have (two passes): one-cell strips and spurs draw broken borders. Empty without a share
-// or when cancelled.
+// the unclaimed Grass cells whose own patch field (two octaves, domain warped) lies lowest, as many as its share (permille) of all Grass
+// cells, so the shares hold for any region; then a cell with fewer than two 4-neighbours of its own mix joins the mix most of its Grass
+// neighbours have (two passes): one-cell strips and spurs draw broken borders. Empty without a share or when cancelled.
 [[nodiscard]] std::vector<uint8_t> assignGrassPatches(const SurfaceGrid& grid, uint64_t seed,
 	std::span<const uint16_t, grassPatchKinds> permille, uint32_t step = defaultGrassPatchStep, std::stop_token stop = {});
 
