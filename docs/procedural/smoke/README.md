@@ -1,5 +1,35 @@
 # G0 manual scripts
 
+## Visual map comparison
+
+Run [`tools/map_compare.py`](../../../tools/README.md#compare-two-otbm-maps)
+with the source and a saved generated OTBM. It reads both maps without an
+editor, renders seeded or explicit window pairs, and reports composition,
+adjacency, footprint and seam metrics. Keep swamp comparison outputs under
+`local-data/procedural-smoke/map-compare/`. Use the 10.98 assets from
+`C:/Users/Sorky/Downloads/tibia-1098-assets` with `data/1098/items.otb`.
+
+The existing headless `style_render PROFILE OUT_DIR SIDE SEED` reports
+semantic kinds as PNGs. Learning from OTBM and placing resolved item stacks
+uses the wxWidgets editor runtime. These existing Windows probes cover
+learning on synthetic maps and the OTBM save round trip, respectively.
+They use an existing Ninja build and a private config with the 10.98 client
+path. Each output directory must be new.
+
+```powershell
+$config = "C:/path/to/private/config.toml"
+python docs/procedural/smoke/g1_run_resolver_probe.py --learn local-data/procedural-smoke/map-compare/learn data $config
+python docs/procedural/smoke/g1_run_dialog_probe.py --roundtrip local-data/procedural-smoke/map-compare/roundtrip data $config
+```
+
+The local swamp exemplar smoke probe is run with
+`python "$exemplarProbe/run.py"`, where `$exemplarProbe` points to the existing
+`local-data/procedural-smoke/exemplar-swamp` folder beside its prebuilt
+`snapshot_probe.exe`. Run from that probe's checkout. It learns the fixed
+swamp sample and verifies placement, undo and redo. Its output is a learned
+profile and a metrics log. The separate `swamp-quilt` probe records preview
+tile stacks as TSV after learning the same sample.
+
 The `--resources` dialog runner and verifier measure the baseline process and GUI pause behavior with three Preview/Validate/Cancel cycles at 100×100 and 500×500. Cancel is sent after a result is ready, so this is not cancellation during generation. See [G1_RESOURCES.md](../G1_RESOURCES.md). Do not combine it with `--matrix` or `--selection-only`.
 
 `--selection-only` runs only the sparse-selection UI regression. `--matrix` runs `test_procedural_dialog_matrix.cpp` with 500×500 UI, sparse selection and refusal cases. It requires real UI input and a sufficient private Undo limit. See [G1_DIALOG_UX.md](../G1_DIALOG_UX.md) and [G1_DIALOG_MATRIX.md](../G1_DIALOG_MATRIX.md).
