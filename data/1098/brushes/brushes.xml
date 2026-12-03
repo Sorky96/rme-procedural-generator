@@ -2880,6 +2880,25 @@
             <item id="3757" chance="1" />
         </wall>
     </brush>
+    <!-- Swamp walkway planks, for the generator bridge brush. Each plank lies both ways on a hand-made swamp map, so both directions use all of them. -->
+    <brush name="grimy wooden plank" type="wall" server_lookid="18765">
+        <wall type="horizontal">
+            <item id="18765" chance="164" />
+            <item id="18768" chance="82" />
+            <item id="18767" chance="79" />
+            <item id="18769" chance="34" />
+            <item id="18764" chance="30" />
+            <item id="18766" chance="29" />
+        </wall>
+        <wall type="vertical">
+            <item id="18765" chance="164" />
+            <item id="18768" chance="82" />
+            <item id="18767" chance="79" />
+            <item id="18769" chance="34" />
+            <item id="18764" chance="30" />
+            <item id="18766" chance="29" />
+        </wall>
+    </brush>
     <brush name="alabaster wall" type="wall" server_lookid="8476">
         <wall type="horizontal">
             <item id="8476" chance="1" />
