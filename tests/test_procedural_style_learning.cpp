@@ -72,6 +72,36 @@ void testGroundDecor()
     );
 }
 
+void testWalkway()
+{
+    auto map = fixture(2048, 1024);
+    const auto plank = map.internGroundKey("item grimy wooden plank").value();
+    const auto blocked = map.internGroundKey("item other plank (unpassable)").value();
+    for (int x = 10; x < 42; ++x) {
+        check(bool(map.set(x, 58, 7, plank, bit(Trait::HasGround))), "walkway sample");
+        check(bool(map.set(x, 59, 7, blocked, bit(Trait::HasGround) | bit(Trait::Blocking))), "unpassable sample");
+    }
+    auto mapping = proposeKeyMap(map.groundKeys(), defaultKeyRules());
+    mapping[2].kind = StyleKind::Water; // the original unnamed terrain forms the pond
+    const auto plain = inspectLearningSample(map, mapping, {}, true);
+    check(plain && !plain->walkway, "a name without a resolved bridge brush is ignored");
+    const std::array eligible {blocked, plank};
+    const auto inspect = [&] { return inspectLearningSample(map, mapping, {}, true, {}, {}, {}, {}, {}, {}, {}, eligible); };
+    const auto sample = inspect();
+    check(sample && sample->walkway == StyleMix {"grimy wooden plank", 10}, "only the eligible walkable ground sets the quota");
+    if (sample) {
+        const auto fitted = fitLearningSample(*sample, mapping, "10.98", "otb", "dat");
+        check(fitted && fitted->walkway == sample->walkway, "walkway survives fitting");
+        if (plain) {
+            const auto merged = mergeLearningSamples(std::array {*plain, *sample});
+            check(merged && merged->walkway == StyleMix {"grimy wooden plank", 5}, "multisample quota includes samples without walkways");
+        }
+    }
+    mapping[plank].kind = StyleKind::Other;
+    const auto mapped = inspect();
+    check(mapped && !mapped->walkway, "an explicitly mapped ground is ignored");
+}
+
 int runDeterminism(std::string_view mode, const std::filesystem::path& path)
 {
     if (mode == "--write-determinism-profile") {
@@ -105,6 +135,7 @@ int main(int argc, char** argv) {
         return runDeterminism(argv[1], argv[2]);
     }
     testGroundDecor();
+    testWalkway();
     auto m = fixture(1024, 1024);
     auto mapping = proposeKeyMap(m.groundKeys(), defaultKeyRules());
     check(mapping.back().kind == StyleKind::Unmapped, "unknown names not guessed");

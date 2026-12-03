@@ -192,6 +192,15 @@ std::expected<void, ProfileError> validateProfile(const StyleProfile& p, std::st
     if (p.level == StyleLevel::Surface ? p.zMax > 7 : p.zMin < 8) {
         return fail(ProfileError::InvalidRange, "the floor range does not match the surface or underground level");
     }
+    if (p.walkway) {
+        const auto& [brush, permille] = *p.walkway;
+        if (brush.empty() || brush.size() > 256 || bad(brush) || brush.find('\0') != std::string::npos) {
+            return fail(ProfileError::InvalidKey, "the walkway brush name is invalid");
+        }
+        if (p.level != StyleLevel::Surface || !permille || permille > 1000) {
+            return fail(ProfileError::InvalidRange, "a walkway needs a surface profile and a share of 1 to 1000 permille");
+        }
+    }
     for (const auto& s : p.sources) {
         if (s.alias.empty()) {
             return fail(ProfileError::EmptyField, "a source has no alias");
@@ -366,6 +375,9 @@ std::expected<std::string, ProfileError> serializeProfile(const StyleProfile& p)
 	out += "assets\totb_sha256\t" + p.otbSha256 + '\n';
 	out += "assets\tdat_sha256\t" + p.datSha256 + '\n';
 	for (const auto& s : p.sources) out += "source\t" + s.alias + '\t' + std::to_string(s.weightPermille) + '\n';
+    if (p.walkway) {
+        out += std::format("walkway\t{}\t{}\n", p.walkway->brush, p.walkway->permille);
+    }
 	for (const auto& e : p.keymap) out += std::string("key\t") + styleKindName(e.kind) + '\t' + (e.rule.empty() ? "-" : e.rule) + '\t' + e.key + '\n';
 	appendStatLines(out, p.stats);
 	for (size_t k = 0; k < naturalKindCount; ++k) {
@@ -717,6 +729,12 @@ std::expected<StyleProfile, ProfileError> parseProfile(std::string_view text) {
         } else if (type == "decor" && f.size() == 3 && f[1] == "clump" && p.decorTuning && !p.decorTuning->clumpPermille) {
             if (!parseU32(f[2], p.decorTuning->clumpPermille) || !p.decorTuning->clumpPermille || p.decorTuning->clumpPermille > 1000)
                 return std::unexpected(ProfileError::BadFormat);
+        } else if (type == "walkway" && f.size() == 3 && !p.walkway) {
+            uint32_t permille;
+            if (!parseU32(f[2], permille)) {
+                return std::unexpected(ProfileError::BadFormat);
+            }
+            p.walkway = StyleMix {std::string(f[1]), permille};
         } else if (type == "tuning" && f.size() == 3 && f[1] == "cleanedges" && p.tuning && !p.tuning->cleanEdges) {
             if (f[2] != "1") return std::unexpected(ProfileError::BadFormat);
             p.tuning->cleanEdges = 1;

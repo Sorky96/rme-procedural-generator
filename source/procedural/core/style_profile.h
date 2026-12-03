@@ -231,6 +231,7 @@ struct StyleStructure {
 };
 
 struct StyleProfile {
+	std::optional<StyleMix> walkway;
 	std::string client;
 	std::string otbSha256, datSha256;   // lowercase hex of the client's items.otb and Tibia.dat
 	StyleLevel level = StyleLevel::Surface;

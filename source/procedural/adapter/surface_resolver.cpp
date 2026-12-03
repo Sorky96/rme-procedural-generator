@@ -599,9 +599,27 @@ std::expected<GroundPlan, ResolveError> resolveSurfacePlan(
 		if (name.size() + 1 > maxPlanBytes - payloadBytes) return std::unexpected(ResolveError::PlanLimit);
 		payloadBytes += name.size() + 1;
 	}
+	if (profile.walkway) {
+        const auto& [brush, permille] = *profile.walkway;
+        if (brush.empty() || brush.size() > 256 || !permille || permille > 1000) {
+            return std::unexpected(ResolveError::InvalidProfile);
+        }
+        if (brush.size() + 1 > maxPlanBytes - payloadBytes) {
+            return std::unexpected(ResolveError::PlanLimit);
+        }
+        payloadBytes += brush.size() + 1;
+    } else if (!grid.walkwayCells.empty()) {
+        return std::unexpected(ResolveError::InvalidProfile);
+    }
 	try {
-		const auto bridge = resolveBridgeBrush(profile.bridgeBrush);
-		if (!bridge) return std::unexpected(bridge.error());
+		const auto walkway = profile.walkway ? resolveBridgeBrush(profile.walkway->brush) : BridgeBrush {};
+        if (!walkway) {
+            return std::unexpected(walkway.error());
+        }
+        const auto repairBridge = profile.bridgeBrush.empty() ? walkway : resolveBridgeBrush(profile.bridgeBrush);
+        if (!repairBridge) {
+            return std::unexpected(repairBridge.error());
+        }
 		const auto client = g_version.GetCurrentVersionID();
 		if (client.size() > maxPlanBytes - payloadBytes || maxPlanBytes - payloadBytes - client.size() < 1) {
 			return std::unexpected(ResolveError::PlanLimit);
@@ -824,7 +842,8 @@ std::expected<GroundPlan, ResolveError> resolveSurfacePlan(
 				: brushes[kind]->getPlacementItemIdForRoll(rolls[kind]);
 			if (!id || !*id) return std::unexpected(ResolveError::InvalidItem);
 			result.items[i] = *id;
-            if (isBridge && bridge->horizontal) {
+            const auto& bridge = isBridge && std::ranges::binary_search(grid.walkwayCells, uint32_t(i)) ? *walkway : *repairBridge;
+            if (isBridge && bridge.horizontal) {
                 const auto w = grid.region.width;
                 const auto x = i % w, y = i / w;
                 const auto connects = [&](size_t j) { return grid.cells[j] == SurfaceKind::Bridge; };
@@ -834,7 +853,7 @@ std::expected<GroundPlan, ResolveError> resolveSurfacePlan(
                 const bool horizontalBanks = x && x + 1 < w && land(i - 1) && land(i + 1);
                 const bool useHorizontal = grid.bridgeAxes.empty() ? horizontal || (!vertical && horizontalBanks) :
                     grid.bridgeAxes[i] == BridgeAxis::Horizontal;
-                result.items[i] = useHorizontal ? bridge->horizontal : bridge->vertical;
+                result.items[i] = useHorizontal ? bridge.horizontal : bridge.vertical;
             }
 			if (walled && grid.cells[i] == SurfaceKind::Floor) {
 				// Outline of a foundation: a Floor cell with a 4-neighbour of another kind (or outside the area).

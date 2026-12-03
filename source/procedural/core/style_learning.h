@@ -34,6 +34,7 @@ struct PlacedStack {
     bool wallLike = false; // an item of it is named as a wall, pillar, column or railing (a wall laid without a brush)
 };
 struct LearningSample {
+    std::optional<StyleMix> walkway;
     StyleStats stats;
     uint64_t present = 0, recognized = 0;
     StylePalette palette;
@@ -80,7 +81,7 @@ std::expected<LearningSample, std::string> inspectLearningSample(
     const SemanticMap& map, std::span<const KeyMapEntry> mapping, std::span<const GroundDoodadItems> doodadItems, bool permission,
     std::stop_token stop = {}, std::span<const GroundOverlayItems> overlayItems = {}, std::span<const GroundDoodadItems> wallBrushes = {},
     std::span<const PlacedStack> placedStacks = {}, std::span<const GroundDoodadItems> carpetItems = {},
-    std::span<const uint16_t> groundItems = {}, GroundDecorObservations groundDecor = {}
+    std::span<const uint16_t> groundItems = {}, GroundDecorObservations groundDecor = {}, std::span<const uint16_t> walkwayKeys = {}
 );
 std::expected<StyleProfile, std::string> fitLearningSample(const LearningSample& sample,
     std::vector<KeyMapEntry> mapping, std::string client, std::string otb, std::string dat,

@@ -50,6 +50,10 @@ To learn a profile, open a map of your own and follow the same menu path. Enter 
 
 After step 6, you can learn from the new terrain you placed in the walkthrough. In the reopened map, use **X** and **Y** `500`, **Floor** `7`, **Width** and **Height** `192`, and **Profile name** `user-guide-style`.
 
+To learn wooden walkways, sample the planks with the surrounding land and water. Leave the planks **Unmapped** in **Ground mapping**. The ground item name must match a wall brush with walkable horizontal and vertical ground variants. The profile keeps the most common matching brush and its share. Generation uses that brush for straight or one-bend crossings between banks, up to 32 water tiles per crossing and 16,384 walkway tiles per region. The actual share depends on the available crossings and the selection.
+
+The **Bridge brush** still controls bridges placed by **Repair unreachable places**. Leaving **Bridge brush** empty uses the learned walkway brush for repairs when the profile has one, or sand fords otherwise. Learned walkways can appear with repairs disabled.
+
 ![Learn from open map showing the demo ground mapping](images/user-guide/learn-from-open-map.png)
 
 *Learn from open map, 2026-12-02, commit `5692710`.*

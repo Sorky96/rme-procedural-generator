@@ -242,9 +242,15 @@ std::expected<std::pair<LearningSample, std::vector<KeyMapEntry>>, std::string> 
     for (const auto& [where, items] : counts_.groundDecor) {
         groundDecor.push_back({where.first, where.second, items});
     }
+    std::vector<uint16_t> walkwayKeys;
+    for (const auto& [key, eligible] : counts_.walkwayKeys) {
+        if (eligible) {
+            walkwayKeys.push_back(key);
+        }
+    }
     auto sample = inspectLearningSample(
         *sample_, *mapping, doodadItems, permission_->GetValue(), {}, overlayItems, wallBrushes, counts_.placed, carpetItems,
-        counts_.grounds, {groundDecor, counts_.decoratedCells}
+        counts_.grounds, {groundDecor, counts_.decoratedCells}, walkwayKeys
     );
     if (!sample) return std::unexpected(sample.error());
     return std::pair(std::move(*sample), std::move(*mapping));

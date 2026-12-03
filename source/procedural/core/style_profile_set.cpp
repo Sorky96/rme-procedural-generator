@@ -37,6 +37,11 @@ namespace rme::procedural {
                 return problem;
             }
         }
+        if (profile.walkway) {
+            if (auto problem = brush(profile.walkway->brush)) {
+                return problem;
+            }
+        }
         for (const auto& name : profile.decorPalette) {
             if (auto problem = brush(name, true)) {
                 return problem;

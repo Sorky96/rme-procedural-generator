@@ -149,6 +149,32 @@ void testKeyMapText() {
 	check(parseKeyMap("g4-keymap/1\n# note\nkey\tGrass\t-\tx\n").has_value(), "comments skipped");
 }
 
+void testWalkway()
+{
+    auto profile = sample();
+    const auto oldText = serializeProfile(profile).value();
+    const auto oldProfile = parseProfile(oldText);
+    check(oldProfile && !oldProfile->walkway && serializeProfile(*oldProfile) == oldText, "legacy profile keeps its bytes");
+
+    profile.walkway = StyleMix {"grimy wooden plank", 26};
+    const auto text = serializeProfile(profile).value();
+    const std::string line = "walkway\tgrimy wooden plank\t26\n";
+    check(text.contains(line) && parseProfile(text) == profile, "walkway record round trip");
+    check(parseProfile(text + line).error() == ProfileError::BadFormat, "duplicate walkway refused");
+    check(parseProfile(oldText + "walkway\tplank\t-1\n").error() == ProfileError::BadFormat, "invalid walkway number refused");
+    std::string reason;
+    profile.walkway->permille = 0;
+    check(
+        validateProfile(profile, &reason).error() == ProfileError::InvalidRange && reason.contains("walkway"), "zero walkway share refused"
+    );
+    profile.walkway->permille = 1001;
+    check(validateProfile(profile).error() == ProfileError::InvalidRange, "oversized walkway share refused");
+    profile.walkway = StyleMix {"plank\tbrush", 26};
+    check(
+        validateProfile(profile, &reason).error() == ProfileError::InvalidKey && reason.contains("walkway"), "invalid walkway name refused"
+    );
+}
+
 void testTargetAndTuning() {
 	StyleProfile p = sample();
 	const auto text = serializeProfile(p);
@@ -386,6 +412,7 @@ void testStats() {
 int main() {
 	testRules();
 	testSerialization();
+	testWalkway();
 	testKeyMapText();
 	testTargetAndTuning();
 	testPalette();

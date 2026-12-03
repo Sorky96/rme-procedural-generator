@@ -30,6 +30,7 @@ struct SampleCounts {
     DoodadItemCounts groundDecor;
     std::vector<uint64_t> decoratedCells; // by ground key, once per tile
     std::map<uint16_t, std::string> decorNames; // cached palette eligibility and name by item ID
+    std::map<uint16_t, bool> walkwayKeys; // bridge brush eligibility by unbrushed ground key
 };
 // GUI-thread read only. One row (at most 512 cells) per call; never holds tile/brush pointers.
 // A tile holding a tree, bush or stone doodad gets the matching decor trait (classifyDoodadBrush); a tile with a

@@ -456,6 +456,10 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 	const bool cave = !plan.caveFloor.empty();
     const auto bridge = resolveBridgeBrush(plan.profile.bridgeBrush);
     if (!bridge) co_return std::unexpected(PreviewError::InvalidItem);
+    const auto walkway = plan.profile.walkway ? resolveBridgeBrush(plan.profile.walkway->brush) : BridgeBrush {};
+    if (!walkway) {
+        co_return std::unexpected(PreviewError::InvalidItem);
+    }
     const bool upper = !plan.plateauFloor.empty();
     const bool storeys = plan.config.surface.buildingStoreys;
     const bool mountains = hasPlateau(plan.profile);
@@ -848,8 +852,10 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 			(baseId > 0 && baseId <= UINT16_MAX ? g_item_definitions.get(uint16_t(baseId)) : ItemDefinitionView{});
 		if (!ground || !ground.isGroundTile() || !ground.clientId() || ground.isMetaItem()) co_return std::unexpected(PreviewError::InvalidItem);
 		bool found = false;
-        if (!cave && !upper && bridge->horizontal &&
-            (plan.items[i] == bridge->horizontal || plan.items[i] == bridge->vertical)) found = true;
+        if (!cave && !upper) {
+            const auto allows = [id = plan.items[i]](const BridgeBrush& brush) { return id == brush.horizontal || id == brush.vertical; };
+            found = allows(*bridge) || allows(*walkway);
+        }
 		for (const auto* brush : std::span(brushes).first(plan.profile.count)) {
 			if (ground.editorData().brush != brush) continue;
 			for (const auto& variant : brush->getBorderItems()) if (variant.id == plan.items[i]) found = true;

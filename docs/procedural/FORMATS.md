@@ -15,6 +15,7 @@ Kind columns use this order for vectors and matrix columns. Natural kinds are `G
 | `floors` | Signed integers `zMin`, `zMax`, inclusive | Required once. Ordered 0–7 for surface or 8–15 for underground. Out of range gives `InvalidRange`. |
 | `assets` | `otb_sha256` or `dat_sha256`, then identity string | Each required once. Empty gives `EmptyField`. The parser accepts nonempty strings, and the loader compares them verbatim with the loaded assets. |
 | `source` | Nonempty source alias, then weight 0–1000‰ | Repeatable. Empty alias gives `EmptyField`. Invalid weight gives `BadFormat`. No total-weight requirement. |
+| `walkway` | Wall brush name, then share 1–1000‰ of natural surface tiles, including the sampled walkway | Optional once for surface profiles. The brush needs walkable ground variants in both directions. An invalid name gives `InvalidKey`. An out-of-range share or an underground profile gives `InvalidRange`. |
 | `key` | Full kind, rule string (`-` for no rule), ground key string | Repeatable. Duplicate ground keys give `DuplicateKey`. Embedded tabs or line breaks give `InvalidKey` if retained in parsed text. |
 | `stat` `kind_tiles` | Eight u64 tile counts (`kindTiles`) | Required once. |
 | `stat` `pairs` | Full row kind, eight u64 neighbor counts | All eight rows required once. |

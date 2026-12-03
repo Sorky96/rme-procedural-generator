@@ -115,6 +115,7 @@ struct GroundProfile {
     std::string plateauGround, plateauRamp;
     std::string plateauCliff = "mountain";
     std::string bridgeBrush; // empty: sand fords; otherwise walkable wall-brush ground variants
+    std::optional<StyleMix> walkway; // learned crossing material and quota, also the fallback repair material
     std::string buildingStairs; // ramp-like doodad for storey stairs; set exactly when SurfaceTuning::buildingStoreys is
     // Iteration 45, set exactly when SurfaceTuning::buildingDungeons is: dungeon floor (ground brush), walls with closed,
     // unlocked normal doors (wall brush), the ramp-like doodad for the stairs up in the dungeon and (iteration 45b) the

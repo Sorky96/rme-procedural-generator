@@ -20,12 +20,12 @@ enum class SurfaceKind : uint8_t { Preserve = 0, Grass, Dirt, Rock, Shore, Lake,
 enum class BridgeAxis : uint8_t { None, Horizontal, Vertical };
 
 // All fields below are pure functions of (seed, absolute coordinates) and of
-// whole-region thresholds. A mask or protection therefore never changes the
-// value of another cell. Integer math only, so results do not depend on the FPU.
+// whole-region thresholds. Integer math only, so results do not depend on the FPU.
 struct SurfaceConfig {
 	GenerationRegion region;
 	uint64_t seed = 0;
 	SurfaceTuning tuning;
+	uint32_t walkwayPermille = 0; // routes use only writable ground and water
 };
 
 // Working memory is an upper-bound estimate, not a measurement.
@@ -51,7 +51,8 @@ struct SurfaceGrid {
 	std::vector<uint32_t> fires;
 	// Z entrances: RockFace on Rock or FloorHole on Grass/Dirt; same x/y one floor below.
 	std::vector<uint32_t> entrances;
-    std::vector<BridgeAxis> bridgeAxes; // empty without repair bridges; one axis per cell otherwise
+    std::vector<BridgeAxis> bridgeAxes; // empty without bridges; one axis per cell otherwise
+    std::vector<uint32_t> walkwayCells; // learned bridges, sorted by row-major index
 	// Floor cells of ruins drawn with the land ground instead of the floor (SurfaceTuning::ruinFloorPercent; a listed cell that
 	// is no longer Floor is ignored); they keep the
 	// building's walls. Empty unless set.

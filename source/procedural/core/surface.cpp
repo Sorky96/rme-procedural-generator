@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "procedural/core/surface.h"
+#include <numeric>
 
 #include "procedural/core/reachability.h"
 
@@ -48,6 +49,13 @@ constexpr uint32_t islandCells = 24;     // land patches fully inside a lake and
 constexpr uint32_t shoreStep = 6;        // lattice step of the beach outline
 constexpr uint32_t transitionStep = 10;  // lattice step of the grass/dirt edge wobble
 constexpr uint32_t minPatchCells = 24;   // smaller grass or dirt patches are absorbed
+constexpr uint32_t maxWalkwayLength = 32;
+constexpr uint32_t maxWalkwayCells = 16384;
+
+uint32_t walkwayBudget(uint64_t natural, uint32_t permille)
+{
+    return uint32_t(std::min<uint64_t>(maxWalkwayCells, (natural * permille + 500) / 1000));
+}
 
 uint64_t mix(uint64_t value) {
 	value += 0x9e3779b97f4a7c15ULL;
@@ -980,6 +988,103 @@ bool componentSizes(const std::vector<uint8_t>& flag, uint32_t width, uint32_t h
 	return true;
 }
 
+// From each water cell, trace the four cardinal rays to their first bank. Joining two rays
+// gives either a straight crossing or a crossing with a single bend at that cell.
+bool placeWalkways(SurfaceGrid& grid, const SurfaceConfig& config, std::stop_token stop)
+{
+    const auto [x0, y0, z, width, height] = grid.region;
+    constexpr int dx[] = {1, 0, -1, 0}, dy[] = {0, 1, 0, -1};
+    const auto water = [](SurfaceKind kind) { return kind == SurfaceKind::River || kind == SurfaceKind::Lake; };
+    const auto bank = [](SurfaceKind kind) {
+        return kind == SurfaceKind::Grass || kind == SurfaceKind::Dirt || kind == SurfaceKind::Shore || kind == SurfaceKind::Path;
+    };
+    const size_t count = grid.cells.size();
+    uint64_t natural = 0, banks = 0, wet = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (i % 4096 == 0 && stop.stop_requested()) {
+            return false;
+        }
+        const auto kind = grid.cells[i];
+        natural += kind >= SurfaceKind::Grass && kind <= SurfaceKind::River;
+        banks += bank(kind);
+        wet += water(kind);
+    }
+    const size_t wanted = std::min<uint64_t>(wet, walkwayBudget(natural, config.walkwayPermille));
+    if (!wanted || banks < 2) {
+        return !stop.stop_requested();
+    }
+
+    // Visit every cell at most once in a seed- and origin-dependent order, without a shuffled grid.
+    constexpr uint64_t stream = 0x77616c6b776179ULL;
+    const auto order = mix(config.seed ^ stream ^ (uint64_t(x0) << 32) ^ (uint64_t(y0) << 8) ^ uint64_t(z));
+    size_t cell = order % count;
+    size_t stride = mix(order) % count;
+    while (std::gcd(stride, count) != 1) {
+        ++stride;
+    }
+    for (size_t visited = 0; visited < count && grid.walkwayCells.size() < wanted; ++visited, cell = (cell + stride) % count) {
+        if (stop.stop_requested()) {
+            return false;
+        }
+        if (!water(grid.cells[cell])) {
+            continue;
+        }
+        const int x = int(cell % width), y = int(cell / width);
+        const auto reach = uint32_t(std::min<size_t>(maxWalkwayLength, wanted - grid.walkwayCells.size()));
+        std::array<uint32_t, 4> bankDistance {};
+        for (size_t d = 0; d < bankDistance.size(); ++d) {
+            for (int step = 1; step <= int(reach); ++step) {
+                const int nextX = x + dx[d] * step, nextY = y + dy[d] * step;
+                if (nextX < 0 || nextY < 0 || nextX >= int(width) || nextY >= int(height)) {
+                    break;
+                }
+                const auto kind = grid.cells[size_t(nextY) * width + nextX];
+                if (water(kind)) {
+                    continue;
+                }
+                if (bank(kind)) {
+                    bankDistance[d] = uint32_t(step);
+                }
+                break;
+            }
+        }
+
+        const auto first = surfaceLattice(config.seed, stream, x0 + x, y0 + y) % 4;
+        bool placed = false;
+        for (const size_t turn : {2, 1}) { // try opposite banks before perpendicular banks
+            for (size_t offset = 0; offset < 4; ++offset) {
+                const size_t a = (first + offset) % 4, b = (a + turn) % 4;
+                if (!bankDistance[a] || !bankDistance[b] || bankDistance[a] + bankDistance[b] - 1 > reach) {
+                    continue;
+                }
+                if (grid.bridgeAxes.empty()) {
+                    grid.bridgeAxes.resize(count);
+                    grid.walkwayCells.reserve(wanted);
+                }
+                const auto stamp = [&](size_t i, size_t direction) {
+                    grid.cells[i] = SurfaceKind::Bridge;
+                    grid.bridgeAxes[i] = direction % 2 == 0 ? BridgeAxis::Horizontal : BridgeAxis::Vertical;
+                    grid.walkwayCells.push_back(uint32_t(i));
+                };
+                // The bend uses the horizontal variant, like a bent reachability repair crossing.
+                stamp(cell, (a % 2 == 0) ? a : b);
+                for (const auto d : {a, b}) {
+                    for (int step = 1; step < int(bankDistance[d]); ++step) {
+                        stamp(size_t(y + dy[d] * step) * width + x + dx[d] * step, d);
+                    }
+                }
+                placed = true;
+                break;
+            }
+            if (placed) {
+                break;
+            }
+        }
+    }
+    std::ranges::sort(grid.walkwayCells);
+    return !stop.stop_requested();
+}
+
 } // namespace
 
 uint32_t surfaceValueNoise(uint64_t seed, uint64_t stream, uint32_t x, uint32_t y, uint32_t step) {
@@ -1043,6 +1148,11 @@ bool SurfaceGrid::valid() const noexcept {
         for (size_t i = 0; i < cells.size(); ++i) if (bridgeAxes[i] > BridgeAxis::Vertical ||
             ((bridgeAxes[i] != BridgeAxis::None) != (cells[i] == SurfaceKind::Bridge))) return false;
     }
+    if (!walkwayCells.empty()
+        && (bridgeAxes.empty() || !std::ranges::is_sorted(walkwayCells) || std::ranges::adjacent_find(walkwayCells) != walkwayCells.end()
+            || !std::ranges::all_of(walkwayCells, [&](uint32_t i) { return i < cells.size() && cells[i] == SurfaceKind::Bridge; }))) {
+        return false;
+    }
     if (!fordCells.empty() && fordCells.size() != cells.size()) {
         return false;
     }
@@ -1062,6 +1172,13 @@ uint64_t SurfaceGrid::fingerprint() const {
 	word(region.width); word(region.height);
 	for (const auto kind : cells) byte(static_cast<uint8_t>(kind));
     if (!bridgeAxes.empty()) { byte('B'); for (const auto axis : bridgeAxes) byte(uint8_t(axis)); }
+    if (!walkwayCells.empty()) {
+        byte('W');
+        word(uint32_t(walkwayCells.size()));
+        for (const auto i : walkwayCells) {
+            word(i);
+        }
+    }
 	if (!doors.empty()) {
 		byte('D');
 		word(static_cast<uint32_t>(doors.size()));
@@ -1115,7 +1232,8 @@ std::expected<SurfaceLayout, SurfaceError> validateSurface(
         || config.tuning.caveEntranceStyle > CaveEntranceStyle::FloorHole || config.tuning.dirtPermille > 1000
         || config.tuning.transitionWidth > 32768 || config.tuning.meander > 8
         || config.tuning.ruinFloorPercent > 100 || config.tuning.compoundPercent > 100
-        || config.tuning.islandPermille > 900 || config.tuning.dirtSize > 4096 || config.tuning.cleanEdges > 1) {
+        || config.tuning.islandPermille > 900 || config.tuning.dirtSize > 4096
+        || config.tuning.cleanEdges > 1 || config.walkwayPermille > 1000) {
         return std::unexpected(SurfaceError::InvalidParameters);
     }
     // Region, mask and budget rules are shared with v1 through a unit-weight config.
@@ -1127,9 +1245,16 @@ std::expected<SurfaceLayout, SurfaceError> validateSurface(
 	if (count > std::numeric_limits<uint64_t>::max() / workingBytesPerCell - noiseBins) {
 		return std::unexpected(SurfaceError::SizeOverflow);
 	}
-	const uint64_t working = count * (workingBytesPerCell + (config.tuning.fordLength || config.tuning.repairReach ? fordBytesPerCell : 0)) + uint64_t(noiseBins) * sizeof(uint32_t);
+	const uint64_t walkwayBytes = config.walkwayPermille
+        ? count * sizeof(BridgeAxis) + uint64_t(walkwayBudget(count, config.walkwayPermille)) * sizeof(uint32_t)
+        : 0;
+    if (walkwayBytes > budget.maxOutputBytes - layout->outputBytes) {
+        return std::unexpected(SurfaceError::OutputLimit);
+    }
+    const uint64_t working = count * (workingBytesPerCell + (config.tuning.fordLength || config.tuning.repairReach ? fordBytesPerCell : 0))
+        + uint64_t(noiseBins) * sizeof(uint32_t) + walkwayBytes;
 	if (working > budget.maxWorkingBytes) return std::unexpected(SurfaceError::WorkingLimit);
-	return SurfaceLayout { layout->cellCount, layout->outputBytes, working };
+	return SurfaceLayout {layout->cellCount, size_t(layout->outputBytes + walkwayBytes), working};
 }
 
 std::expected<SurfaceGrid, SurfaceError> generateSurface(
@@ -1552,6 +1677,9 @@ std::expected<SurfaceGrid, SurfaceError> generateSurface(
 				if (const auto again = normalizeSandIslands(grid, stop); !again) return std::unexpected(again.error());
 			}
 		}
+        if (config.walkwayPermille && !placeWalkways(grid, config, stop)) {
+            return std::unexpected(SurfaceError::Cancelled);
+        }
 		return grid;
 	} catch (const std::bad_alloc&) {
 		return std::unexpected(SurfaceError::AllocationFailed);
@@ -1621,6 +1749,7 @@ std::expected<void, SurfaceError> normalizeSandIslands(SurfaceGrid& grid, std::s
 		grid.cells[i] = SurfaceKind::Shore;
 		if (!grid.bridgeAxes.empty()) grid.bridgeAxes[i] = BridgeAxis::None;
 	}
+	std::erase_if(grid.walkwayCells, [&](uint32_t i) { return grid.cells[i] != SurfaceKind::Bridge; });
 	return {};
 }
 

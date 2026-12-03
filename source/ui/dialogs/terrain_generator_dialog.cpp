@@ -1861,6 +1861,7 @@ std::optional<TerrainGeneratorDialog::Request> TerrainGeneratorDialog::ReadReque
 	bool learnedPatchStep = false;
 	if (const int picked = profile_choice_->GetSelection(); natural && picked > 0 && static_cast<size_t>(picked) <= profiles_.size()) {
 		const auto& profile = profiles_[static_cast<size_t>(picked) - 1].profile;
+		request.profile.walkway = profile.walkway;
 		for (size_t i = 0, used = 0; i < profile.grassMix.size() && used < GroundProfile::grassMixCount; ++i) {
 			const auto& mix = profile.grassMix[i];
 			const auto* brush = mix.brush.empty() ? nullptr : g_brushes.getBrush(mix.brush);

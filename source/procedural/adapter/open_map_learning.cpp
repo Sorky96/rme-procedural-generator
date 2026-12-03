@@ -37,7 +37,7 @@ uint32_t walkTraits(const Item& item) {
 }
 } // namespace
 std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap& destination, SampleCounts& counts, int row) try {
-    auto& [doodads, items, overlays, walls, placed, carpets, grounds, groundDecor, decoratedCells, decorNames] = counts;
+    auto& [doodads, items, overlays, walls, placed, carpets, grounds, groundDecor, decoratedCells, decorNames, walkwayKeys] = counts;
     if (!wxIsMainThread() || destination.floors().size() != 1) return std::unexpected("Invalid map read context.");
     const auto b = destination.floors().front().bounds;
     if (b.z < 0 || b.z > 7 || b.width > 512 || b.height > 512 || row < 0 || row >= b.height
@@ -69,6 +69,12 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
                     return std::unexpected("Too many ground names.");
                 }
                 key = *interned;
+                if (!brush && !name.ends_with(" (unpassable)")) {
+                    const auto [entry, added] = walkwayKeys.try_emplace(key, false);
+                    if (added && name.size() > 5) {
+                        entry->second = resolveBridgeBrush(std::string_view(name).substr(5)).has_value();
+                    }
+                }
             }
         }
         std::vector<std::string> tileOverlays;

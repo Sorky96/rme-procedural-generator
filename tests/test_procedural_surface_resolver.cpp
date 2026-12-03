@@ -2169,7 +2169,13 @@ void levelRepairProbe(std::ostream& report) {
         config.algorithm = GenerationAlgorithm::Surface; config.vegetation = true;
         config.surface.repairReach = 1; config.surface.fordLength = 1;
         GroundProfile p {{"grass", "dirt", "rocky ground", "sand", "sea", "sea", "cobblestone", "stone floor"}, GroundProfile::surfaceWithFloorCount};
-        p.bridgeBrush = bridgeGround ? "bridge" : ""; p.decorCount = 3; p.decor = {"trees", "bushes", "small rocks"};
+        const bool learned = bridgeGround && vertical;
+        p.bridgeBrush = bridgeGround && !learned ? "bridge" : "";
+        if (learned) {
+            p.walkway = StyleMix {"bridge", 25};
+        }
+        p.decorCount = 3;
+        p.decor = {"trees", "bushes", "small rocks"};
         auto snapshot = captureGenerationSnapshot(editor.map, config, {n, 64ULL << 20}, {10000, 64ULL << 20});
         check(bool(snapshot), "Repair snapshot");
         const auto clear = surfaceKeepClear(*snapshot, profileNeedsEdgeClearance(p));
@@ -2185,6 +2191,11 @@ void levelRepairProbe(std::ostream& report) {
         world.surface.cells[at(18, 11)] = SurfaceKind::Floor; world.surface.sites = {at(18, 11)};
         const auto repaired = repairLevelReach(world, false, false, {}, {true, true, true}, 1, bridgeGround);
         check(repaired && !repaired->unrepaired && repaired->bridges == (bridgeGround ? 2u : 0u) && repaired->removedDecor == 1, "Repair fixture path with clipped water-border shoulder");
+        if (learned) {
+            // Exercise the learned material lookup and the fallback for a repair in the same grid.
+            const auto firstBridge = std::ranges::find(world.surface.cells, SurfaceKind::Bridge);
+            world.surface.walkwayCells.push_back(uint32_t(firstBridge - world.surface.cells.begin()));
+        }
         auto plan = resolveSurfacePlan(snapshot->input, world.surface, p, 64ULL << 20, {}, &world.decor[0], clear);
         check(bool(plan), "Repair resolution");
         auto preview = DrawOperations::prepareTerrainPreview(editor.map, *snapshot, *plan, {10000, 128ULL << 20});

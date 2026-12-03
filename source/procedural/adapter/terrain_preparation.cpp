@@ -115,8 +115,11 @@ std::expected<MountainStage, SurfaceError> buildMountains(SurfaceGrid surface, c
 }
 
 SurfaceResult buildSurface(const GenerationConfig& config, MapExtent extent, SurfaceBudget budget,
-	std::span<const uint8_t> mask, std::span<const uint8_t> protection, std::stop_token stop) {
-	auto grid = generateSurface({config.region, config.seed, config.surface}, extent, budget, mask, protection, stop);
+	std::span<const uint8_t> mask,
+    std::span<const uint8_t> protection, uint32_t walkwayPermille, std::stop_token stop
+)
+{
+    auto grid = generateSurface({config.region, config.seed, config.surface, walkwayPermille}, extent, budget, mask, protection, stop);
 	if (!grid) return std::unexpected(grid.error());
 	std::optional<DecorGrid> decor;
 	if (config.vegetation) {
@@ -353,6 +356,13 @@ std::expected<PreparationPreflight, PreparationError> preflight(
 		&profile.dungeonFloor, &profile.dungeonWall, &profile.dungeonStairs, &profile.dungeonDescent}) {
 		if (!name->empty()) profileBytes += stringCopyBytes(name->size());
 	}
+	if (profile.walkway) {
+        const auto& [brush, permille] = *profile.walkway;
+        if (config.algorithm != GenerationAlgorithm::Surface || !validName(brush.size()) || !permille || permille > 1000) {
+            return fail(PreparationInputError::InvalidProfile);
+        }
+        profileBytes += stringCopyBytes(brush.size());
+    }
 	// Borrowed, allocation-free length check: an oversized client ID is rejected before any
 	// stage copies it. The view is used only here and never stored.
 	const uint64_t clientLength = g_version.GetCurrentVersionIDView().size();
@@ -384,7 +394,8 @@ std::expected<PreparationPreflight, PreparationError> preflight(
 	uint64_t semanticBytes = outputBytes + kSnapshotAllocationOverhead;
 	if (config.algorithm == GenerationAlgorithm::Surface) {
 		// The surface generator also holds working fields and queues; reserve its bound up front.
-		const auto surface = validateSurface({ config.region, config.seed, config.surface }, extent,
+		const auto surface = validateSurface(
+            {config.region, config.seed, config.surface, profile.walkway ? profile.walkway->permille : 0}, extent,
 			{ budget.maxCells, UINT64_MAX, UINT64_MAX }, mask, {}, stop);
 		if (!surface) return fail(fromSurface(surface.error()));
 		if (surface->workingBytes > std::numeric_limits<uint64_t>::max() - semanticBytes) {
@@ -515,12 +526,13 @@ TerrainPreparationSteps runPreparation(
 				std::vector<uint8_t> protection = input.protection;
 				for (size_t i = 0; i < protection.size(); ++i) protection[i] |= keepClear[i];
 				const SurfaceBudget surfaceBudget{budget.maxCells, semanticBytes, semanticBytes};
+				const auto walkwayPermille = profile.walkway ? profile.walkway->permille : 0;
 				SurfaceResult generated = std::unexpected(SurfaceError::Cancelled);
 				if (background) {
                     const auto completion = std::exchange(surfaceWorkerCompletionProbe, nullptr);
                     CoreTask<SurfaceResult> task([config = input.config, extent = input.extent, surfaceBudget, mask = input.mask,
-                                                  protection = std::move(protection), completion](std::stop_token token) {
-                        auto result = buildSurface(config, extent, surfaceBudget, mask, protection, token);
+                                                  protection = std::move(protection), walkwayPermille, completion](std::stop_token token) {
+                        auto result = buildSurface(config, extent, surfaceBudget, mask, protection, walkwayPermille, token);
                         if (completion) {
                             completion(token);
                         }
@@ -532,7 +544,7 @@ TerrainPreparationSteps runPreparation(
 					}
 					generated = task.take();
 				} else {
-					generated = buildSurface(input.config, input.extent, surfaceBudget, input.mask, protection, stop);
+					generated = buildSurface(input.config, input.extent, surfaceBudget, input.mask, protection, walkwayPermille, stop);
 				}
 				if (stop.stop_requested()) co_return fail(PreparationInputError::Cancelled);
 				if (g_version.GetAssetRevision() != input.assetRevision) co_return fail(PreviewError::StaleSnapshot);
@@ -639,6 +651,7 @@ TerrainPreparationSteps runPreparation(
                             floorProfile.wall.clear(); floorProfile.door.clear(); floorProfile.campfire.clear();
                             floorProfile.grassMix = {}; floorProfile.grassMixPermille = {};
                             floorProfile.groundDecor = {};
+                            floorProfile.walkway.reset();
                             floorProfile.grassMixDecorKeep = GroundProfile {}.grassMixDecorKeep; floorProfile.grassMixDecor = {}; floorProfile.treeMix = {}; floorProfile.treeMixPermille = {}; floorProfile.bushMix = {}; floorProfile.bushMixPermille = {}; floorProfile.overlay = {}; floorProfile.overlayTreePpm = {}; floorProfile.overlayGroundPpm = {}; floorProfile.interior = {}; floorProfile.interiorPpm = {}; floorProfile.wallStacks = {}; floorProfile.structures = {}; floorProfile.carpet.clear(); floorProfile.carpetPpm = 0; floorProfile.waterTree.clear();
                         }
                         auto resolved = resolveSurfacePlan(floorInput, floorGrid, floorProfile, semanticBytes, stop,
@@ -659,7 +672,9 @@ TerrainPreparationSteps runPreparation(
                         if (world->surface.cells[e] == SurfaceKind::Rock && blocking[e] == 2) blocking[e] = 0;
                     if (input.config.surface.repairReach) {
                         auto work = [ownedWorld = std::move(*world), walls = !profile.wall.empty(), rockBlocks,
-                            caveShapes, fordLength = input.config.surface.fordLength, bridges = !profile.bridgeBrush.empty(),
+                            caveShapes,
+                                     fordLength = input.config.surface.fordLength,
+                                     bridges = !profile.bridgeBrush.empty() || profile.walkway.has_value(),
                             blocking = std::move(blocking)](std::stop_token token) mutable {
                             auto repaired = repairLevelReach(ownedWorld, walls, rockBlocks, caveShapes, {}, fordLength, bridges, blocking, token);
                             return std::pair(std::move(ownedWorld), std::move(repaired));
@@ -1024,6 +1039,7 @@ TerrainPreparationSteps runPreparation(
                         upperProfile.door.clear();
                         upperProfile.campfire.clear();
                         upperProfile.groundDecor = {};
+                        upperProfile.walkway.reset();
                         // Caps and storeys use their own ground; the learned mixes belong to the surface below.
                         upperProfile.grassMix = {}; upperProfile.grassMixPermille = {};
                         upperProfile.grassMixDecorKeep = GroundProfile {}.grassMixDecorKeep; upperProfile.grassMixDecor = {}; upperProfile.treeMix = {}; upperProfile.treeMixPermille = {}; upperProfile.bushMix = {}; upperProfile.bushMixPermille = {}; upperProfile.overlay = {}; upperProfile.overlayTreePpm = {}; upperProfile.overlayGroundPpm = {}; upperProfile.interior = {}; upperProfile.interiorPpm = {}; upperProfile.wallStacks = {}; upperProfile.structures = {}; upperProfile.carpet.clear(); upperProfile.carpetPpm = 0; upperProfile.waterTree.clear();

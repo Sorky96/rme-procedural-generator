@@ -405,7 +405,10 @@ int main(int argc, char** argv) {
 	const fs::path outDir = argv[2];
 	fs::create_directories(outDir);
 	const uint32_t side = static_cast<uint32_t>(std::strtoul(argv[3], nullptr, 10));
-	constexpr PngColor colors[] = {{0, 0, 0}, {70, 150, 40}, {120, 80, 40}, {140, 140, 140}, {235, 215, 150}, {40, 90, 200}, {40, 90, 200}, {200, 170, 120}, {120, 120, 150}};
+	constexpr PngColor colors[] = {{0, 0, 0},     {70, 150, 40}, {120, 80, 40},   {140, 140, 140}, {235, 215, 150},
+                                   {40, 90, 200}, {40, 90, 200}, {200, 170, 120}, {120, 120, 150}, {200, 170, 120}};
+    const auto palette = std::span(colors).first(std::size(colors) - (profile->walkway ? 0 : 1));
+    const auto walkwayPermille = profile->walkway ? profile->walkway->permille : 0;
 	const uint64_t cells = uint64_t(side) * side;
 	const SurfaceBudget budget {cells, cells * 8, cells * 96 + (1u << 20)};
 	SurfaceTuning tuning = *profile->tuning;
@@ -490,7 +493,8 @@ int main(int argc, char** argv) {
                 if (retrySeeds > 1 && cached && cached->seed == candidate) {
                     plan = cached->plan; reach = cached->reach; repair = cached->repair; vegetation = cached->vegetation;
                 } else {
-                    plan = offlineLevels({{100, 100, 7, side, side}, candidate, tuning}, budget,
+                    plan = offlineLevels(
+                        {{100, 100, 7, side, side}, candidate, tuning, walkwayPermille}, budget,
                         profile->decorTuning.value_or(DecorTuning{}), repair, vegetation);
                     if (plan) reach = levelReachabilityOf(*plan, {true, true, true});
                     if (retrySeeds > 1 && reach) cached = CachedAttempt{candidate, *plan, *reach, repair, vegetation};
@@ -529,12 +533,12 @@ int main(int argc, char** argv) {
             // Measurement-only mode: leave the historical renderer and its output unchanged.
             continue;
         }
-		const SurfaceConfig config {{100, 100, 7, side, side}, seed, tuning};
+		const SurfaceConfig config {{100, 100, 7, side, side}, seed, tuning, walkwayPermille};
 		const auto grid = generateSurface(config, MapExtent {65001, 65001, 16}, budget);
 		if (!grid) { std::cerr << "generation failed for seed " << seed << '\n'; return 4; }
 		std::vector<uint8_t> pixels(grid->cells.size());
 		for (size_t c = 0; c < pixels.size(); ++c) pixels[c] = static_cast<uint8_t>(grid->cells[c]);
-		const auto png = encodeIndexedPng(side, side, colors, pixels);
+		const auto png = encodeIndexedPng(side, side, palette, pixels);
 		if (!png) { std::cerr << "cannot encode\n"; return 5; }
 		if (const auto shapes = waterShapesOf(*grid)) {
 			const RiverSummary r = summarizeRivers(shapes->rivers);
@@ -642,7 +646,8 @@ int main(int argc, char** argv) {
 		if (tuning.fordLength) {
 			SurfaceTuning plain = tuning;
 			plain.fordLength = 0;
-			const auto without = generateSurface(SurfaceConfig {config.region, seed, plain}, MapExtent {65001, 65001, 16}, budget);
+			const auto without
+                = generateSurface(SurfaceConfig {config.region, seed, plain, config.walkwayPermille}, MapExtent {65001, 65001, 16}, budget);
 			if (!without) { std::cerr << "generation failed for seed " << seed << '\n'; return 4; }
 			for (size_t c = 0; c < grid->cells.size(); ++c) fordCells += grid->cells[c] != without->cells[c];
 		}

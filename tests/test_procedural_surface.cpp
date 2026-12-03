@@ -181,6 +181,40 @@ void deterministicAndMaskIndependent() {
 	require(first->fingerprint() == 17159159863505677800ULL, "Seed 1729 100x100 surface output changed");
 }
 
+void learnedWalkways()
+{
+    auto config = makeConfig(128, 1729);
+    config.tuning.featureSize = 12;
+    config.tuning.lakePermille = 350;
+    config.tuning.minLakeCells = 8;
+    const auto plain = generateSurface(config, extent, budget);
+    config.walkwayPermille = 25;
+    const auto crossed = generateSurface(config, extent, budget);
+    const auto again = generateSurface(config, extent, budget);
+    require(plain && crossed && again && crossed->valid(), "walkway grids are valid");
+    require(crossed->fingerprint() == again->fingerprint(), "walkways are deterministic");
+    require(plain->walkwayCells.empty() && plain->bridgeAxes.empty(), "legacy surface has no learned crossings");
+    constexpr size_t wanted = (128 * 128 * 25 + 500) / 1000;
+    require(crossed->walkwayCells.size() >= wanted - 10 && crossed->walkwayCells.size() <= wanted, "walkway quota missed");
+    require(std::ranges::count(crossed->cells, SurfaceKind::Bridge) == crossed->walkwayCells.size(), "learned bridges are marked");
+    for (const auto i : crossed->walkwayCells) {
+        require(plain->cells[i] == SurfaceKind::Lake || plain->cells[i] == SurfaceKind::River, "walkway stamped land");
+    }
+    require(std::ranges::find(crossed->bridgeAxes, BridgeAxis::Horizontal) != crossed->bridgeAxes.end(), "missing horizontal planks");
+    require(std::ranges::find(crossed->bridgeAxes, BridgeAxis::Vertical) != crossed->bridgeAxes.end(), "missing vertical planks");
+
+    std::vector<uint8_t> mask(plain->cells.size(), 1), protection(plain->cells.size(), 0);
+    mask[crossed->walkwayCells.front()] = 0;
+    protection[crossed->walkwayCells.back()] = 1;
+    const auto selected = generateSurface(config, extent, budget, mask, protection);
+    require(selected && selected->valid(), "masked walkways must remain valid");
+    require(
+        selected->cells[crossed->walkwayCells.front()] == SurfaceKind::Preserve
+            && selected->cells[crossed->walkwayCells.back()] == SurfaceKind::Preserve,
+        "walkway touched a masked or protected cell"
+    );
+}
+
 struct Tally { size_t cells = 0, grass = 0, dirt = 0, rock = 0, shore = 0, lake = 0, river = 0; std::array<size_t, 5> shoreAt {}; };
 
 Tally structure(const SurfaceConfig& config, const SurfaceGrid& grid) {
@@ -923,6 +957,7 @@ void sandIslands() {
 int main() {
 	try {
 		emptyRiverRoutes(); sandIslands(); buildingLayout(200, 4); parametersAndLimits(); deterministicAndMaskIndependent(); transitionBand();
+		learnedWalkways();
 		meanderingRivers(100, 24); meanderingRivers(250, 4); distributions(100, 24); distributions(250, 6); distributions(500, 3);
 		allocationFailures(makeConfig(24, 3), false);
 		auto structures = makeConfig(100, 1);

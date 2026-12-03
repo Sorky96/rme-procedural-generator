@@ -757,7 +757,7 @@ std::expected<LearningSample, std::string> inspectLearningSample(
     const SemanticMap& map, std::span<const KeyMapEntry> mapping, std::span<const GroundDoodadItems> doodadItems, bool permission,
     std::stop_token stop, std::span<const GroundOverlayItems> overlayItems, std::span<const GroundDoodadItems> wallBrushes,
     std::span<const PlacedStack> placedStacks, std::span<const GroundDoodadItems> carpetItems, std::span<const uint16_t> groundItems,
-    GroundDecorObservations groundDecor
+    GroundDecorObservations groundDecor, std::span<const uint16_t> walkwayKeys
 )
 try {
     if (!permission) return std::unexpected("Confirm your right to use this map before analysis.");
@@ -803,6 +803,31 @@ try {
                 sample.recognized, sample.present - sample.recognized, sample.present, top.empty() ? "-" : top
             )
         );
+    }
+    std::string_view walkwayBrush;
+    uint64_t walkwayTiles = 0;
+    for (const uint16_t index : walkwayKeys) {
+        if (index >= map.groundKeys().size()) {
+            continue;
+        }
+        const std::string_view key = map.groundKeys()[index];
+        if (!key.starts_with("item ") || key.size() == 5 || key.ends_with(" (unpassable)")) {
+            continue;
+        }
+        const auto entry = std::ranges::find(mapping, key, &KeyMapEntry::key);
+        if (entry != mapping.end() && entry->kind != StyleKind::Unmapped) {
+            continue;
+        }
+        const auto tiles = summary.groundKeyStats[index].tiles;
+        const auto brush = key.substr(5);
+        if (tiles > walkwayTiles || (tiles == walkwayTiles && brush < walkwayBrush)) {
+            walkwayTiles = tiles;
+            walkwayBrush = brush;
+        }
+    }
+    if (walkwayTiles) {
+        const auto share = permilleOf(walkwayTiles, sample.recognized + walkwayTiles);
+        sample.walkway = StyleMix {std::string(walkwayBrush), std::max(1u, share)};
     }
     std::vector<KeyTiles> keys;
     for (size_t i = 0; i < map.groundKeys().size(); ++i) {
@@ -1107,6 +1132,7 @@ std::expected<StyleProfile, std::string> fitLearningSample(const LearningSample&
         profile.carpet = sample.carpet;
     }
     profile.structures = sample.structures;
+    profile.walkway = sample.walkway;
     profile.rockOutlinePermille = sample.rockOutlinePermille;
     profile.unreachedRockPermille = sample.unreachedRockPermille;
     profile.unreachedWalkPermille = sample.unreachedWalkPermille;
@@ -1222,6 +1248,14 @@ std::expected<LearningSample, std::string> mergeLearningSamples(std::span<const 
         }
     }
     const auto mean = [&](auto get) { return uint32_t(weightedMean(samples, total, get)); };
+    const auto walkways = combine<std::string>(samples, total, 1, [](const LearningSample& s, auto add) {
+        if (s.walkway) {
+            add(s.walkway->brush, s.walkway->permille, 0);
+        }
+    });
+    if (!walkways.empty()) {
+        out.walkway = StyleMix {walkways.front().key, uint32_t(walkways.front().rate)};
+    }
     for (size_t k = 0; k < naturalKindCount; ++k)
         out.palette[k] = heaviestName(samples, [k](const LearningSample& s) -> const std::string& { return s.palette[k]; });
     for (size_t k = 0; k < naturalKindCount; ++k) {
