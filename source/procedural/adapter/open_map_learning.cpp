@@ -191,6 +191,58 @@ bool learnFootprints(Exemplar& sample)
             }
         }
     }
+    // Small built structures (a stone bridge: its deck and the railings beside it) are placed whole. A cell is built when
+    // its ground is no natural class nor walkway, or when it holds a wall-like item; 8-connected built cells form one
+    // structure, kept only up to maxStructureCells so a town floor stays ordinary terrain.
+    constexpr size_t maxStructureCells = 128;
+    const auto built = [&](uint32_t i) {
+        if (!sample.cells[i]) {
+            return false;
+        }
+        const auto& ground = groundOf(i);
+        if (!ground.walkway && !mountain(ground) && ground.naturalClass == 255) {
+            return true;
+        }
+        return std::ranges::any_of(labelOf(i).items, [](uint16_t id) {
+            const auto definition = g_item_definitions.get(id);
+            return id && definition.hasFlag(ItemFlag::Unpassable) && namedAsWall(definition.name());
+        });
+    };
+    std::vector<uint32_t> structure(sample.cells.size());
+    std::iota(structure.begin(), structure.end(), 0);
+    const auto structureRoot = [&](uint32_t i) {
+        while (structure[i] != i) {
+            i = structure[i] = structure[structure[i]];
+        }
+        return i;
+    };
+    std::vector<uint8_t> isBuilt(sample.cells.size());
+    for (uint32_t i = 0; i < sample.cells.size(); ++i) {
+        isBuilt[i] = built(i);
+    }
+    for (uint32_t i = 0; i < sample.cells.size(); ++i) {
+        if (!isBuilt[i]) {
+            continue;
+        }
+        for (const auto [dx, dy] : {std::pair {1, 0}, std::pair {-1, 1}, std::pair {0, 1}, std::pair {1, 1}}) {
+            const int nx = int(i % width) + dx, ny = int(i / width) + dy;
+            if (nx < 0 || nx >= int(width) || ny >= int(height) || !isBuilt[uint32_t(ny) * width + nx]) {
+                continue;
+            }
+            const auto first = structureRoot(i), second = structureRoot(uint32_t(ny) * width + nx);
+            structure[std::max(first, second)] = std::min(first, second);
+        }
+    }
+    std::vector<uint32_t> structureSize(sample.cells.size());
+    for (uint32_t i = 0; i < sample.cells.size(); ++i) {
+        structureSize[structureRoot(i)] += isBuilt[i];
+    }
+    for (uint32_t i = 0; i < sample.cells.size(); ++i) {
+        const auto top = structureRoot(i);
+        if (isBuilt[i] && top != i && structureSize[top] <= maxStructureCells) {
+            join(i, top);
+        }
+    }
     if (std::ranges::any_of(member, [](uint8_t value) { return value != 0; })) {
         sample.groups.resize(sample.cells.size());
         for (uint32_t i = 0; i < sample.cells.size(); ++i) {
@@ -300,11 +352,20 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
                                                                                                                                 : missing);
                         }
                     }
+                    // Borders beside a tile without ground edge the drawn area, not the terrain; the output never has such a
+                    // neighbour, so they are not learned.
+                    bool besideVoid = false;
+                    for (int dy = -1; dy <= 1 && !besideVoid; ++dy) {
+                        for (int dx = -1; dx <= 1 && !besideVoid; ++dx) {
+                            const auto* around = source.getTile(x + dx, b.y0 + row + dy, b.z);
+                            besideVoid = (dx || dy) && (!around || !around->ground);
+                        }
+                    }
                     ExemplarStack stack {};
                     size_t n = 0;
                     bool stackBlocking = false, manualBorder = false;
                     for (const auto& item : tile->items) {
-                        if (!exampleItemPlaceable(*item, false)) {
+                        if (!exampleItemPlaceable(*item, false) || (besideVoid && item->isBorder())) {
                             continue;
                         }
                         if (item->isBorder() && automatic) {
