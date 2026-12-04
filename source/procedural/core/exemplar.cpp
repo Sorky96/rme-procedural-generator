@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <tuple>
 #include <unordered_set>
@@ -502,14 +503,16 @@ namespace rme::procedural {
         }
 
         constexpr int patchSide = 12;
-        constexpr int overlap = 3;
+        constexpr int overlap = 5;
         constexpr int windowSide = patchSide + 2 * overlap;
-        constexpr int trials = 12;
+        constexpr int trials = 24;
         // Start with a valid canvas. Each overlapping proposal is cut back wherever its
         // boundary disagrees with the canvas. A forced removal can move the cut inland.
         using Selection = std::array<uint8_t, windowSide * windowSide>;
         const auto windowOrigin
-            = [](int anchor, int length) { return std::clamp(anchor - windowSide / 2, 0, std::max(0, length - windowSide)); };
+            = [](int anchor, int length, int extent) { return std::clamp(anchor - extent / 2, 0, std::max(0, length - extent)); };
+        // One-based source coordinates distinguish a quilted cell from the initial canvas.
+        std::vector<uint32_t> provenance(size_t(count), 0);
         std::vector<int> delta(stride);
         std::vector<uint16_t> touched;
         touched.reserve(windowSide * windowSide * 2);
@@ -529,7 +532,7 @@ namespace rme::procedural {
                 int64_t bestScore = 0;
                 for (int trial = 0; trial < trials; ++trial) {
                     const auto anchor = occupied[mix(random + trial) % occupied.size()];
-                    const int sx = windowOrigin(anchor % sw, sw), sy = windowOrigin(anchor / sw, sh);
+                    const int sx = windowOrigin(anchor % sw, sw, pw), sy = windowOrigin(anchor / sw, sh, ph);
                     const auto src = [&](int x, int y) { return size_t(sy + y) * sw + sx + x; };
                     const auto inside = [&](int x, int y) { return x >= 0 && x < pw && y >= 0 && y < ph; };
                     Selection selected {};
@@ -629,14 +632,21 @@ namespace rme::procedural {
                             ++delta[ground];
                             touched.push_back(old);
                             touched.push_back(ground);
-                            score += (x + left >= bx && x + left < bx + patchSide && y + top >= by && y + top < by + patchSide) ? 4 : 1;
-                            // Among legal cuts, prefer those that agree with the
-                            // existing canvas in the overlapping part of the window.
+                            score += provenance[dest(x, y)] ? 1 : 5;
+                            // Cutting through a uniform area invents a terrain edge.
+                            // Score the entire cut, including the perimeter of the window.
                             for (const auto [dx, dy] : offsets) {
                                 const int nx = x + dx, ny = y + dy;
-                                if (inside(nx, ny) && !selected[ny * windowSide + nx] && sx + nx < int(sw) && sy + ny < int(sh)) {
-                                    const auto previous = result.grounds[dest(nx, ny)];
-                                    score -= previous && previous != source[src(nx, ny)];
+                                if ((inside(nx, ny) && selected[ny * windowSide + nx]) || left + nx < 0 || top + ny < 0
+                                    || left + nx >= int(width) || top + ny >= int(height)) {
+                                    continue;
+                                }
+                                const auto previous = result.grounds[dest(nx, ny)];
+                                const auto expected = sx + nx >= 0 && sx + nx < int(sw) && sy + ny >= 0 && sy + ny < int(sh)
+                                    ? source[size_t(sy + ny) * sw + sx + nx]
+                                    : 0;
+                                if (previous && previous != expected) {
+                                    score -= previous != ground && (!expected || expected == ground) ? 6 : 2;
                                 }
                             }
                         }
@@ -669,6 +679,7 @@ namespace rme::procedural {
                         ++placedCounts[source[i]];
                         result.labels[j] = sample.cells[i];
                         result.atomic[j] = groupOf(i) != 0;
+                        provenance[j] = uint32_t(i + 1);
                     }
                 }
                 for (int y = 0; y < ph; ++y) {
@@ -680,6 +691,157 @@ namespace rme::procedural {
                         for (const auto shore : landings.at(uint32_t(i + 1))) {
                             result.atomic[dest(int(shore % sw) - bestSx, int(shore / sw) - bestSy)] = 1;
                         }
+                    }
+                }
+            }
+        }
+
+        // Continue the sampled neighbourhood into holes left by rejected cuts. Grow
+        // from quilted cells so the first decision in a hole has actual seam context.
+        std::vector<uint32_t> pending;
+        const auto neighbour = [](size_t i, int dx, int dy, uint32_t w, uint32_t h) -> std::optional<size_t> {
+            const int x = int(i % w) + dx, y = int(i / w) + dy;
+            if (x < 0 || y < 0 || x >= int(w) || y >= int(h)) {
+                return std::nullopt;
+            }
+            return size_t(y) * w + x;
+        };
+        constexpr uint32_t queued = std::numeric_limits<uint32_t>::max();
+        const auto enqueue = [&](size_t i) {
+            if (result.grounds[i] && !provenance[i]) {
+                provenance[i] = queued;
+                pending.push_back(uint32_t(i));
+            }
+        };
+        for (size_t i = 0; i < provenance.size(); ++i) {
+            if (i % 4096 == 0 && stop.stop_requested()) {
+                return std::unexpected(ExampleError::Cancelled);
+            }
+            if (provenance[i] && provenance[i] != queued) {
+                for (const auto [dx, dy] : offsets) {
+                    if (const auto next = neighbour(i, dx, dy, width, height)) {
+                        enqueue(*next);
+                    }
+                }
+            }
+        }
+        for (size_t head = 0; head < pending.size(); ++head) {
+            if (head % 4096 == 0 && stop.stop_requested()) {
+                return std::unexpected(ExampleError::Cancelled);
+            }
+            const auto i = pending[head];
+            const auto random = at(seed, x0 + i % width, y0 + i / width, z);
+            std::array<uint16_t, 4> adjacent {};
+            std::array<uint16_t, 9> context {};
+            std::array<uint32_t, 9> continuations {};
+            bool besideBorder = false;
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const auto next = neighbour(i, dx, dy, width, height);
+                    if ((!dx && !dy) || !next) {
+                        continue;
+                    }
+                    besideBorder |= manualBorder(result.labels[*next]);
+                    const auto from = provenance[*next];
+                    if (from && from != queued) {
+                        const auto slot = (dy + 1) * 3 + dx + 1;
+                        context[slot] = result.grounds[*next];
+                        if (const auto continuation = neighbour(from - 1, -dx, -dy, sw, sh)) {
+                            continuations[slot] = uint32_t(*continuation + 1);
+                        }
+                    }
+                }
+            }
+            for (unsigned direction = 0; direction < offsets.size(); ++direction) {
+                const auto [dx, dy] = offsets[direction];
+                if (const auto next = neighbour(i, dx, dy, width, height)) {
+                    adjacent[direction] = result.grounds[*next];
+                    enqueue(*next);
+                }
+            }
+
+            const auto old = result.grounds[i];
+            int bestScore = 0;
+            uint32_t best = 0;
+            const auto consider = [&](uint32_t candidate) {
+                if (!candidate) {
+                    return;
+                }
+                const auto from = candidate - 1;
+                const auto ground = source[from];
+                if (!ground || groupOf(from) || walkway(from) || (besideBorder && ground != old)) {
+                    return;
+                }
+                for (unsigned direction = 0; direction < adjacent.size(); ++direction) {
+                    if (!allowed(ground, adjacent[direction], direction)) {
+                        return;
+                    }
+                }
+                int score = 1;
+                for (int slot = 0; slot < int(context.size()); ++slot) {
+                    if (context[slot]) {
+                        if (const auto next = neighbour(from, slot % 3 - 1, slot / 3 - 1, sw, sh)) {
+                            score += source[*next] == context[slot] ? 3 : -1;
+                        }
+                    }
+                }
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = candidate;
+                }
+            };
+            for (size_t n = 0; n < continuations.size(); ++n) {
+                consider(continuations[(random + n) % continuations.size()]);
+            }
+            for (unsigned n = 0; n < 16; ++n) {
+                consider(occupied[mix(random + n) % occupied.size()] + 1);
+            }
+            if (best) {
+                provenance[i] = best;
+                result.grounds[i] = source[best - 1];
+                result.labels[i] = baseLabel[result.grounds[i]];
+            }
+        }
+        if (hasManualBorders && sw >= 3 && sh >= 3 && width >= 3 && height >= 3) {
+            // A legal ground cut can expose a bare edge that was inland in its
+            // source patch. Restore a learned border only for a complete match
+            // of the surrounding terrain, and keep the existing scenery intact.
+            const auto neighbourhood = [](std::span<const uint16_t> grounds, size_t i, size_t row) {
+                return std::array {grounds[i - row - 1], grounds[i - row],     grounds[i - row + 1], grounds[i - 1],      grounds[i],
+                                   grounds[i + 1],       grounds[i + row - 1], grounds[i + row],     grounds[i + row + 1]};
+            };
+            using Stencil = std::array<uint16_t, 9>;
+            std::vector<std::pair<Stencil, uint16_t>> borders;
+            for (const auto i : occupied) {
+                if (!groupOf(i) && manualBorder(sample.cells[i]) && i % sw && i % sw + 1 < sw && i >= sw && i + sw < source.size()) {
+                    const auto stencil = neighbourhood(source, i, sw);
+                    if (std::ranges::find(stencil, 0) == stencil.end()
+                        && !std::ranges::all_of(stencil, [&](auto ground) { return ground == source[i]; })) {
+                        borders.emplace_back(stencil, sample.cells[i]);
+                    }
+                }
+            }
+            std::ranges::sort(borders);
+            for (uint32_t y = 1; y + 1 < height && !borders.empty(); ++y) {
+                if (stop.stop_requested()) {
+                    return std::unexpected(ExampleError::Cancelled);
+                }
+                for (uint32_t x = 1; x + 1 < width; ++x) {
+                    const auto i = size_t(y) * width + x;
+                    if (!result.grounds[i] || result.atomic[i] || result.labels[i] != baseLabel[result.grounds[i]]) {
+                        continue;
+                    }
+                    const auto from = provenance[i] - 1;
+                    const auto stencil = neighbourhood(result.grounds, i, width);
+                    if (std::ranges::all_of(stencil, [&](auto ground) { return ground == result.grounds[i]; })
+                        || (from < source.size() && sample.cells[from] == result.labels[i] && from % sw && from % sw + 1 < sw && from >= sw
+                            && from + sw < source.size() && neighbourhood(source, from, sw) == stencil)) {
+                        continue;
+                    }
+                    const auto matches = std::ranges::equal_range(borders, stencil, {}, &std::pair<Stencil, uint16_t>::first);
+                    if (!matches.empty()) {
+                        const auto random = at(seed, x0 + x, y0 + y, z);
+                        result.labels[i] = matches[random % matches.size()].second;
                     }
                 }
             }
@@ -731,6 +893,7 @@ namespace rme::procedural {
     {
         const uint64_t grounds = sample.grounds.size() + 1;
         const auto adjacency = grounds <= 1024 ? 2 * grounds * grounds : 128 * sample.cells.size();
-        return 64 * (cells + sample.cells.size()) + adjacency + 65536;
+        const auto seamStencils = std::ranges::any_of(sample.labels, &ExemplarLabel::manualBorder) ? 40 * sample.cells.size() : 0;
+        return 72 * cells + 64 * sample.cells.size() + adjacency + seamStencils + 65536;
     }
 } // namespace rme::procedural
