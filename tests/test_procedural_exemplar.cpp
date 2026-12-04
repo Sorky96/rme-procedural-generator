@@ -248,6 +248,49 @@ namespace {
         }
     }
 
+    // A massif larger than the quilting window, as learning now records it: loose mountain cells
+    // and a rim of manual border stacks, with no footprint group tying them together.
+    void massifs()
+    {
+        constexpr uint32_t side = 96, lo = 28, hi = 68;
+        Exemplar sample {
+            side,
+            side,
+            {{"grass", 100, true, uint8_t(StyleKind::Grass)}, {"mountain", 101, true, uint8_t(StyleKind::Rock), false, true}},
+            {{1}, {2}, {1, {300}, false, true}},
+            std::vector<uint16_t>(side * side, 1)
+        };
+        for (uint32_t y = lo - 1; y <= hi; ++y) {
+            for (uint32_t x = lo - 1; x <= hi; ++x) {
+                const bool inside = x >= lo && x < hi && y >= lo && y < hi;
+                sample.cells[y * side + x] = inside ? 2 : 3;
+            }
+        }
+        const GenerationRegion region {1000, 1000, 7, 128, 128};
+        const auto sourceShare = double(std::ranges::count(sample.cells, 2)) / sample.cells.size();
+        for (const auto seed : {17, 1729, 2026}) {
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            const auto placed = double(std::ranges::count(grid.grounds, 2)) / grid.grounds.size();
+            require(placed > sourceShare / 2, "a massif larger than the quilting window was not placed");
+            const int width = int(region.width), height = int(region.height);
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    if (grid.labels[y * width + x] != 3) {
+                        continue;
+                    }
+                    bool besideMountain = false;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const int nx = x + dx, ny = y + dy;
+                            besideMountain |= nx >= 0 && ny >= 0 && nx < width && ny < height && grid.grounds[ny * width + nx] == 2;
+                        }
+                    }
+                    require(besideMountain || x == 0 || y == 0 || x + 1 == width || y + 1 == height, "mountain rim stack left its mountain");
+                }
+            }
+        }
+    }
+
     void lakeFragments()
     {
         const GenerationRegion region {1000, 1000, 7, 48, 40};
@@ -329,6 +372,7 @@ try {
     synthesis(sample);
     geometry();
     seamStacks();
+    massifs();
     lakeFragments();
     repair();
     return 0;
