@@ -359,7 +359,42 @@ def _ratio(count, total):
     return count / total if total else None
 
 
-def metrics(tiles, grounds, region, assets, rules, seam_length):
+def shore_metrics(ground_names, region, water_names, seam_length):
+    water_mask = {point: name in water_names for point, name in ground_names.items() if region.contains(point)}
+    _, runs = terrain_edges(water_mask, region, seam_length)
+    water = {point for point, wet in water_mask.items() if wet}
+    water_cells = len(water)
+
+    def adjacent(point):
+        x, y = point
+        return (x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)
+
+    spurs = notches = 0
+    for point, wet in water_mask.items():
+        neighbours = [water_mask.get(other) for other in adjacent(point)]
+        if None not in neighbours and neighbours.count(wet) <= 1:
+            spurs += wet
+            notches += not wet
+    small_pools = 0
+    while water:
+        component = [water.pop()]
+        enclosed = True
+        for point in component:
+            for other in adjacent(point):
+                if other in water:
+                    water.remove(other)
+                    component.append(other)
+                enclosed &= other in water_mask
+        small_pools += enclosed and len(component) <= 4
+    edges = runs["boundary_edges"]
+    return {
+        "water_cells": water_cells, "edges": edges, "edges_per_water_cell": _ratio(edges, water_cells),
+        "spurs": spurs, "notches": notches, "tips_per_100_edges": _ratio(100 * (spurs + notches), edges),
+        "small_enclosed_pools": small_pools, "straight_runs": runs,
+    }
+
+
+def metrics(tiles, grounds, region, assets, rules, seam_length, water_names=()):
     ground_counts, decorated = Counter(), Counter()
     ground_ids = defaultdict(Counter)
     item_ids, decor_ids = set(), set()
@@ -383,7 +418,7 @@ def metrics(tiles, grounds, region, assets, rules, seam_length):
     grounded = sum(ground_counts.values())
     cells = region.width * region.height
     adjacency, seams = terrain_edges(ground_names, region, seam_length)
-    return {
+    result = {
         "region": vars(region), "cells": cells, "tiles_present": occupied,
         "cells_without_ground": cells - grounded, "present_tiles_without_ground": occupied - grounded,
         "ground": {
@@ -402,6 +437,9 @@ def metrics(tiles, grounds, region, assets, rules, seam_length):
         "adjacency": adjacency, "straight_seams": seams,
         "footprints": footprint_metrics(tiles, grounds, region, assets, rules),
     }
+    if water_names:
+        result["shore"] = shore_metrics(ground_names, region, water_names, seam_length)
+    return result
 
 
 def _percent(share):
@@ -436,6 +474,14 @@ def text_report(report):
         seams = data["straight_seams"]
         lines.append(f"  Straight seams  {_percent(seams['score'])} ({seams['long_edges']}/{seams['boundary_edges']} "
                      f"edges in runs of {seams['minimum_run']} or more, longest {seams['longest_run']})")
+        if "shore" in data:
+            shore = data["shore"]
+            lines.append(f"  Shore  {shore['edges']} edges / {shore['water_cells']} water cells "
+                         f"({_percent(shore['edges_per_water_cell'])}), {shore['spurs']} water tips, "
+                         f"{shore['notches']} land tips, {shore['small_enclosed_pools']} small pools")
+            runs = shore["straight_runs"]
+            lines.append(f"  Straight shore  {_percent(runs['score'])} of edges in runs of "
+                         f"{runs['minimum_run']} or more (longest {runs['longest_run']})")
         footprints = data["footprints"]
         lines.append(f"  Partial footprints  {footprints['partial']}/{footprints['checked']} "
                      f"({_percent(footprints['share'])}, {len(footprints['by_item_id'])} source rules)")
@@ -475,6 +521,8 @@ def build_parser():
     parser.add_argument("--seed", type=int, default=1729, help="Window sampling seed")
     parser.add_argument("--tile-pixels", type=int, default=16, choices=(4, 8, 16, 32))
     parser.add_argument("--seam-length", type=int, default=8)
+    parser.add_argument("--water-ground", action="append", default=[], metavar="NAME",
+                        help="Ground name to include in the shore mask. Repeat for multiple water grounds.")
     parser.add_argument("--footprint-min-examples", type=int, default=2)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.set_defaults(extended=None, improved_animations=None, frame_groups=None, transparency=None)
@@ -512,9 +560,10 @@ def compare(args):
             "asset_version": context.version_label, "warnings": context.warnings,
             "assets": {"dat": str(args.dat), "spr": str(args.spr), "otb": str(args.otb)},
         }
+        water_names = frozenset(args.water_ground)
         for label, tiles, ground_map, region, path, floor in zip(
                 ("source", "generated"), maps, grounds, regions, paths, floors):
-            report[label] = metrics(tiles, ground_map, region, assets, rules, args.seam_length)
+            report[label] = metrics(tiles, ground_map, region, assets, rules, args.seam_length, water_names)
             report[label].update(path=str(path), floor=floor)
         source_score, generated_score = (
             report[label]["straight_seams"]["score"] for label in ("source", "generated")

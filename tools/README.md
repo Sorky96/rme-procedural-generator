@@ -29,6 +29,11 @@ python tools/map_compare.py sample.otbm generated.otbm --dat C:/Users/Sorky/Down
 - Adjacency counts unordered east/south ground pairs once per edge. The seam
   score is the share of unlike-ground boundary edges in straight runs of the
   same ordered pair, at least `--seam-length` tiles long (default 8).
+- Repeat `--water-ground NAME` to measure a shore across one or more exact
+  ground names. The report counts wet-to-dry edges per water tile, straight
+  shoreline runs, wet tips and dry notches with at most one same-side
+  cardinal neighbour, and enclosed water components of up to four tiles.
+  Edges beside void or outside the measurement bounds are excluded.
 - A footprint rule requires the same companion item at the same offset inside
   a large sprite's up-left rectangle at every observed source anchor of that
   ID. Anchors clipped by the measurement bounds are excluded. The default

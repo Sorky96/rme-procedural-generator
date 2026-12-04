@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from map_compare import Rect, Renderer, learn_footprints, metrics, render_sheet
+from map_compare import Rect, Renderer, learn_footprints, metrics, render_sheet, shore_metrics
 from otbm import MapItem, read_floor
 from tibia_data import ParseError, Thing
 
@@ -58,6 +58,21 @@ class FixtureAssets:
 
 
 class MapCompareTests(unittest.TestCase):
+    def test_shore_counts_only_known_wet_to_dry_edges(self):
+        grounds = {(x, y): "grass" for x in range(7) for y in range(6)}
+        for x in range(1, 5):
+            for y in range(1, 4):
+                grounds[x, y] = "water" if x < 3 else "shallows"
+        grounds[5, 2] = "water"
+        grounds[2, 1] = "grass"
+        del grounds[0, 3]
+        shore = shore_metrics(grounds, Rect(0, 0, 7, 6), {"water", "shallows"}, 4)
+        self.assertEqual(shore["water_cells"], 12)
+        self.assertEqual(shore["edges"], 17)
+        self.assertEqual(shore["spurs"], 2)
+        self.assertEqual(shore["notches"], 1)
+        self.assertEqual(shore["straight_runs"]["longest_run"], 4)
+
     def read(self, data, floor=7, has_subtype=None):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "fixture.otbm"
