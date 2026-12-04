@@ -1234,9 +1234,9 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
                     co_return std::unexpected(PreviewError::InvalidItem);
                 }
                 if (item->isBorder()) {
-                    // The border pass already placed brush-defined shoreline items
-                    // wherever the actual ground neighbourhood calls for them.
-                    if ((shoreBorders[id] && !plan.exampleAtomic[i])
+                    // The border pass already placed brush-defined shoreline items and the
+                    // mountain outline wherever the actual ground neighbourhood calls for them.
+                    if ((shoreBorders[id] && !plan.exampleAtomic[i]) || (plan.profile.rockOutline && item->isOptionalBorder())
                         || std::ranges::find(tile->items, id, &Item::getID) != tile->items.end()) {
                         continue;
                     }
