@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "procedural/core/exemplar.h"
+#include "procedural/core/style_profile.h"
 
 #include <algorithm>
 #include <charconv>
@@ -843,6 +844,110 @@ namespace rme::procedural {
                 provenance[i] = best;
                 result.grounds[i] = source[best - 1];
                 result.labels[i] = baseLabel[result.grounds[i]];
+            }
+        }
+        // A legal cut can strand a few cells of a lake against the canvas. Remove
+        // these fragments where the exemplar rarely uses small enclosed pools.
+        const auto water = [&](uint16_t ground) { return ground && sample.grounds[ground - 1].naturalClass == uint8_t(StyleKind::Water); };
+        constexpr size_t fragmentLimit = 4;
+        using Fragment = std::array<size_t, fragmentLimit>;
+        const auto enclosedFragment
+            = [&](std::span<const uint16_t> grounds, size_t i, uint32_t w, uint32_t h, Fragment& members) -> size_t {
+            members[0] = i;
+            size_t size = 1;
+            for (size_t head = 0; head < size; ++head) {
+                for (const auto [dx, dy] : offsets) {
+                    const auto next = neighbour(members[head], dx, dy, w, h);
+                    if (!next || !grounds[*next]) {
+                        return 0;
+                    }
+                    const auto found = std::span(members).first(size);
+                    if (water(grounds[*next]) && std::ranges::find(found, *next) == found.end()) {
+                        if (size == members.size()) {
+                            return 0;
+                        }
+                        members[size++] = *next;
+                    }
+                }
+            }
+            return size;
+        };
+        std::vector<uint32_t> fragmentCells(stride);
+        Fragment members {};
+        for (const auto i : occupied) {
+            if (water(source[i])) {
+                fragmentCells[source[i]] += enclosedFragment(source, i, sw, sh, members) != 0;
+            }
+        }
+        for (size_t i = 0; i < result.grounds.size(); ++i) {
+            if (i % 4096 == 0 && stop.stop_requested()) {
+                return std::unexpected(ExampleError::Cancelled);
+            }
+            const auto ground = result.grounds[i];
+            // Keep small pools when at least one in 256 cells of this ground belongs to one.
+            if (!water(ground) || 256 * fragmentCells[ground] >= sourceCounts[ground]) {
+                continue;
+            }
+            const auto fragment = std::span(members).first(enclosedFragment(result.grounds, i, width, height, members));
+            if (fragment.empty() || *std::ranges::min_element(fragment) != i) {
+                continue;
+            }
+            struct Edge {
+                uint16_t ground;
+                unsigned direction;
+            };
+            std::array<Edge, fragmentLimit * offsets.size()> edges;
+            size_t edgeCount = 0;
+            bool protectedStack = false;
+            bool copiedPool = true;
+            for (const auto cell : fragment) {
+                const auto from = provenance[cell];
+                copiedPool &= from && from != queued;
+                protectedStack |= result.atomic[cell] != 0;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const auto next = neighbour(cell, dx, dy, width, height);
+                        const auto original = from && from != queued ? neighbour(from - 1, dx, dy, sw, sh) : std::nullopt;
+                        if (next) {
+                            protectedStack |= manualBorder(result.labels[*next]);
+                            copiedPool &= original && result.grounds[*next] == source[*original];
+                        }
+                    }
+                }
+                for (unsigned direction = 0; direction < offsets.size(); ++direction) {
+                    const auto [dx, dy] = offsets[direction];
+                    const auto next = *neighbour(cell, dx, dy, width, height);
+                    const auto outside = result.grounds[next];
+                    if (!water(outside)) {
+                        edges[edgeCount++] = {outside, direction};
+                        protectedStack |= sample.grounds[outside - 1].walkway;
+                    }
+                }
+            }
+            if (protectedStack || copiedPool) {
+                continue;
+            }
+            const auto shore = std::span(edges).first(edgeCount);
+            uint16_t replacement = 0;
+            size_t bestCount = 0;
+            for (const auto& edge : shore) {
+                const auto candidate = edge.ground;
+                if (preserveContext[candidate] || !allowed(candidate, candidate, 0) || !allowed(candidate, candidate, 1)) {
+                    continue;
+                }
+                const auto votes = std::ranges::count(shore, candidate, &Edge::ground);
+                if (size_t(votes) > bestCount
+                    && std::ranges::all_of(shore, [&](const Edge& edge) { return allowed(candidate, edge.ground, edge.direction); })) {
+                    replacement = candidate;
+                    bestCount = votes;
+                }
+            }
+            if (replacement) {
+                for (const auto cell : fragment) {
+                    result.grounds[cell] = replacement;
+                    result.labels[cell] = baseLabel[replacement];
+                    provenance[cell] = 0;
+                }
             }
         }
         if (hasManualBorders && sw >= 3 && sh >= 3 && width >= 3 && height >= 3) {

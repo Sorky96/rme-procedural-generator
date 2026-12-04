@@ -248,6 +248,55 @@ namespace {
         }
     }
 
+    void lakeFragments()
+    {
+        const GenerationRegion region {1000, 1000, 7, 48, 40};
+        Exemplar sample {
+            uint16_t(region.width),
+            uint16_t(region.height),
+            {{"grass", 100, true, uint8_t(StyleKind::Grass)}, {"water", 101, true, uint8_t(StyleKind::Water), false, true}},
+            {{1}, {2}},
+            std::vector<uint16_t>(region.width * region.height, 1)
+        };
+        for (const auto [cx, cy, radius] : {std::array {8, 8, 4}, {24, 7, 5}, {40, 16, 5}, {13, 29, 6}, {34, 31, 4}}) {
+            for (int dy = -radius; dy <= radius; ++dy) {
+                for (int dx = std::abs(dy) - radius; dx <= radius - std::abs(dy); ++dx) {
+                    sample.cells[(cy + dy) * region.width + cx + dx] = 2;
+                }
+            }
+        }
+
+        for (const auto seed : {1729, 1730, 2026}) {
+            auto grounds = synthesizeExample(sample, region, seed).value().grounds;
+            require(std::ranges::count(grounds, 2) > 100, "lake synthesis drained the sample");
+            std::vector<size_t> pool;
+            for (size_t i = 0; i < grounds.size(); ++i) {
+                if (grounds[i] != 2) {
+                    continue;
+                }
+                pool.assign(1, i);
+                grounds[i] = 1;
+                bool enclosed = true;
+                for (size_t head = 0; head < pool.size(); ++head) {
+                    const auto cell = pool[head];
+                    const auto x = cell % region.width, y = cell / region.width;
+                    if (!x || x + 1 == region.width || !y || y + 1 == region.height) {
+                        enclosed = false;
+                    }
+                    for (const auto next :
+                         {x ? cell - 1 : cell, x + 1 < region.width ? cell + 1 : cell, y ? cell - region.width : cell,
+                          y + 1 < region.height ? cell + region.width : cell}) {
+                        if (grounds[next] == 2) {
+                            grounds[next] = 1;
+                            pool.push_back(next);
+                        }
+                    }
+                }
+                require(!enclosed || pool.size() > 4, "a quilt seam stranded a fragment of a lake");
+            }
+        }
+    }
+
     void repair()
     {
         LevelPlan plan {{0, 0, 7, 9, 3}, {{7, std::vector<uint8_t>(27, 1)}}};
@@ -270,6 +319,7 @@ try {
     synthesis(sample);
     geometry();
     seamStacks();
+    lakeFragments();
     repair();
     return 0;
 } catch (const std::exception& e) {
