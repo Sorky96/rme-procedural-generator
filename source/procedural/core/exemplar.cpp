@@ -335,6 +335,8 @@ namespace rme::procedural {
         const auto writable = [&](size_t i) { return (mask.empty() || mask[i]) && (protection.empty() || !protection[i]); };
         const auto pairKey
             = [](uint16_t first, uint16_t second, unsigned axis) { return (uint64_t(axis) << 32) | (uint64_t(first) << 16) | second; };
+        const auto manualBorder = [&](uint16_t label) { return label && sample.labels[label - 1].manualBorder; };
+        const bool hasManualBorders = std::ranges::any_of(sample.labels, &ExemplarLabel::manualBorder);
 
         std::vector<uint16_t> source(sample.cells.size()), baseLabel(sample.grounds.size() + 1);
         std::vector<uint32_t> occupied, sourceCounts(baseLabel.size()), placedCounts(baseLabel.size());
@@ -355,10 +357,17 @@ namespace rme::procedural {
         const size_t stride = baseLabel.size();
         std::vector<uint8_t> pairs(stride <= 1024 ? 2 * stride * stride : 0);
         std::unordered_set<uint64_t> sparsePairs;
+        std::vector<uint32_t> transitions(stride), retainedTransitions(stride);
         for (const auto i : occupied) {
             for (const auto [next, axis] :
                  {std::pair {i % sw + 1 < sw ? i + 1 : i, 0u}, std::pair {i + sw < source.size() ? i + sw : i, 1u}}) {
                 if (next != i && source[next]) {
+                    if (source[i] != source[next]) {
+                        for (const auto cell : {i, next}) {
+                            ++transitions[source[cell]];
+                            retainedTransitions[source[cell]] += manualBorder(sample.cells[cell]);
+                        }
+                    }
                     if (pairs.empty()) {
                         sparsePairs.insert(pairKey(source[i], source[next], axis));
                     } else {
@@ -367,6 +376,25 @@ namespace rme::procedural {
                 }
             }
         }
+        std::vector<uint8_t> preserveContext(stride);
+        for (size_t ground = 1; ground < stride; ++ground) {
+            // Raw ground graphics can encode their own edges. For brush grounds,
+            // defer to auto-borders unless the sample usually carries a manual stack.
+            preserveContext[ground]
+                = !sample.grounds[ground - 1].brush || (transitions[ground] && 4 * retainedTransitions[ground] >= 3 * transitions[ground]);
+        }
+        const auto groundAt = [&](int px, int py) {
+            return px >= 0 && px < int(sw) && py >= 0 && py < int(sh) ? source[size_t(py) * sw + px] : uint16_t(0);
+        };
+        const auto fitsTransition = [&](uint16_t ground, uint16_t expected, uint16_t actual) {
+            if (expected == actual) {
+                return true;
+            }
+            // A raw tile can keep its edge when the adjacent brush regenerates its own transition.
+            const auto& terrain = sample.grounds[ground - 1];
+            return !terrain.brush && !terrain.walkway && expected && expected != ground && !preserveContext[expected]
+                && !preserveContext[actual];
+        };
         const auto allowed = [&](uint16_t first, uint16_t second, unsigned direction) {
             if (!first || !second) {
                 return true; // outside the write mask
@@ -380,8 +408,6 @@ namespace rme::procedural {
         };
         const auto groupOf = [&](size_t i) { return sample.groups.empty() ? 0u : sample.groups[i]; };
         const auto walkway = [&](size_t i) { return sample.grounds[source[i] - 1].walkway; };
-        const auto manualBorder = [&](uint16_t label) { return label && sample.labels[label - 1].manualBorder; };
-        const bool hasManualBorders = std::ranges::any_of(sample.labels, &ExemplarLabel::manualBorder);
         const auto passable = [&](size_t i) {
             return source[i] && !sample.grounds[source[i] - 1].blocking && !sample.labels[sample.cells[i] - 1].blocking;
         };
@@ -565,10 +591,25 @@ namespace rme::procedural {
                                         || left + nx >= int(width) || top + ny >= int(height)) {
                                         continue;
                                     }
-                                    if (!allowed(source[i], result.grounds[dest(nx, ny)], direction)) {
+                                    const auto outside = dest(nx, ny);
+                                    const auto previous = result.grounds[outside];
+                                    if (!allowed(source[i], previous, direction)) {
                                         cell = 0;
                                         changed = true;
                                         break;
+                                    }
+                                    if (previous && previous != source[i] && (preserveContext[source[i]] || preserveContext[previous])) {
+                                        // A ground pair observed elsewhere does not make this stack a transition.
+                                        const auto from = provenance[outside];
+                                        if ((preserveContext[source[i]] && !fitsTransition(source[i], groundAt(sx + nx, sy + ny), previous))
+                                            || (preserveContext[previous] && from
+                                                && !fitsTransition(
+                                                    previous, groundAt(int((from - 1) % sw) - dx, int((from - 1) / sw) - dy), source[i]
+                                                ))) {
+                                            cell = 0;
+                                            changed = true;
+                                            break;
+                                        }
                                     }
                                 }
                                 if (cell && hasManualBorders) {
@@ -696,8 +737,8 @@ namespace rme::procedural {
             }
         }
 
-        // Continue the sampled neighbourhood into holes left by rejected cuts. Grow
-        // from quilted cells so the first decision in a hole has actual seam context.
+        // Continue the sampled neighbourhood into holes left by rejected cuts.
+        // With learned borders, keep the canvas grounds fixed and resolve their stacks below.
         std::vector<uint32_t> pending;
         const auto neighbour = [](size_t i, int dx, int dy, uint32_t w, uint32_t h) -> std::optional<size_t> {
             const int x = int(i % w) + dx, y = int(i / w) + dy;
@@ -713,7 +754,7 @@ namespace rme::procedural {
                 pending.push_back(uint32_t(i));
             }
         };
-        for (size_t i = 0; i < provenance.size(); ++i) {
+        for (size_t i = 0; !hasManualBorders && i < provenance.size(); ++i) {
             if (i % 4096 == 0 && stop.stop_requested()) {
                 return std::unexpected(ExampleError::Cancelled);
             }
@@ -734,14 +775,12 @@ namespace rme::procedural {
             std::array<uint16_t, 4> adjacent {};
             std::array<uint16_t, 9> context {};
             std::array<uint32_t, 9> continuations {};
-            bool besideBorder = false;
             for (int dy = -1; dy <= 1; ++dy) {
                 for (int dx = -1; dx <= 1; ++dx) {
                     const auto next = neighbour(i, dx, dy, width, height);
                     if ((!dx && !dy) || !next) {
                         continue;
                     }
-                    besideBorder |= manualBorder(result.labels[*next]);
                     const auto from = provenance[*next];
                     if (from && from != queued) {
                         const auto slot = (dy + 1) * 3 + dx + 1;
@@ -760,7 +799,6 @@ namespace rme::procedural {
                 }
             }
 
-            const auto old = result.grounds[i];
             int bestScore = 0;
             uint32_t best = 0;
             const auto consider = [&](uint32_t candidate) {
@@ -769,7 +807,12 @@ namespace rme::procedural {
                 }
                 const auto from = candidate - 1;
                 const auto ground = source[from];
-                if (!ground || groupOf(from) || walkway(from) || (besideBorder && ground != old)) {
+                if (!ground || groupOf(from) || walkway(from)) {
+                    return;
+                }
+                if (ground != result.grounds[i]
+                    && (preserveContext[ground] || preserveContext[result.grounds[i]]
+                        || std::ranges::any_of(adjacent, [&](auto next) { return preserveContext[next]; }))) {
                     return;
                 }
                 for (unsigned direction = 0; direction < adjacent.size(); ++direction) {
@@ -803,45 +846,52 @@ namespace rme::procedural {
             }
         }
         if (hasManualBorders && sw >= 3 && sh >= 3 && width >= 3 && height >= 3) {
-            // A legal ground cut can expose a bare edge that was inland in its
-            // source patch. Restore a learned border only for a complete match
-            // of the surrounding terrain, and keep the existing scenery intact.
+            // Fill the canvas from matching neighbourhoods and repair bare edges
+            // on quilted cells whose original neighbourhood changed.
             const auto neighbourhood = [](std::span<const uint16_t> grounds, size_t i, size_t row) {
                 return std::array {grounds[i - row - 1], grounds[i - row],     grounds[i - row + 1], grounds[i - 1],      grounds[i],
                                    grounds[i + 1],       grounds[i + row - 1], grounds[i + row],     grounds[i + row + 1]};
             };
             using Stencil = std::array<uint16_t, 9>;
-            std::vector<std::pair<Stencil, uint16_t>> borders;
+            using Stack = std::tuple<Stencil, bool, uint16_t>;
+            std::vector<Stack> stacks;
+            stacks.reserve(occupied.size());
             for (const auto i : occupied) {
-                if (!groupOf(i) && manualBorder(sample.cells[i]) && i % sw && i % sw + 1 < sw && i >= sw && i + sw < source.size()) {
+                if (!groupOf(i) && i % sw && i % sw + 1 < sw && i >= sw && i + sw < source.size()) {
                     const auto stencil = neighbourhood(source, i, sw);
-                    if (std::ranges::find(stencil, 0) == stencil.end()
-                        && !std::ranges::all_of(stencil, [&](auto ground) { return ground == source[i]; })) {
-                        borders.emplace_back(stencil, sample.cells[i]);
+                    if (std::ranges::find(stencil, 0) == stencil.end()) {
+                        stacks.emplace_back(stencil, !manualBorder(sample.cells[i]), sample.cells[i]);
                     }
                 }
             }
-            std::ranges::sort(borders);
-            for (uint32_t y = 1; y + 1 < height && !borders.empty(); ++y) {
+            std::ranges::sort(stacks);
+            for (uint32_t y = 1; y + 1 < height && !stacks.empty(); ++y) {
                 if (stop.stop_requested()) {
                     return std::unexpected(ExampleError::Cancelled);
                 }
                 for (uint32_t x = 1; x + 1 < width; ++x) {
                     const auto i = size_t(y) * width + x;
-                    if (!result.grounds[i] || result.atomic[i] || result.labels[i] != baseLabel[result.grounds[i]]) {
+                    const auto ground = result.grounds[i];
+                    if (!ground || result.atomic[i] || (provenance[i] && result.labels[i] != baseLabel[ground])) {
                         continue;
                     }
-                    const auto from = provenance[i] - 1;
                     const auto stencil = neighbourhood(result.grounds, i, width);
-                    if (std::ranges::all_of(stencil, [&](auto ground) { return ground == result.grounds[i]; })
-                        || (from < source.size() && sample.cells[from] == result.labels[i] && from % sw && from % sw + 1 < sw && from >= sw
-                            && from + sw < source.size() && neighbourhood(source, from, sw) == stencil)) {
+                    const auto from = provenance[i] - 1;
+                    if (provenance[i]
+                        && (std::ranges::all_of(stencil, [&](auto next) { return next == ground; })
+                            || (from % sw && from % sw + 1 < sw && from >= sw && from + sw < source.size()
+                                && neighbourhood(source, from, sw) == stencil))) {
                         continue;
                     }
-                    const auto matches = std::ranges::equal_range(borders, stencil, {}, &std::pair<Stencil, uint16_t>::first);
-                    if (!matches.empty()) {
+                    const auto matches = std::ranges::equal_range(stacks, stencil, {}, [](const Stack& stack) -> const Stencil& {
+                        return std::get<0>(stack);
+                    });
+                    const auto end = provenance[i]
+                        ? std::ranges::partition_point(matches, [](const Stack& stack) { return !std::get<1>(stack); })
+                        : matches.end();
+                    if (end != matches.begin()) {
                         const auto random = at(seed, x0 + x, y0 + y, z);
-                        result.labels[i] = matches[random % matches.size()].second;
+                        result.labels[i] = std::get<2>(matches.begin()[random % (end - matches.begin())]);
                     }
                 }
             }

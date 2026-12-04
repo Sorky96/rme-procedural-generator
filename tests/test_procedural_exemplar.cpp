@@ -211,6 +211,43 @@ namespace {
         }
     }
 
+    void seamStacks()
+    {
+        Exemplar sample {
+            32,
+            32,
+            {{"plain", 100, true, 0}, {"item rock", 101, false, 2}},
+            {{1}, {2}, {2, {300, 301}, false, true}},
+            std::vector<uint16_t>(32 * 32, 1)
+        };
+        for (const auto [cx, cy] : {std::pair {5, 6}, std::pair {16, 20}, std::pair {28, 12}}) {
+            for (int dy = -3; dy <= 3; ++dy) {
+                for (int dx = std::abs(dy) - 3; dx <= 3 - std::abs(dy); ++dx) {
+                    sample.cells[(cy + dy) * sample.width + cx + dx] = std::abs(dx) + std::abs(dy) == 3 ? 3 : 2;
+                }
+            }
+        }
+
+        const GenerationRegion region {11, 19, 7, 87, 67};
+        for (const auto seed : {17, 100, 1729}) {
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            size_t transitions = 0;
+            for (unsigned y = 1; y + 1 < region.height; ++y) {
+                for (unsigned x = 1; x + 1 < region.width; ++x) {
+                    const auto i = y * region.width + x;
+                    if (grid.grounds[i] != 2) {
+                        continue;
+                    }
+                    const bool besidePlain = grid.grounds[i - 1] == 1 || grid.grounds[i + 1] == 1 || grid.grounds[i - region.width] == 1
+                        || grid.grounds[i + region.width] == 1;
+                    require(grid.labels[i] == (besidePlain ? 3 : 2), "terrain seam separated a ground from its learned stack");
+                    transitions += besidePlain;
+                }
+            }
+            require(transitions > 0, "no learned terrain transitions were placed");
+        }
+    }
+
     void repair()
     {
         LevelPlan plan {{0, 0, 7, 9, 3}, {{7, std::vector<uint8_t>(27, 1)}}};
@@ -232,6 +269,7 @@ try {
     format(sample);
     synthesis(sample);
     geometry();
+    seamStacks();
     repair();
     return 0;
 } catch (const std::exception& e) {
