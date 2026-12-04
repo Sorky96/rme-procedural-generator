@@ -526,6 +526,38 @@ namespace rme::procedural {
             }
         }
 
+        const auto water = [&](uint16_t ground) { return ground && sample.grounds[ground - 1].naturalClass == uint8_t(StyleKind::Water); };
+        constexpr size_t fragmentLimit = 4;
+        const auto neighbour = [](size_t i, int dx, int dy, uint32_t w, uint32_t h) -> std::optional<size_t> {
+            const int x = int(i % w) + dx, y = int(i / w) + dy;
+            if (x < 0 || y < 0 || x >= int(w) || y >= int(h)) {
+                return std::nullopt;
+            }
+            return size_t(y) * w + x;
+        };
+        using Fragment = std::array<size_t, fragmentLimit>;
+        const auto enclosedFragment
+            = [&](const auto& groundAtIndex, size_t i, uint16_t ground, uint32_t w, uint32_t h, Fragment& members) -> size_t {
+            members[0] = i;
+            size_t size = 1;
+            for (size_t head = 0; head < size; ++head) {
+                for (const auto [dx, dy] : offsets) {
+                    const auto next = neighbour(members[head], dx, dy, w, h);
+                    const auto adjacent = next ? groundAtIndex(*next) : 0;
+                    if (!adjacent) {
+                        return 0;
+                    }
+                    const auto found = std::span(members).first(size);
+                    if (adjacent == ground && std::ranges::find(found, *next) == found.end()) {
+                        if (size == members.size()) {
+                            return 0;
+                        }
+                        members[size++] = *next;
+                    }
+                }
+            }
+            return size;
+        };
         constexpr int patchSide = 12;
         constexpr int overlap = 5;
         constexpr int windowSide = patchSide + 2 * overlap;
@@ -673,6 +705,14 @@ namespace rme::procedural {
                         }
                     } while (changed);
 
+                    const auto proposedGround = [&](int x, int y) -> uint16_t {
+                        if (left + x < 0 || left + x >= int(width) || top + y < 0 || top + y >= int(height)) {
+                            return 0;
+                        }
+                        return inside(x, y) && selected[y * windowSide + x] ? source[src(x, y)] : result.grounds[dest(x, y)];
+                    };
+                    const auto proposedAtIndex = [&](size_t i) { return proposedGround(int(i % width) - left, int(i / width) - top); };
+                    Fragment clipped {};
                     int64_t score = 0;
                     for (int y = 0; y < ph; ++y) {
                         for (int x = 0; x < pw; ++x) {
@@ -697,6 +737,39 @@ namespace rme::procedural {
                                 const auto expected = sx + nx >= 0 && sx + nx < int(sw) && sy + ny >= 0 && sy + ny < int(sh)
                                     ? source[size_t(sy + ny) * sw + sx + nx]
                                     : 0;
+                                if (previous && previous != ground) {
+                                    // Look along both sides of the seam. A new edge can extend a
+                                    // straight run into the existing quilt, beyond this proposal.
+                                    if (old != ground && !groupOf(src(x, y))) {
+                                        constexpr int straightRunLimit = 6;
+                                        int run = 1;
+                                        for (const int step : {-1, 1}) {
+                                            for (int k = step; run < straightRunLimit; k += step) {
+                                                const int tx = dx == 0 ? k : 0, ty = dy == 0 ? k : 0;
+                                                if (proposedGround(x + tx, y + ty) != ground
+                                                    || proposedGround(nx + tx, ny + ty) != previous) {
+                                                    break;
+                                                }
+                                                ++run;
+                                            }
+                                        }
+                                        if (run == straightRunLimit) {
+                                            score -= 36;
+                                        }
+                                    }
+                                    // Check both the incoming patch and the existing quilt. Once a
+                                    // cut strands a footprint on a scrap of water it cannot be cleaned up.
+                                    const auto outside = dest(nx, ny);
+                                    const auto from = provenance[outside];
+                                    const auto priorNeighbour
+                                        = from ? groundAt(int((from - 1) % sw) - dx, int((from - 1) / sw) - dy) : previous;
+                                    if ((water(ground) && (!expected || expected == ground)
+                                         && enclosedFragment(proposedAtIndex, dest(x, y), ground, width, height, clipped))
+                                        || (water(previous) && priorNeighbour == previous
+                                            && enclosedFragment(proposedAtIndex, outside, previous, width, height, clipped))) {
+                                        score -= 48;
+                                    }
+                                }
                                 if (previous && previous != expected) {
                                     score -= previous != ground && (!expected || expected == ground) ? 6 : 2;
                                 }
@@ -751,13 +824,6 @@ namespace rme::procedural {
         // Continue the sampled neighbourhood into holes left by rejected cuts.
         // With learned borders, keep the canvas grounds fixed and resolve their stacks below.
         std::vector<uint32_t> pending;
-        const auto neighbour = [](size_t i, int dx, int dy, uint32_t w, uint32_t h) -> std::optional<size_t> {
-            const int x = int(i % w) + dx, y = int(i / w) + dy;
-            if (x < 0 || y < 0 || x >= int(w) || y >= int(h)) {
-                return std::nullopt;
-            }
-            return size_t(y) * w + x;
-        };
         constexpr uint32_t queued = std::numeric_limits<uint32_t>::max();
         const auto enqueue = [&](size_t i) {
             if (result.grounds[i] && !provenance[i]) {
@@ -858,35 +924,15 @@ namespace rme::procedural {
         }
         // A legal cut can strand a few cells of a lake against the canvas. Remove
         // these fragments where the exemplar rarely uses small enclosed pools.
-        const auto water = [&](uint16_t ground) { return ground && sample.grounds[ground - 1].naturalClass == uint8_t(StyleKind::Water); };
-        constexpr size_t fragmentLimit = 4;
-        using Fragment = std::array<size_t, fragmentLimit>;
-        const auto enclosedFragment
-            = [&](std::span<const uint16_t> grounds, size_t i, uint32_t w, uint32_t h, Fragment& members) -> size_t {
-            members[0] = i;
-            size_t size = 1;
-            for (size_t head = 0; head < size; ++head) {
-                for (const auto [dx, dy] : offsets) {
-                    const auto next = neighbour(members[head], dx, dy, w, h);
-                    if (!next || !grounds[*next]) {
-                        return 0;
-                    }
-                    const auto found = std::span(members).first(size);
-                    if (water(grounds[*next]) && std::ranges::find(found, *next) == found.end()) {
-                        if (size == members.size()) {
-                            return 0;
-                        }
-                        members[size++] = *next;
-                    }
-                }
-            }
-            return size;
-        };
+        // Compare exact grounds: a second water brush may depict a different
+        // surface (such as bog beside open water) without hiding a clipped pool.
         std::vector<uint32_t> fragmentCells(stride);
+        const auto sourceGround = [&](size_t i) { return source[i]; };
+        const auto outputGround = [&](size_t i) { return result.grounds[i]; };
         Fragment members {};
         for (const auto i : occupied) {
             if (water(source[i])) {
-                fragmentCells[source[i]] += enclosedFragment(source, i, sw, sh, members) != 0;
+                fragmentCells[source[i]] += enclosedFragment(sourceGround, i, source[i], sw, sh, members) != 0;
             }
         }
         for (size_t i = 0; i < result.grounds.size(); ++i) {
@@ -898,7 +944,7 @@ namespace rme::procedural {
             if (!water(ground) || 256 * fragmentCells[ground] >= sourceCounts[ground]) {
                 continue;
             }
-            const auto fragment = std::span(members).first(enclosedFragment(result.grounds, i, width, height, members));
+            const auto fragment = std::span(members).first(enclosedFragment(outputGround, i, ground, width, height, members));
             if (fragment.empty() || *std::ranges::min_element(fragment) != i) {
                 continue;
             }
@@ -919,7 +965,8 @@ namespace rme::procedural {
                         const auto next = neighbour(cell, dx, dy, width, height);
                         const auto original = from && from != queued ? neighbour(from - 1, dx, dy, sw, sh) : std::nullopt;
                         if (next) {
-                            protectedStack |= manualBorder(result.labels[*next]);
+                            protectedStack
+                                |= manualBorder(result.labels[*next]) && (result.atomic[*next] || preserveContext[result.grounds[*next]]);
                             copiedPool &= original && result.grounds[*next] == source[*original];
                         }
                     }
@@ -928,7 +975,7 @@ namespace rme::procedural {
                     const auto [dx, dy] = offsets[direction];
                     const auto next = *neighbour(cell, dx, dy, width, height);
                     const auto outside = result.grounds[next];
-                    if (!water(outside)) {
+                    if (outside != ground) {
                         edges[edgeCount++] = {outside, direction};
                         protectedStack |= sample.grounds[outside - 1].walkway;
                     }
@@ -954,6 +1001,21 @@ namespace rme::procedural {
             }
             if (replacement) {
                 for (const auto cell : fragment) {
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const auto next = neighbour(cell, dx, dy, width, height);
+                            if (next && manualBorder(result.labels[*next])) {
+                                const auto from = provenance[*next];
+                                const auto original = from && from != queued ? neighbour(from - 1, -dx, -dy, sw, sh) : std::nullopt;
+                                if (!original || source[*original] != replacement) {
+                                    // The stencil pass below can recover manual stacks
+                                    // for the new shore; the old transition no longer fits.
+                                    result.labels[*next] = baseLabel[result.grounds[*next]];
+                                    provenance[*next] = 0;
+                                }
+                            }
+                        }
+                    }
                     result.grounds[cell] = replacement;
                     result.labels[cell] = baseLabel[replacement];
                     provenance[cell] = 0;
