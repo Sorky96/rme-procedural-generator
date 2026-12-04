@@ -5,28 +5,30 @@
 #include "app/managers/version_manager.h"
 #include "brushes/carpet/carpet_brush.h"
 #include "brushes/doodad/doodad_brush.h"
+#include "brushes/door/door_brush.h"
+#include "brushes/ground/auto_border.h"
 #include "brushes/ground/ground_border_calculator.h"
 #include "brushes/ground/ground_brush.h"
 #include "brushes/ground/terrain_placement.h"
-#include "brushes/door/door_brush.h"
-#include "game/complexitem.h"
 #include "brushes/wall/wall_brush.h"
-#include "procedural/adapter/door_types.h"
-#include "procedural/adapter/decor_source.h"
-#include "item_definitions/core/item_definition_store.h"
+#include "game/complexitem.h"
 #include "map/map.h"
 #include "map/tile_operations.h"
-#include "procedural/adapter/generation_snapshot.h"
-#include "procedural/adapter/ground_resolver.h"
-#include "procedural/adapter/surface_resolver.h"
-#include "procedural/adapter/snapshot_equal.h"
-#include "procedural/adapter/snapshot_memory.h"
+#include <wx/thread.h>
 #include <algorithm>
+#include <bitset>
 #include <chrono>
 #include <new>
 #include <string_view>
 #include <typeinfo>
-#include <wx/thread.h>
+#include "item_definitions/core/item_definition_store.h"
+#include "procedural/adapter/decor_source.h"
+#include "procedural/adapter/door_types.h"
+#include "procedural/adapter/generation_snapshot.h"
+#include "procedural/adapter/ground_resolver.h"
+#include "procedural/adapter/snapshot_equal.h"
+#include "procedural/adapter/snapshot_memory.h"
+#include "procedural/adapter/surface_resolver.h"
 
 namespace {
 using namespace rme::procedural;
@@ -193,6 +195,22 @@ uint64_t hashPreviewSource(const GenerationSnapshot& snapshot, const GroundPlan&
 		hashField(hash, plan.structure.size());
 		for (const auto cell : plan.structure) hashField(hash, cell, 2);
 	}
+    if (plan.profile.exemplar) {
+        hashField(hash, plan.exampleLabels.size());
+        for (const auto label : plan.exampleLabels) {
+            hashField(hash, label, 2);
+        }
+        hashField(hash, plan.exampleAtomic.size());
+        for (const auto atomic : plan.exampleAtomic) {
+            hashField(hash, atomic, 1);
+        }
+        for (const auto& label : plan.profile.exemplar->labels) {
+            hashField(hash, label.ground, 2);
+            for (const auto id : label.items) {
+                hashField(hash, id, 2);
+            }
+        }
+    }
 	// Only with overlays, so plans without them keep their hash.
 	if (!plan.overlays.empty()) {
 		hashField(hash, 0x76, 1);
@@ -449,13 +467,19 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 	const int64_t bottom = std::min<int64_t>(int64_t(MAP_MAX_HEIGHT) + 1, int64_t(r.y) + r.height + 2);
 	if (c != GenerationRegion{left, top, r.z, uint32_t(right-left), uint32_t(bottom-top)}) co_return std::unexpected(PreviewError::InvalidPlan);
 	const auto contextIndex = [&](int x, int y) { return size_t(y-c.y) * c.width + size_t(x-c.x); };
-	if (plan.profile.count != GroundProfile::groundRollCount && plan.profile.count != GroundProfile::surfaceCount &&
+    const auto* exemplar = plan.profile.exemplar ? &*plan.profile.exemplar : nullptr;
+    if (!exemplar && plan.profile.count != GroundProfile::groundRollCount && plan.profile.count != GroundProfile::surfaceCount
+        &&
 		plan.profile.count != GroundProfile::surfaceWithPathCount && plan.profile.count != GroundProfile::surfaceWithFloorCount) {
 		co_return std::unexpected(PreviewError::InvalidPlan);
 	}
 	const bool cave = !plan.caveFloor.empty();
     const auto bridge = resolveBridgeBrush(plan.profile.bridgeBrush);
     if (!bridge) co_return std::unexpected(PreviewError::InvalidItem);
+    const auto walkway = plan.profile.walkway ? resolveBridgeBrush(plan.profile.walkway->brush) : BridgeBrush {};
+    if (!walkway) {
+        co_return std::unexpected(PreviewError::InvalidItem);
+    }
     const bool upper = !plan.plateauFloor.empty();
     const bool storeys = plan.config.surface.buildingStoreys;
     const bool mountains = hasPlateau(plan.profile);
@@ -505,6 +529,48 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 		const auto* brush = g_brushes.getBrush(name);
 		return brush ? brush->as<GroundBrush>() : nullptr;
 	};
+    std::vector<uint16_t> exampleGroundIds, decorIds;
+    if (exemplar) {
+        if (plan.profile.count || plan.config.algorithm != GenerationAlgorithm::Surface || cave || upper || !validExemplar(*exemplar)
+            || plan.exampleLabels.size() != plan.items.size() || plan.exampleAtomic.size() != plan.items.size()) {
+            co_return std::unexpected(PreviewError::InvalidPlan);
+        }
+        for (const auto& ground : exemplar->grounds) {
+            if (stop.stop_requested()) {
+                co_return std::unexpected(PreviewError::Cancelled);
+            }
+            const auto item = Item::Create(ground.item);
+            const auto* brush = item ? item->getGroundBrush() : nullptr;
+            if (!item || !exampleItemPlaceable(*item, true)
+                || (ground.brush ? !brush || brush != groundBrush(ground.name) : brush != nullptr)) {
+                co_return std::unexpected(PreviewError::InvalidItem);
+            }
+            exampleGroundIds.push_back(ground.item);
+        }
+        std::ranges::sort(exampleGroundIds);
+        std::vector<uint8_t> checked(size_t(UINT16_MAX) + 1);
+        for (const auto& label : exemplar->labels) {
+            if (stop.stop_requested()) {
+                co_return std::unexpected(PreviewError::Cancelled);
+            }
+            for (const auto id : label.items) {
+                if (!id) {
+                    break;
+                }
+                if (checked[id]) {
+                    continue;
+                }
+                const auto item = Item::Create(id);
+                if (!item || !exampleItemPlaceable(*item, false)) {
+                    co_return std::unexpected(PreviewError::InvalidItem);
+                }
+                decorIds.push_back(id);
+                checked[id] = 1;
+            }
+        }
+    } else if (!plan.exampleLabels.empty() || !plan.exampleAtomic.empty()) {
+        co_return std::unexpected(PreviewError::InvalidPlan);
+    }
 	// The cave floor's ground and wall come from their own profile fields, never from the surface brush slots.
 	const GroundBrush* caveGroundBrush = cave ? groundBrush(plan.profile.caveGround) : nullptr;
 	const GroundBrush* caveWallBrush = !cave ? nullptr : caveWallPieces ? caveGroundBrush : groundBrush(plan.profile.caveWall);
@@ -525,12 +591,11 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 		grassMixBrushes[m] = name.size() <= 256 ? groundBrush(name) : nullptr;
 		if (!grassMixBrushes[m]) co_return std::unexpected(PreviewError::InvalidPlan);
 	}
-	const bool vegetation = plan.config.vegetation && !cave;
+	const bool vegetation = plan.config.vegetation && !cave && !exemplar;
 	if (vegetation != !plan.decor.empty() || (!cave && plan.profile.decorCount != (vegetation ? GroundProfile::decorationCount : 0)) ||
 		(vegetation && (plan.decor.size() != plan.items.size() || plan.config.algorithm != GenerationAlgorithm::Surface))) {
 		co_return std::unexpected(PreviewError::InvalidPlan);
 	}
-	std::vector<uint16_t> decorIds;
 	// Required decor brushes first, then the optional ones: tree mix and the brushes of the grass mix patches.
 	std::vector<const std::string*> decorNames;
 	for (const auto& name : plan.profile.decor) decorNames.push_back(&name);
@@ -540,7 +605,15 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 	for (const auto& name : plan.profile.overlay) decorNames.push_back(&name);
 	for (const auto& name : plan.profile.interior) decorNames.push_back(&name);
 	decorNames.push_back(&plan.profile.waterTree);
-	// Overlays come only with vegetation; a plan of a floor or stage without it carries none, whatever its profile says.
+    for (const auto& palette : plan.profile.groundDecor) {
+        if (!palette) {
+            continue;
+        }
+        for (const auto& pick : palette->picks) {
+            decorNames.push_back(&pick.brush);
+        }
+    }
+    // Overlays come only with vegetation; a plan of a floor or stage without it carries none, whatever its profile says.
 	const bool overlaid = std::ranges::any_of(plan.profile.overlay, [](const std::string& name) { return !name.empty(); }) ||
 		std::ranges::any_of(plan.profile.interior, [](const std::string& name) { return !name.empty(); }) || !plan.profile.carpet.empty();
 	if (!plan.overlays.empty() && (!overlaid || !vegetation || plan.overlays.size() != plan.items.size()))
@@ -696,6 +769,20 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
         || (!cave && !upper && !plan.profile.door.empty() && (!doorType || !wallBrush || plan.doors.size() != plan.items.size()))) {
         co_return std::unexpected(PreviewError::InvalidPlan);
     }
+    if (vegetation && plan.profile.walkwayItems.front().id) {
+        if (!plan.profile.walkwayShape || !validWalkwayItems(plan.profile.walkwayItems)) {
+            co_return std::unexpected(PreviewError::InvalidPlan);
+        }
+        for (const auto& [id, chance] : plan.profile.walkwayItems) {
+            if (!id) {
+                break;
+            }
+            if (!groundDecorItemPlaceable(id)) {
+                co_return std::unexpected(PreviewError::InvalidItem);
+            }
+            decorIds.push_back(id);
+        }
+    }
     std::ranges::sort(decorIds);
 	decorIds.erase(std::ranges::unique(decorIds).begin(), decorIds.end());
 	uint64_t decorPlacements = 0;
@@ -821,6 +908,19 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 				overlayDefinition.hasFlag(ItemFlag::Unpassable)) co_return std::unexpected(PreviewError::InvalidItem);
 			++decorPlacements;
 		}
+        if (!plan.exampleLabels.empty()) {
+            const auto label = plan.exampleLabels[i];
+            if ((label && !plan.items[i]) || label > exemplar->labels.size()) {
+                co_return std::unexpected(PreviewError::InvalidPlan);
+            }
+            if (label) {
+                const auto& stack = exemplar->labels[label - 1];
+                if (exemplar->grounds[stack.ground - 1].item != plan.items[i]) {
+                    co_return std::unexpected(PreviewError::InvalidPlan);
+                }
+                decorPlacements += std::ranges::find(stack.items, 0) - stack.items.begin();
+            }
+        }
 		if (!plan.items[i]) continue;
 		++placements;
 		if (!plan.decor.empty() && plan.decor[i]) {
@@ -839,9 +939,10 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 		const auto ground = definition.isGroundTile() ? definition :
 			(baseId > 0 && baseId <= UINT16_MAX ? g_item_definitions.get(uint16_t(baseId)) : ItemDefinitionView{});
 		if (!ground || !ground.isGroundTile() || !ground.clientId() || ground.isMetaItem()) co_return std::unexpected(PreviewError::InvalidItem);
-		bool found = false;
-        if (!cave && !upper && bridge->horizontal &&
-            (plan.items[i] == bridge->horizontal || plan.items[i] == bridge->vertical)) found = true;
+		bool found = exemplar && std::ranges::binary_search(exampleGroundIds, plan.items[i]);
+        if (!cave && !upper) {
+            found |= bridge->contains(plan.items[i], false) || walkway->contains(plan.items[i], plan.profile.walkwayShape.has_value());
+        }
 		for (const auto* brush : std::span(brushes).first(plan.profile.count)) {
 			if (ground.editorData().brush != brush) continue;
 			for (const auto& variant : brush->getBorderItems()) if (variant.id == plan.items[i]) found = true;
@@ -919,8 +1020,29 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 		using Clock = std::chrono::steady_clock;
 		constexpr auto slice = std::chrono::milliseconds(8);
 		auto deadline = Clock::now() + slice;
-		for (uint32_t y = 0; y < c.height; ++y) {
-			if (Clock::now() >= deadline) {
+        std::bitset<1u << 16> shoreBorders;
+        if (exemplar) {
+            for (const auto& ground : exemplar->grounds) {
+                if (!ground.brush || ground.naturalClass != uint8_t(StyleKind::Water)) {
+                    continue;
+                }
+                const auto* brush = g_item_definitions.get(ground.item).editorData().brush;
+                if (!brush || !brush->is<GroundBrush>()) {
+                    continue;
+                }
+                for (const auto& block : brush->as<GroundBrush>()->getBorders()) {
+                    if (block->autoborder) {
+                        for (const auto id : block->autoborder->tiles) {
+                            if (id && id < shoreBorders.size()) {
+                                shoreBorders.set(id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (uint32_t y = 0; y < c.height; ++y) {
+            if (Clock::now() >= deadline) {
 				co_await std::suspend_always{};
 				deadline = Clock::now() + slice;
 			}
@@ -935,8 +1057,8 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 				if (!snapshotTilesEqual(original, copy.get())) co_return std::unexpected(PreviewError::InvalidPlan);
 				(void)result.buffer_->setTile(std::move(copy));
 			}
-		}
-		for (size_t i = 0; i < plan.items.size(); ++i) {
+        }
+        for (size_t i = 0; i < plan.items.size(); ++i) {
 			if (i % 256 == 0 && Clock::now() >= deadline) {
 				co_await std::suspend_always{};
 				deadline = Clock::now() + slice;
@@ -985,7 +1107,14 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 			for (uint32_t x = 0; x < c.width; ++x) {
 				const size_t i = size_t(y)*c.width+x;
 				if (!affected[i]) continue;
-				auto* tile = result.buffer_->getOrCreateTile(Position(c.x+int(x),c.y+int(y),c.z));
+                const Position position(c.x + int(x), c.y + int(y), c.z);
+                auto* tile = result.buffer_->getTile(position);
+                if (exemplar && (!tile || !tile->ground)) {
+                    continue;
+                }
+                if (!tile) {
+                    tile = result.buffer_->getOrCreateTile(position);
+                }
 				// At most two clusters per neighbour, four directions per cluster,
 				// two components per diagonal. Specific cases replace/delete only.
 				const uint64_t before = used;
@@ -993,6 +1122,21 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 					!charge(uint64_t(tile->items.size())+maxBorderItems, 3*sizeof(std::unique_ptr<Item>)) ||
 					!charge(borderScratchBytes)) co_return std::unexpected(PreviewError::Limit);
 				GroundBorderCalculator::calculate(result.buffer_.get(), tile, true);
+                if (exemplar && !exemplar->bareBorders.empty()) {
+                    std::span<const uint16_t> learned;
+                    const int localX = position.x - r.x, localY = position.y - r.y;
+                    if (localX >= 0 && uint32_t(localX) < r.width && localY >= 0 && uint32_t(localY) < r.height) {
+                        const auto cell = size_t(localY) * r.width + size_t(localX);
+                        if (const auto label = plan.exampleLabels[cell]; label && !plan.exampleAtomic[cell]) {
+                            learned = exemplar->labels[label - 1].items;
+                        }
+                    }
+                    std::erase_if(tile->items, [&](const auto& item) {
+                        const auto id = uint16_t(item->getID());
+                        return item->isBorder() && std::ranges::binary_search(exemplar->bareBorders, id)
+                            && !(shoreBorders[id] && std::ranges::contains(learned, id));
+                    });
+                }
 				const auto memory = estimateSnapshotTileMemory(*tile, tileBytes[i]+used-before, stop);
 				if (!memory) co_return std::unexpected(memory.error() == SnapshotMemoryError::Cancelled ? PreviewError::Cancelled : PreviewError::Limit);
 				used = before;
@@ -1066,6 +1210,42 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 			const auto& cell = plan.profile.structures[size_t(plan.structure[i] - 1) / 256].cells[size_t(plan.structure[i] - 1) % 256];
 			for (const uint16_t id : cell.items) if (id) tile->addItem(Item::Create(id));
 		}
+        for (size_t i = 0; i < plan.exampleLabels.size(); ++i) {
+            if (i % 256 == 0 && Clock::now() >= deadline) {
+                co_await std::suspend_always {};
+                deadline = Clock::now() + slice;
+            }
+            if (i % 4096 == 0 && stop.stop_requested()) {
+                co_return std::unexpected(PreviewError::Cancelled);
+            }
+            if (!plan.exampleLabels[i]) {
+                continue;
+            }
+            auto* tile = result.buffer_->getTile(Position(r.x + int(i % r.width), r.y + int(i / r.width), r.z));
+            if (!tile) {
+                co_return std::unexpected(PreviewError::InvalidPlan);
+            }
+            for (const uint16_t id : exemplar->labels[plan.exampleLabels[i] - 1].items) {
+                if (!id) {
+                    break;
+                }
+                auto item = Item::Create(id);
+                if (!item) {
+                    co_return std::unexpected(PreviewError::InvalidItem);
+                }
+                if (item->isBorder()) {
+                    // The border pass already placed brush-defined shoreline items
+                    // wherever the actual ground neighbourhood calls for them.
+                    if ((shoreBorders[id] && !plan.exampleAtomic[i])
+                        || std::ranges::find(tile->items, id, &Item::getID) != tile->items.end()) {
+                        continue;
+                    }
+                } else if (!plan.config.vegetation) {
+                    continue;
+                }
+                tile->addItem(std::move(item));
+            }
+        }
         // Doors replace the aligned wall piece with RME's own door logic. A building entrance whose aligned piece has no
         // door of this kind (the end or corner of an outline) stays an open gap, as it does without doors; a cave or
         // dungeon door that does not fit refuses the preview instead of leaving a closed wall.

@@ -120,6 +120,12 @@ uint64_t GroundPlan::fingerprint() const {
         }
     }
     if (!profile.bridgeBrush.empty()) { for (const unsigned char c : profile.bridgeBrush) hash = (hash ^ c) * 1099511628211ULL; }
+    if (profile.walkway) {
+        hash = (hash ^ (0x5700u + profile.walkway->permille)) * 1099511628211ULL;
+        for (const unsigned char c : profile.walkway->brush) {
+            hash = (hash ^ c) * 1099511628211ULL;
+        }
+    }
     // Appended only with storeys (iteration 43), so other plans keep their fingerprint.
     if (config.surface.buildingStoreys) {
         hash = (hash ^ (0x5300u + config.surface.upperFloorPercent)) * 1099511628211ULL;

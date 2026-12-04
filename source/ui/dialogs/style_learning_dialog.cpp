@@ -238,7 +238,24 @@ std::expected<std::pair<LearningSample, std::vector<KeyMapEntry>>, std::string> 
     for (const auto& [where, pieces] : counts_.walls) wallBrushes.push_back({where.first, where.second, pieces});
     std::vector<GroundDoodadItems> carpetItems;
     for (const auto& [where, pieces] : counts_.carpets) carpetItems.push_back({where.first, where.second, pieces});
-    auto sample = inspectLearningSample(*sample_, *mapping, doodadItems, permission_->GetValue(), {}, overlayItems, wallBrushes, counts_.placed, carpetItems, counts_.grounds);
+    std::vector<GroundDoodadItems> groundDecor;
+    for (const auto& [where, items] : counts_.groundDecor) {
+        groundDecor.push_back({where.first, where.second, items});
+    }
+    std::vector<uint16_t> walkwayKeys;
+    for (const auto& [key, eligible] : counts_.walkwayKeys) {
+        if (eligible) {
+            walkwayKeys.push_back(key);
+        }
+    }
+    auto exemplar = learningExemplar(counts_, *sample_, *mapping);
+    if (!exemplar) {
+        return std::unexpected("The rectangle has no eligible ground for an exemplar.");
+    }
+    auto sample = inspectLearningSample(
+        *sample_, *mapping, doodadItems, permission_->GetValue(), {}, overlayItems, wallBrushes, counts_.placed, carpetItems,
+        counts_.grounds, {groundDecor, counts_.decoratedCells}, walkwayKeys, counts_.walkwayItems, std::move(exemplar)
+    );
     if (!sample) return std::unexpected(sample.error());
     return std::pair(std::move(*sample), std::move(*mapping));
 }
@@ -352,9 +369,17 @@ void StyleLearningDialog::Tick() {
         progress_->SetValue(row_ * 100 / rows);
         if (row_ == rows) {
             reading_ = false; captured_ = true;
-            // Swamp is walkable natural ground: learned as a grass patch here, unlike the reference rules
-            // (which keep it Other), so the generator can reproduce it.
-            std::vector<KeyRule> rules{{"swamp", StyleKind::Grass}};
+            // Natural grounds the reference rules keep as Other, so the generator can reproduce them. A ground the
+            // client does not let one walk on (marked "unpassable" when it has no brush) is water whatever its name;
+            // the "swamp" and "dark swamp" brushes are bog water too (the Swamp biome uses "swamp" for water), while
+            // "walkable swamp", mossy and muddy floors are land.
+            std::vector<KeyRule> rules {
+                {"unpassable", StyleKind::Water},
+                {"walkable", StyleKind::Grass},
+                {"swamp", StyleKind::Water},
+                {"mossy", StyleKind::Grass},
+                {"muddy", StyleKind::Dirt}
+            };
             rules.insert(rules.end(), defaultKeyRules().begin(), defaultKeyRules().end());
             auto proposed = proposeKeyMap(sample_->groundKeys(), rules);
             promoteMainLand(proposed, *sample_);

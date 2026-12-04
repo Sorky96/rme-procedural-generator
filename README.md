@@ -2,18 +2,75 @@
   <a href="https://suppi.pl/karolak6612" style="text-decoration: none; border: none;"><img src="https://github.com/user-attachments/assets/39c46c55-bcdb-42d0-9f2a-b23bb05b4019" alt="Suppi" width="160" height="90" style="display: inline-block; vertical-align: middle;"></a>&nbsp;&nbsp;&nbsp;&nbsp;<a href="https://revolut.me/karolak6612" style="text-decoration: none; border: none;"><img width="160" height="90" alt="Image" src="https://github.com/user-attachments/assets/6f2c7220-9108-4274-817d-fbabeb5cdcc3" /></a>
 </p>
 
+# RME Redux: Procedural Generator
 
+A fork of [Remere's Map Editor: Redux](https://github.com/Open-Tibia-Tools/remeres-map-editor-redux) that adds a procedural terrain generator. Show it a map you made, and it generates new terrain in the same style: the same grounds, borders, shores, vegetation, walkways and multi-tile objects, arranged into new layouts.
 
+Everything else in the editor comes from upstream Redux. See [What is new in Redux?](#what-is-new-in-redux) below.
 
-# Remere's Map Editor: Redux
-
-**Note: This is an active work-in-progress. There is no final stable release yet, only experimental alpha builds.**
+**Note:** This is an active work-in-progress. There is no final stable release yet, only test builds.
 
 ---
 
-## Procedural terrain
+## Download the latest build (Windows x64)
 
-Use **Map → Generate terrain…** to preview and place terrain or learn a local surface style from your own map. See the [procedural terrain guide](PROCEDURAL_README.md).
+Every push to `master` builds a ready-to-run package on GitHub Actions.
+
+1. Sign in to GitHub. Only signed-in users can download artifacts.
+2. Open [Actions → Procedural CI](https://github.com/Sorky96/rme-procedural-generator/actions/workflows/procedural-ci.yml?query=branch%3Amaster+is%3Asuccess).
+3. Open the newest successful run on `master`.
+4. Under **Artifacts**, download **rme-windows-x64.zip**.
+5. Unpack it into an empty folder and run `rme.exe`. The package contains the editor, its data files and the Visual C++ runtime DLLs.
+
+Artifacts expire after the repository's retention period. If the newest run has none, start the workflow again with **Run workflow**, or [build from source](#building-from-source).
+
+---
+
+## How generation works
+
+<p align="center"><img src="docs/images/procedural/seeds.gif" alt="Terrain generated from two swamp sample maps with three different seeds" width="480"></p>
+
+1. **Learn a style.** Open a map you made and choose **Map → Generate terrain… → Terrain → Learn from open map…**. Select a rectangle of the sample, review the ground mapping and choose **Analyze**. Save the result as a style profile.
+2. **Pick a target.** Open the map you want to fill, or a new one with the same client. Choose **Map → Generate terrain…**, set the area and a seed, and select your profile under **Natural surface**.
+3. **Preview.** The generator rebuilds the terrain from pieces of the sample. It stitches patches along matching seams, keeps objects such as bridges, rocks and buildings whole, balances how much of each terrain appears, smooths shores and recomputes borders. Preview leaves the map unchanged. Change the seed for a different layout.
+4. **Place.** **Place on map** fills the empty tiles as one undoable edit. **Edit → Undo** removes it again.
+
+Learning runs locally. The profile stores learned terrain patterns, not the source map, its path or its coordinates. The generator refuses output that copies large windows of the sample.
+
+Full instructions: [procedural terrain guide](PROCEDURAL_README.md).
+
+### Results on the two sample maps
+
+Left: the sample. Right: terrain generated with seed 1729.
+
+**swamp_simple** (bog water, muddy and mossy floors, plank walkways):
+
+![swamp_simple: sample on the left, generated terrain on the right](docs/images/procedural/swamp-simple-comparison.jpg)
+
+**swamp-island** (sea, grass islands, mangroves and jungle):
+
+![swamp-island: sample on the left, generated terrain on the right](docs/images/procedural/swamp-island-comparison.jpg)
+
+Neither output has tiles without ground, cut multi-tile objects or windows copied from the sample. Shores on swamp-island are still somewhat rougher than in the sample; this is being worked on.
+
+To compare your own sample and output side by side, use `tools/map_compare.py`.
+
+---
+
+## Updating from upstream Redux
+
+This fork tracks [Open-Tibia-Tools/remeres-map-editor-redux](https://github.com/Open-Tibia-Tools/remeres-map-editor-redux). To bring your clone up to date with upstream:
+
+```bash
+git remote add upstream https://github.com/Open-Tibia-Tools/remeres-map-editor-redux.git   # once
+git fetch upstream
+git checkout master
+git merge upstream/master
+```
+
+Resolve any conflicts, rebuild with `cmd /c build_ninja.bat`, and run `ctest -R test_procedural_` in `build-ninja` before pushing. For the upstream editor without the generator, clone upstream directly or download its [alpha releases](https://github.com/Open-Tibia-Tools/remeres-map-editor-redux/releases).
+
+---
 
 ## What is new in Redux?
 
@@ -23,7 +80,7 @@ Use **Map → Generate terrain…** to preview and place terrain or learn a loca
 - Replaced legacy UI overlay drawing with NanoVG (smoother tooltips, selection boxes, etc.).
 
 ### Support
-- Support for multiple asset modes: OTB+DAT, DAT ONLYm even SRV. 
+- Support for multiple asset modes: OTB+DAT, DAT only, even SRV.
 
 ### Palettes & Quality of Life
 - Completely modular dynamic palettes: tilesets are no longer hardcoded into the binary. They are split into clean folders (`terrain`, `doodad`, `creatures`, `items`, `raw`).
@@ -51,15 +108,9 @@ Use **Map → Generate terrain…** to preview and place terrain or learn a loca
 
 ---
 
-## Downloads
-
-For the procedural editor in this repository, follow [Building from Source](#building-from-source). Alpha archives for the base editor are available from the [upstream RME Redux releases](https://github.com/Open-Tibia-Tools/remeres-map-editor-redux/releases).
-
----
-
 ## How to migrate brushes from RME to Redux?
 
-RME Redux replaces the legacy monolithic XML format (where brushes, grounds, walls, doodads, and tilesets were mixed together across multiple files like `grounds.xml`, `walls.xml`, and `tilesets.xml`) with a **modular XML architecture**:
+RME Redux replaces the legacy monolithic XML format (where brushes, grounds, walls, doodads, and tilesets were mixed together across files like `grounds.xml`, `walls.xml`, and `tilesets.xml`) with a **modular XML architecture**:
 
 ```text
 <client_version>/
@@ -83,30 +134,22 @@ RME Redux replaces the legacy monolithic XML format (where brushes, grounds, wal
 └── conversion_report.json
 ```
 
-To migrate your custom brushes, tilesets, and client data from legacy RME into the Redux format, use the **Legacy Data XML Converter** located in `tools/`.
-
-### 1. Using the Graphical User Interface (GUI)
-
-A cross-platform (Windows & Linux) graphical tool is available:
+To migrate your custom brushes, tilesets, and client data from legacy RME into the Redux format, run the **Legacy Data XML Converter** from `tools/`:
 
 ```powershell
 python tools/convert_legacy_data_gui.py
 ```
 
-*(If `wxPython` is not installed on your system, the tool will automatically offer to install it for you on startup).*
+*(If `wxPython` is not installed, the tool offers to install it on startup.)*
 
-<img width="1208" height="838" alt="Image" src="https://github.com/user-attachments/assets/68df076d-b3c1-4c67-a33e-a15e5de5c882" />
+<img width="1208" height="838" alt="Legacy Data XML Converter" src="https://github.com/user-attachments/assets/68df076d-b3c1-4c67-a33e-a15e5de5c882" />
 
-
-#### Step-by-Step Guide:
-1. **Choose Source Path**: Click **Browse...** to select your legacy client folder (e.g. `800` containing `materials.xml`) or a directory containing multiple client versions.
-2. **Choose Target Output Directory**: Select where you want the converted modular folders to be saved.
-3. **Set Output Folder Name**: If converting an individual version, choose the subfolder name (defaults to the version name, e.g. `800`).
-4. **Review Before & After**:
-   - **Before**: Inspects your legacy files, detected `<border>`, `<brush>`, `<tileset>`, `<creature>`, and item counts, and flags any legacy XML issues (like NUL bytes or unescaped ampersands).
-   - **After**: Previews the modular layout and palette mappings that will be generated.
-5. **Start Conversion**: Click **Start Conversion**. The tool runs in the background while real-time progress and XML smoke-test validation stream to the **Conversion Log** tab.
-6. **Open Output Folder**: Click **Open Output Folder** to view the converted files.
+1. **Choose Source Path**: select your legacy client folder (e.g. `800` containing `materials.xml`) or a directory containing multiple client versions.
+2. **Choose Target Output Directory**: select where to save the converted modular folders.
+3. **Set Output Folder Name**: for a single version, choose the subfolder name (defaults to the version name).
+4. **Review Before & After**: the tool lists detected borders, brushes, tilesets, creatures and items, flags legacy XML issues, and previews the generated layout.
+5. **Start Conversion**: progress and XML validation stream to the **Conversion Log** tab.
+6. **Open Output Folder** to view the converted files.
 
 ---
 
@@ -127,16 +170,6 @@ Check `BUILDING.md` for complete step-by-step instructions.
 
 ---
 
-### Still being worked on:
-- Unified properties and browser window.
-- Right-click WYSIWYG editor for palettes, tilesets, brushes, and borders.
-- CipSoft file format support (items.srv, map.sec).
-- Custom autoborder rule editor.
-- Tool option buttons refinements.
-
----
-
-
 ## Disclaimers
 
 - This project is largely "vibe-coded." Much of the code was generated and refactored using various AI coding agents following solid engineering practices.
@@ -145,7 +178,7 @@ Check `BUILDING.md` for complete step-by-step instructions.
 
 ## Support the Project
 
-I work on this project for free as a hobby in my spare time.
+Redux is developed for free as a hobby in spare time.
 
 If you want to support development, donations go directly toward funding the AI licenses (Claude Code, Cursor, Google Pro/Ultra) that make this fast development pace possible:
 
@@ -173,4 +206,3 @@ No private edits or gatekept features - anything funded is merged into the publi
 <img width="1798" height="1044" alt="Lighting and Shaders" src="https://github.com/user-attachments/assets/4118bff9-6873-450a-8ba9-627c065bf40e" />
 
 <img width="1114" height="929" alt="Palette Tools" src="https://github.com/user-attachments/assets/7d61d223-7d74-4660-8a06-cbc1b57f36f3" />
-

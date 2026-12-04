@@ -1395,6 +1395,42 @@
         <border align="outer" id="15" />
         <border align="inner" to="none" id="1" />
     </brush>
+    <!-- Swamp grounds without a brush before G9: bog water (unpassable), muddy and mossy floors. Muddy and mossy floors draw their border over neighbouring ground, so they sit above swamp water. -->
+    <brush name="swamp water" type="ground" server_lookid="18580" z-order="4001">
+        <item id="18580" chance="1184" />
+        <item id="18581" chance="114" />
+        <item id="18582" chance="120" />
+        <item id="18583" chance="224" />
+        <item id="18584" chance="215" />
+        <item id="18585" chance="88" />
+        <item id="18586" chance="285" />
+        <item id="18587" chance="426" />
+        <item id="18588" chance="90" />
+        <item id="18589" chance="330" />
+        <item id="18590" chance="545" />
+    </brush>
+    <brush name="muddy floor" type="ground" server_lookid="18560" z-order="4100">
+        <item id="18560" chance="470" />
+        <item id="18561" chance="128" />
+        <item id="18562" chance="105" />
+        <item id="18563" chance="119" />
+        <item id="18564" chance="66" />
+        <item id="18565" chance="42" />
+        <item id="18566" chance="169" />
+        <item id="18567" chance="45" />
+        <border align="outer" id="226" />
+    </brush>
+    <brush name="mossy floor" type="ground" server_lookid="17668" z-order="4050">
+        <item id="17665" chance="55" />
+        <item id="17666" chance="26" />
+        <item id="17667" chance="73" />
+        <item id="17668" chance="117" />
+        <item id="17669" chance="83" />
+        <item id="17670" chance="87" />
+        <item id="17671" chance="91" />
+        <item id="17672" chance="63" />
+        <border align="outer" id="227" />
+    </brush>
     <brush name="flat roof" type="ground" server_lookid="920" z-order="8000">
         <item id="920" chance="1" />
         <item id="924" chance="0" />
@@ -2842,6 +2878,25 @@
         </wall>
         <wall type="vertical">
             <item id="3757" chance="1" />
+        </wall>
+    </brush>
+    <!-- Swamp walkway planks, for the generator bridge brush. Each plank lies both ways on a hand-made swamp map, so both directions use all of them. -->
+    <brush name="grimy wooden plank" type="wall" server_lookid="18765">
+        <wall type="horizontal">
+            <item id="18765" chance="164" />
+            <item id="18768" chance="82" />
+            <item id="18767" chance="79" />
+            <item id="18769" chance="34" />
+            <item id="18764" chance="30" />
+            <item id="18766" chance="29" />
+        </wall>
+        <wall type="vertical">
+            <item id="18765" chance="164" />
+            <item id="18768" chance="82" />
+            <item id="18767" chance="79" />
+            <item id="18769" chance="34" />
+            <item id="18764" chance="30" />
+            <item id="18766" chance="29" />
         </wall>
     </brush>
     <brush name="alabaster wall" type="wall" server_lookid="8476">

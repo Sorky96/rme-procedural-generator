@@ -1,0 +1,1454 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "procedural/core/exemplar.h"
+#include "procedural/core/style_profile.h"
+
+#include <algorithm>
+#include <bit>
+#include <charconv>
+#include <cstdlib>
+#include <limits>
+#include <map>
+#include <tuple>
+#include <unordered_set>
+#include <utility>
+
+namespace rme::procedural {
+    namespace {
+        bool validDimensions(uint16_t width, uint16_t height)
+        {
+            return width && height && width <= exemplarSide && height <= exemplarAtlasHeight && size_t(width) * height <= maxExemplarCells;
+        }
+
+        uint64_t mix(uint64_t value)
+        {
+            value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
+            return value ^ (value >> 31);
+        }
+
+        uint64_t at(uint64_t seed, uint32_t x, uint32_t y, uint32_t z)
+        {
+            return mix(seed ^ mix((uint64_t(y) << 32) | x) ^ mix(z + 0x9e3779b97f4a7c15ULL));
+        }
+
+        // The eight-neighbour context counts similar ground. Sorting by it lets us keep the sample's
+        // frequencies while preferentially assigning interior stacks to interiors and edge stacks to edges.
+        struct DecorCell {
+            uint16_t ground;
+            uint8_t neighbours;
+            uint32_t index;
+            uint64_t order;
+        };
+
+        std::vector<DecorCell> decorOrder(
+            std::span<const uint16_t> grounds, uint32_t width, uint32_t height, const GenerationRegion& region, uint64_t seed,
+            std::stop_token stop
+        )
+        {
+            std::vector<DecorCell> cells;
+            cells.reserve(grounds.size());
+            for (uint32_t y = 0; y < height && !stop.stop_requested(); ++y) {
+                for (uint32_t x = 0; x < width; ++x) {
+                    const uint32_t index = y * width + x;
+                    const uint16_t ground = grounds[index];
+                    if (!ground) {
+                        continue;
+                    }
+                    uint8_t similar = 0;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const int nx = int(x) + dx, ny = int(y) + dy;
+                            if ((dx || dy) && nx >= 0 && ny >= 0 && nx < int(width) && ny < int(height)) {
+                                similar += grounds[size_t(ny) * width + size_t(nx)] == ground;
+                            }
+                        }
+                    }
+                    cells.push_back({ground, similar, index, at(seed, uint32_t(region.x) + x, uint32_t(region.y) + y, uint32_t(region.z))});
+                }
+            }
+            if (!stop.stop_requested()) {
+                std::ranges::sort(cells, [](const DecorCell& a, const DecorCell& b) {
+                    return std::tie(a.ground, a.neighbours, a.order, a.index) < std::tie(b.ground, b.neighbours, b.order, b.index);
+                });
+            }
+            return cells;
+        }
+    } // namespace
+
+    bool validExemplar(const Exemplar& sample)
+    {
+        if (!validDimensions(sample.width, sample.height) || sample.cells.size() != size_t(sample.width) * sample.height
+            || sample.grounds.empty() || sample.grounds.size() > maxExemplarEntries || sample.labels.empty()
+            || sample.labels.size() > maxExemplarEntries || (!sample.groups.empty() && sample.groups.size() != sample.cells.size())) {
+            return false;
+        }
+        if (sample.bareBorders.size() > 4096 || std::ranges::find(sample.bareBorders, 0) != sample.bareBorders.end()
+            || std::ranges::adjacent_find(sample.bareBorders, std::greater_equal {}) != sample.bareBorders.end()) {
+            return false;
+        }
+        size_t bytes = 8 + 2 * sample.cells.size() + 3 * sample.groups.size();
+        for (size_t i = 0; i < sample.groups.size(); ++i) {
+            const auto group = sample.groups[i];
+            if (group && (group > i + 1 || !sample.cells[i] || sample.groups[group - 1] != group)) {
+                return false;
+            }
+        }
+        for (const auto& ground : sample.grounds) {
+            if (!ground.item || ground.name.empty() || ground.name.size() > 256 || ground.name.find('\0') != std::string::npos
+                || (!ground.brush && !ground.name.starts_with("item ")) || (ground.naturalClass > 4 && ground.naturalClass != 255)) {
+                return false;
+            }
+            bytes += 6 + ground.name.size();
+        }
+        for (const auto& label : sample.labels) {
+            if (!label.ground || label.ground > sample.grounds.size()) {
+                return false;
+            }
+            const auto end = std::ranges::find(label.items, 0);
+            if (std::ranges::any_of(std::ranges::subrange(end, label.items.end()), [](uint16_t id) { return id != 0; })) {
+                return false;
+            }
+            bytes += 3 + 2 * size_t(end - label.items.begin());
+        }
+        return bytes <= maxStyleProfileBytes / 2 && std::ranges::any_of(sample.cells, [](uint16_t id) { return id != 0; })
+            && std::ranges::all_of(sample.cells, [&](uint16_t id) { return id <= sample.labels.size(); });
+    }
+
+    // Binary little-endian records, encoded as lowercase hex for the tab-delimited profile.
+    std::string encodeExemplar(const Exemplar& sample)
+    {
+        std::string out;
+        const auto byte = [&](uint8_t v) {
+            constexpr std::string_view hex = "0123456789abcdef";
+            out += hex[v >> 4];
+            out += hex[v & 15];
+        };
+        const auto word = [&](uint16_t v) {
+            byte(uint8_t(v));
+            byte(uint8_t(v >> 8));
+        };
+        word(sample.width);
+        word(sample.height);
+        word(uint16_t(sample.grounds.size()));
+        word(uint16_t(sample.labels.size()));
+        for (const auto& ground : sample.grounds) {
+            word(ground.item);
+            byte(uint8_t(ground.brush) | uint8_t(ground.walkway << 1) | uint8_t(ground.blocking << 2));
+            byte(ground.naturalClass);
+            word(uint16_t(ground.name.size()));
+            for (const unsigned char ch : ground.name) {
+                byte(ch);
+            }
+        }
+        for (const auto& label : sample.labels) {
+            word(label.ground);
+            const auto count = size_t(std::ranges::find(label.items, 0) - label.items.begin());
+            byte(uint8_t(count) | uint8_t(label.manualBorder << 6) | uint8_t(label.blocking << 7));
+            for (const auto id : std::span(label.items).first(count)) {
+                word(id);
+            }
+        }
+        for (const auto cell : sample.cells) {
+            word(cell);
+        }
+        for (const auto group : sample.groups) {
+            word(uint16_t(group));
+            byte(uint8_t(group >> 16));
+        }
+        return out;
+    }
+
+    std::optional<Exemplar> decodeExemplar(std::string_view text)
+    {
+        if (text.size() > maxStyleProfileBytes || text.size() % 2) {
+            return std::nullopt;
+        }
+        bool good = true;
+        const auto byte = [&]() -> uint8_t {
+            if (text.size() < 2) {
+                good = false;
+                return 0;
+            }
+            unsigned value = 0;
+            const auto [ptr, error] = std::from_chars(text.data(), text.data() + 2, value, 16);
+            good &= error == std::errc {} && ptr == text.data() + 2;
+            text.remove_prefix(2);
+            return uint8_t(value);
+        };
+        const auto word = [&]() -> uint16_t {
+            const auto low = byte();
+            return uint16_t(low | (uint16_t(byte()) << 8));
+        };
+        Exemplar sample;
+        sample.width = word();
+        sample.height = word();
+        const auto grounds = word();
+        const auto labels = word();
+        if (!good || !validDimensions(sample.width, sample.height)) {
+            return std::nullopt;
+        }
+        const size_t cells = size_t(sample.width) * sample.height;
+        if (text.size() < 14 * size_t(grounds) + 6 * size_t(labels) + 4 * cells) {
+            return std::nullopt;
+        }
+        sample.grounds.resize(grounds);
+        sample.labels.resize(labels);
+        sample.cells.resize(cells);
+        for (auto& ground : sample.grounds) {
+            ground.item = word();
+            const auto brush = byte();
+            ground.brush = (brush & 1) != 0;
+            ground.walkway = (brush & 2) != 0;
+            ground.blocking = (brush & 4) != 0;
+            ground.naturalClass = byte();
+            const auto size = word();
+            if (!good || brush > 7 || size > 256 || text.size() < 2 * size_t(size)) {
+                return std::nullopt;
+            }
+            for (uint16_t i = 0; i < size; ++i) {
+                ground.name += char(byte());
+            }
+        }
+        for (auto& label : sample.labels) {
+            label.ground = word();
+            const auto flags = byte();
+            label.blocking = (flags & 128) != 0;
+            label.manualBorder = (flags & 64) != 0;
+            const auto count = size_t(flags & 63);
+            if (!good || count > label.items.size()) {
+                return std::nullopt;
+            }
+            for (auto& id : std::span(label.items).first(count)) {
+                id = word();
+                if (!id) {
+                    return std::nullopt;
+                }
+            }
+        }
+        const bool groups = text.size() == 10 * cells;
+        if (!groups && text.size() != 4 * cells) {
+            return std::nullopt;
+        }
+        for (auto& cell : sample.cells) {
+            cell = word();
+        }
+        if (groups) {
+            sample.groups.resize(cells);
+            for (auto& group : sample.groups) {
+                group = word();
+                group |= uint32_t(byte()) << 16;
+            }
+        }
+        if (!good || !validExemplar(sample)) {
+            return std::nullopt;
+        }
+        return sample;
+    }
+
+    std::expected<Exemplar, std::string> mergeExemplars(std::span<const Exemplar* const> samples)
+    {
+        Exemplar atlas;
+        size_t height = 0;
+        for (const auto* sample : samples) {
+            if (!sample || !validExemplar(*sample)) {
+                return std::unexpected("A sample has no usable exemplar.");
+            }
+            atlas.width = std::max(atlas.width, sample->width);
+            height += sample->height + 2;
+            atlas.bareBorders.insert(atlas.bareBorders.end(), sample->bareBorders.begin(), sample->bareBorders.end());
+        }
+        std::ranges::sort(atlas.bareBorders);
+        atlas.bareBorders.erase(std::ranges::unique(atlas.bareBorders).begin(), atlas.bareBorders.end());
+        if (!height || height - 2 > exemplarAtlasHeight || !validDimensions(atlas.width, uint16_t(height - 2))) {
+            return std::unexpected("The combined exemplar exceeds the cell limit. Use smaller sample rectangles.");
+        }
+        atlas.height = uint16_t(height - 2);
+        atlas.cells.resize(size_t(atlas.width) * atlas.height);
+        if (std::ranges::any_of(samples, [](const Exemplar* sample) { return !sample->groups.empty(); })) {
+            atlas.groups.resize(atlas.cells.size());
+        }
+        std::map<std::tuple<std::string_view, bool, uint16_t>, uint16_t> grounds;
+        std::map<std::tuple<uint16_t, ExemplarStack, bool, bool>, uint16_t> labels;
+        size_t row = 0;
+        for (const auto* sample : samples) {
+            std::vector<uint16_t> groundIds;
+            for (const auto& ground : sample->grounds) {
+                const auto [entry, added] = grounds.try_emplace({ground.name, ground.brush, ground.brush ? uint16_t(0) : ground.item});
+                if (added) {
+                    if (atlas.grounds.size() == maxExemplarEntries) {
+                        return std::unexpected("Too many exemplar grounds.");
+                    }
+                    atlas.grounds.push_back(ground);
+                    entry->second = uint16_t(atlas.grounds.size());
+                } else {
+                    auto& existing = atlas.grounds[entry->second - 1];
+                    existing.walkway |= ground.walkway;
+                    existing.blocking |= ground.blocking;
+                }
+                groundIds.push_back(entry->second);
+            }
+            std::vector<uint16_t> labelIds {0};
+            for (const auto& label : sample->labels) {
+                const uint16_t ground = groundIds[label.ground - 1];
+                const auto [entry, added] = labels.try_emplace({ground, label.items, label.blocking, label.manualBorder});
+                if (added) {
+                    if (atlas.labels.size() == maxExemplarEntries) {
+                        return std::unexpected("Too many exemplar labels.");
+                    }
+                    atlas.labels.push_back({ground, label.items, label.blocking, label.manualBorder});
+                    entry->second = uint16_t(atlas.labels.size());
+                }
+                labelIds.push_back(entry->second);
+            }
+            for (size_t y = 0; y < sample->height; ++y) {
+                for (size_t x = 0; x < sample->width; ++x) {
+                    atlas.cells[(row + y) * atlas.width + x] = labelIds[sample->cells[y * sample->width + x]];
+                    if (!sample->groups.empty()) {
+                        const auto group = sample->groups[y * sample->width + x];
+                        if (group) {
+                            const auto root = group - 1;
+                            atlas.groups[(row + y) * atlas.width + x]
+                                = uint32_t((row + root / sample->width) * atlas.width + root % sample->width + 1);
+                        }
+                    }
+                }
+            }
+            row += sample->height + 2;
+        }
+        return atlas;
+    }
+
+    std::expected<ExampleGrid, ExampleError> synthesizeExample(
+        const Exemplar& sample, const GenerationRegion& region, uint64_t seed, std::span<const uint8_t> mask,
+        std::span<const uint8_t> protection, std::stop_token stop
+    )
+    try {
+        const uint64_t count = uint64_t(region.width) * region.height;
+        if (stop.stop_requested()) {
+            return std::unexpected(ExampleError::Cancelled);
+        }
+        if (!validExemplar(sample) || !region.width || !region.height || count > 4'000'000 || region.x < 0 || region.y < 0 || region.z < 0
+            || (!mask.empty() && mask.size() != count) || (!protection.empty() && protection.size() != count)) {
+            return std::unexpected(ExampleError::InvalidInput);
+        }
+        const uint32_t sw = sample.width, sh = sample.height;
+        const uint32_t width = region.width, height = region.height;
+        constexpr std::array offsets {std::pair {1, 0}, std::pair {0, 1}, std::pair {-1, 0}, std::pair {0, -1}};
+        const auto writable = [&](size_t i) { return (mask.empty() || mask[i]) && (protection.empty() || !protection[i]); };
+        const auto pairKey
+            = [](uint16_t first, uint16_t second, unsigned axis) { return (uint64_t(axis) << 32) | (uint64_t(first) << 16) | second; };
+        const auto manualBorder = [&](uint16_t label) { return label && sample.labels[label - 1].manualBorder; };
+        const bool hasManualBorders = std::ranges::any_of(sample.labels, &ExemplarLabel::manualBorder);
+
+        std::vector<uint16_t> source(sample.cells.size()), baseLabel(sample.grounds.size() + 1);
+        std::vector<uint32_t> occupied, sourceCounts(baseLabel.size()), placedCounts(baseLabel.size());
+        for (size_t i = 0; i < source.size(); ++i) {
+            if (i % 4096 == 0 && stop.stop_requested()) {
+                return std::unexpected(ExampleError::Cancelled);
+            }
+            if (const auto label = sample.cells[i]) {
+                source[i] = sample.labels[label - 1].ground;
+                occupied.push_back(uint32_t(i));
+                ++sourceCounts[source[i]];
+                if (!baseLabel[source[i]] && (sample.groups.empty() || !sample.groups[i]) && !sample.labels[label - 1].items.front()) {
+                    baseLabel[source[i]] = label;
+                }
+            }
+        }
+        // Dense lookup for ordinary profiles, sparse lookup for large untrusted dictionaries.
+        const size_t stride = baseLabel.size();
+        std::vector<uint8_t> pairs(stride <= 1024 ? 2 * stride * stride : 0);
+        std::unordered_set<uint64_t> sparsePairs;
+        std::vector<uint32_t> transitions(stride), retainedTransitions(stride);
+        for (const auto i : occupied) {
+            for (const auto [next, axis] :
+                 {std::pair {i % sw + 1 < sw ? i + 1 : i, 0u}, std::pair {i + sw < source.size() ? i + sw : i, 1u}}) {
+                if (next != i && source[next]) {
+                    if (source[i] != source[next]) {
+                        for (const auto cell : {i, next}) {
+                            ++transitions[source[cell]];
+                            retainedTransitions[source[cell]] += manualBorder(sample.cells[cell]);
+                        }
+                    }
+                    if (pairs.empty()) {
+                        sparsePairs.insert(pairKey(source[i], source[next], axis));
+                    } else {
+                        pairs[(axis * stride + source[i]) * stride + source[next]] = 1;
+                    }
+                }
+            }
+        }
+        std::vector<uint8_t> preserveContext(stride);
+        for (size_t ground = 1; ground < stride; ++ground) {
+            // Raw ground graphics can encode their own edges. For brush grounds,
+            // defer to auto-borders unless the sample usually carries a manual stack.
+            preserveContext[ground]
+                = !sample.grounds[ground - 1].brush || (transitions[ground] && 4 * retainedTransitions[ground] >= 3 * transitions[ground]);
+        }
+        const auto groundAt = [&](int px, int py) {
+            return px >= 0 && px < int(sw) && py >= 0 && py < int(sh) ? source[size_t(py) * sw + px] : uint16_t(0);
+        };
+        const auto fitsTransition = [&](uint16_t ground, uint16_t expected, uint16_t actual) {
+            if (expected == actual) {
+                return true;
+            }
+            // A raw tile can keep its edge when the adjacent brush regenerates its own transition.
+            const auto& terrain = sample.grounds[ground - 1];
+            return !terrain.brush && !terrain.walkway && expected && expected != ground && !preserveContext[expected]
+                && !preserveContext[actual];
+        };
+        const auto allowed = [&](uint16_t first, uint16_t second, unsigned direction) {
+            if (!first || !second) {
+                return true; // outside the write mask
+            }
+            if (direction >= 2) {
+                std::swap(first, second);
+            }
+            const auto axis = direction % 2;
+            return pairs.empty() ? sparsePairs.contains(pairKey(first, second, axis))
+                                 : pairs[(axis * stride + first) * stride + second] != 0;
+        };
+        const auto groupOf = [&](size_t i) { return sample.groups.empty() ? 0u : sample.groups[i]; };
+        const auto walkway = [&](size_t i) { return sample.grounds[source[i] - 1].walkway; };
+        const auto passable = [&](size_t i) {
+            return source[i] && !sample.grounds[source[i] - 1].blocking && !sample.labels[sample.cells[i] - 1].blocking;
+        };
+        // Build an allocation-free member list for each footprint.
+        std::vector<uint32_t> nextMember(source.size());
+        for (size_t i = source.size(); i-- > 0;) {
+            const auto root = groupOf(i);
+            if (root && root != i + 1) {
+                nextMember[i] = std::exchange(nextMember[root - 1], uint32_t(i + 1));
+            }
+        }
+        std::map<uint32_t, std::vector<uint32_t>> landings;
+        std::vector<uint8_t> visited(source.size());
+        std::vector<uint32_t> deck;
+        for (const auto i : occupied) {
+            if (stop.stop_requested()) {
+                return std::unexpected(ExampleError::Cancelled);
+            }
+            if (!walkway(i) || groupOf(i) != i + 1) {
+                continue;
+            }
+            auto& shore = landings[i + 1];
+            uint32_t walkable = 0, start = i;
+            for (auto member = i + 1; member; member = nextMember[member - 1]) {
+                if (passable(member - 1)) {
+                    ++walkable;
+                    start = member - 1;
+                }
+            }
+            if (!walkable) {
+                continue;
+            }
+            deck.assign(1, start);
+            visited[start] = 1;
+            bool dangling = false;
+            for (size_t head = 0; head < deck.size(); ++head) {
+                const auto cell = deck[head];
+                unsigned degree = 0;
+                const auto before = shore.size();
+                for (const auto [dx, dy] : offsets) {
+                    const int x = int(cell % sw) + dx, y = int(cell / sw) + dy;
+                    if (x < 0 || y < 0 || x >= int(sw) || y >= int(sh)) {
+                        continue;
+                    }
+                    const auto next = uint32_t(y) * sw + x;
+                    if (!passable(next)) {
+                        continue;
+                    }
+                    if (groupOf(next) == i + 1) {
+                        ++degree;
+                        if (!std::exchange(visited[next], 1)) {
+                            deck.push_back(next);
+                        }
+                    } else if (!walkway(next) && !groupOf(next) && sample.grounds[source[next] - 1].naturalClass != 4) {
+                        shore.push_back(next);
+                    }
+                }
+                dangling |= degree <= 1 && shore.size() == before;
+            }
+            std::ranges::sort(shore);
+            const auto duplicates = std::ranges::unique(shore);
+            shore.erase(duplicates.begin(), duplicates.end());
+            if (dangling || deck.size() != walkable || shore.size() < 2) {
+                shore.clear();
+            }
+        }
+
+        ExampleGrid result {
+            std::vector<uint16_t>(size_t(count)), std::vector<uint16_t>(size_t(count)), std::vector<uint8_t>(size_t(count))
+        };
+        const uint32_t x0 = uint32_t(region.x), y0 = uint32_t(region.y), z = uint32_t(region.z);
+        uint16_t background = 0;
+        for (const auto i : occupied) {
+            const auto ground = source[i];
+            if (!groupOf(i) && !walkway(i) && sourceCounts[ground] > sourceCounts[background] && (width == 1 || allowed(ground, ground, 0))
+                && (height == 1 || allowed(ground, ground, 1))) {
+                background = ground;
+            }
+        }
+
+        // A sample with no uniform ground (for example a checkerboard) can start from a
+        // repeating 2x2 pattern, provided its wrap edges were also observed.
+        std::array<uint16_t, 4> fill {background, background, background, background};
+        if (!background) {
+            for (const auto i : occupied) {
+                if (i % sw + 1 >= sw || i + sw + 1 >= source.size()) {
+                    continue;
+                }
+                const std::array indices {i, i + 1, i + sw, i + sw + 1};
+                if (std::ranges::any_of(indices, [&](auto j) { return !source[j] || groupOf(j) || walkway(j); })) {
+                    continue;
+                }
+                fill = {source[i], source[i + 1], source[i + sw], source[i + sw + 1]};
+                if (allowed(fill[1], fill[0], 0) && allowed(fill[3], fill[2], 0) && allowed(fill[2], fill[0], 1)
+                    && allowed(fill[3], fill[1], 1)) {
+                    background = fill[0];
+                    break;
+                }
+            }
+            if (!background) {
+                return std::unexpected(ExampleError::InvalidInput);
+            }
+        }
+        for (uint32_t y = 0; y < height; ++y) {
+            if (stop.stop_requested()) {
+                return std::unexpected(ExampleError::Cancelled);
+            }
+            for (uint32_t x = 0; x < width; ++x) {
+                const auto i = size_t(y) * width + x;
+                if (writable(i)) {
+                    const auto ground = fill[((y0 + y) % 2) * 2 + (x0 + x) % 2];
+                    result.grounds[i] = ground;
+                    result.labels[i] = baseLabel[ground];
+                }
+            }
+        }
+
+        const auto water = [&](uint16_t ground) { return ground && sample.grounds[ground - 1].naturalClass == uint8_t(StyleKind::Water); };
+        constexpr size_t fragmentLimit = 4;
+        const auto neighbour = [](size_t i, int dx, int dy, uint32_t w, uint32_t h) -> std::optional<size_t> {
+            const int x = int(i % w) + dx, y = int(i / w) + dy;
+            if (x < 0 || y < 0 || x >= int(w) || y >= int(h)) {
+                return std::nullopt;
+            }
+            return size_t(y) * w + x;
+        };
+        using Fragment = std::array<size_t, fragmentLimit>;
+        const auto enclosedFragment
+            = [&](const auto& groundAtIndex, size_t i, auto ground, uint32_t w, uint32_t h, auto& members) -> size_t {
+            members[0] = i;
+            size_t size = 1;
+            for (size_t head = 0; head < size; ++head) {
+                for (const auto [dx, dy] : offsets) {
+                    const auto next = neighbour(members[head], dx, dy, w, h);
+                    const auto adjacent = next ? groundAtIndex(*next) : 0;
+                    if (!adjacent) {
+                        return 0;
+                    }
+                    const auto found = std::span(members).first(size);
+                    if (adjacent == ground && std::ranges::find(found, *next) == found.end()) {
+                        if (size == members.size()) {
+                            return 0;
+                        }
+                        members[size++] = *next;
+                    }
+                }
+            }
+            return size;
+        };
+        constexpr int patchSide = 12;
+        constexpr int overlap = 5;
+        constexpr int windowSide = patchSide + 2 * overlap;
+        constexpr int trials = 24;
+        // Start with a valid canvas. Each overlapping proposal is cut back wherever its
+        // boundary disagrees with the canvas. A forced removal can move the cut inland.
+        using Selection = std::array<uint8_t, windowSide * windowSide>;
+        const auto windowOrigin
+            = [](int anchor, int length, int extent) { return std::clamp(anchor - extent / 2, 0, std::max(0, length - extent)); };
+        // One-based source coordinates distinguish a quilted cell from the initial canvas.
+        std::vector<uint32_t> provenance(size_t(count), 0);
+        std::vector<uint8_t> examined(size_t(count), 0);
+        uint32_t examinedCells = 0;
+        std::vector<int> delta(stride);
+        std::vector<uint16_t> touched;
+        touched.reserve(windowSide * windowSide * 2);
+        for (int by = -int(y0 % patchSide); by < int(height); by += patchSide) {
+            for (int bx = -int(x0 % patchSide); bx < int(width); bx += patchSide) {
+                if (stop.stop_requested()) {
+                    return std::unexpected(ExampleError::Cancelled);
+                }
+                const auto random = at(seed, x0 + bx, y0 + by, z);
+                const int jitterX = int((random >> 8) % 5) - 2, jitterY = int((random >> 16) % 5) - 2;
+                const int left = std::max(0, bx - overlap + jitterX), top = std::max(0, by - overlap + jitterY);
+                const int pw = std::min(int(width), bx + patchSide + overlap + jitterX) - left;
+                const int ph = std::min(int(height), by + patchSide + overlap + jitterY) - top;
+                const auto dest = [&](int x, int y) { return size_t(top + y) * width + left + x; };
+                // Only balance the part of the canvas reached so far. The untouched
+                // background would otherwise make early patches overproduce rare grounds.
+                for (int y = 0; y < ph; ++y) {
+                    for (int x = 0; x < pw; ++x) {
+                        const auto i = dest(x, y);
+                        if (result.grounds[i] && !std::exchange(examined[i], 1)) {
+                            ++placedCounts[result.grounds[i]];
+                            ++examinedCells;
+                        }
+                    }
+                }
+                Selection best {};
+                int bestSx = 0, bestSy = 0;
+                int64_t bestScore = 0;
+                for (int trial = 0; trial < trials; ++trial) {
+                    const auto anchor = occupied[mix(random + trial) % occupied.size()];
+                    const int sx = windowOrigin(anchor % sw, sw, pw), sy = windowOrigin(anchor / sw, sh, ph);
+                    const auto src = [&](int x, int y) { return size_t(sy + y) * sw + sx + x; };
+                    const auto inside = [&](int x, int y) { return x >= 0 && x < pw && y >= 0 && y < ph; };
+                    Selection selected {};
+                    const auto includes = [&](uint32_t i) {
+                        const int x = int(i % sw) - sx, y = int(i / sw) - sy;
+                        return inside(x, y) && selected[y * windowSide + x];
+                    };
+                    for (int y = 0; y < ph && sy + y < int(sh); ++y) {
+                        for (int x = 0; x < pw && sx + x < int(sw); ++x) {
+                            const auto i = src(x, y), j = dest(x, y);
+                            selected[y * windowSide + x]
+                                = source[i] && result.grounds[j] && !result.atomic[j] && (!walkway(i) || groupOf(i));
+                        }
+                    }
+
+                    bool changed;
+                    do {
+                        changed = false;
+                        for (int y = 0; y < ph; ++y) {
+                            for (int x = 0; x < pw; ++x) {
+                                auto& cell = selected[y * windowSide + x];
+                                if (!cell) {
+                                    continue;
+                                }
+                                const auto i = src(x, y);
+                                for (unsigned direction = 0; direction < offsets.size(); ++direction) {
+                                    const auto [dx, dy] = offsets[direction];
+                                    const int nx = x + dx, ny = y + dy;
+                                    if ((inside(nx, ny) && selected[ny * windowSide + nx]) || left + nx < 0 || top + ny < 0
+                                        || left + nx >= int(width) || top + ny >= int(height)) {
+                                        continue;
+                                    }
+                                    const auto outside = dest(nx, ny);
+                                    const auto previous = result.grounds[outside];
+                                    if (!allowed(source[i], previous, direction)) {
+                                        cell = 0;
+                                        changed = true;
+                                        break;
+                                    }
+                                    if (previous && previous != source[i] && (preserveContext[source[i]] || preserveContext[previous])) {
+                                        // A ground pair observed elsewhere does not make this stack a transition.
+                                        const auto from = provenance[outside];
+                                        if ((preserveContext[source[i]] && !fitsTransition(source[i], groundAt(sx + nx, sy + ny), previous))
+                                            || (preserveContext[previous] && from
+                                                && !fitsTransition(
+                                                    previous, groundAt(int((from - 1) % sw) - dx, int((from - 1) / sw) - dy), source[i]
+                                                ))) {
+                                            cell = 0;
+                                            changed = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (cell && hasManualBorders) {
+                                    for (int dy = -1; dy <= 1 && cell; ++dy) {
+                                        for (int dx = -1; dx <= 1 && cell; ++dx) {
+                                            const int nx = x + dx, ny = y + dy;
+                                            if ((inside(nx, ny) && selected[ny * windowSide + nx]) || left + nx < 0 || top + ny < 0
+                                                || left + nx >= int(width) || top + ny >= int(height)) {
+                                                continue;
+                                            }
+                                            const auto outside = dest(nx, ny);
+                                            if (!result.grounds[outside]) {
+                                                continue;
+                                            }
+                                            if (manualBorder(result.labels[outside]) && source[i] != result.grounds[dest(x, y)]) {
+                                                cell = 0;
+                                                changed = true;
+                                            }
+                                            if (manualBorder(sample.cells[i]) && sx + nx >= 0 && sy + ny >= 0 && sx + nx < int(sw)
+                                                && sy + ny < int(sh)) {
+                                                const auto neighbour = source[src(nx, ny)];
+                                                if (neighbour && neighbour != result.grounds[outside]) {
+                                                    cell = 0;
+                                                    changed = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (!cell || !groupOf(i)) {
+                                    continue;
+                                }
+                                // A footprint can cross the nominal seam only if every member fits in the cut.
+                                for (auto member = groupOf(i); member; member = nextMember[member - 1]) {
+                                    if (!includes(member - 1)) {
+                                        cell = 0;
+                                        changed = true;
+                                        break;
+                                    }
+                                }
+                                if (cell && walkway(i)) {
+                                    const auto landing = landings.find(groupOf(i));
+                                    if (landing == landings.end() || landing->second.empty()
+                                        || !std::ranges::all_of(landing->second, includes)) {
+                                        cell = 0;
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    } while (changed);
+
+                    const auto proposedGround = [&](int x, int y) -> uint16_t {
+                        if (left + x < 0 || left + x >= int(width) || top + y < 0 || top + y >= int(height)) {
+                            return 0;
+                        }
+                        return inside(x, y) && selected[y * windowSide + x] ? source[src(x, y)] : result.grounds[dest(x, y)];
+                    };
+                    const auto proposedAtIndex = [&](size_t i) { return proposedGround(int(i % width) - left, int(i / width) - top); };
+                    Fragment clipped {};
+                    int64_t score = 0;
+                    for (int y = 0; y < ph; ++y) {
+                        for (int x = 0; x < pw; ++x) {
+                            if (!selected[y * windowSide + x]) {
+                                continue;
+                            }
+                            const auto old = result.grounds[dest(x, y)], ground = source[src(x, y)];
+                            --delta[old];
+                            ++delta[ground];
+                            touched.push_back(old);
+                            touched.push_back(ground);
+                            score += provenance[dest(x, y)] ? 1 : 5;
+                            // Cutting through a uniform area invents a terrain edge.
+                            // Score the entire cut, including the perimeter of the window.
+                            for (const auto [dx, dy] : offsets) {
+                                const int nx = x + dx, ny = y + dy;
+                                if ((inside(nx, ny) && selected[ny * windowSide + nx]) || left + nx < 0 || top + ny < 0
+                                    || left + nx >= int(width) || top + ny >= int(height)) {
+                                    continue;
+                                }
+                                const auto previous = result.grounds[dest(nx, ny)];
+                                const auto expected = sx + nx >= 0 && sx + nx < int(sw) && sy + ny >= 0 && sy + ny < int(sh)
+                                    ? source[size_t(sy + ny) * sw + sx + nx]
+                                    : 0;
+                                if (previous && previous != ground) {
+                                    // Look along both sides of the seam. A new edge can extend a
+                                    // straight run into the existing quilt, beyond this proposal.
+                                    if (old != ground && !groupOf(src(x, y))) {
+                                        constexpr int straightRunLimit = 6;
+                                        int run = 1;
+                                        for (const int step : {-1, 1}) {
+                                            for (int k = step; run < straightRunLimit; k += step) {
+                                                const int tx = dx == 0 ? k : 0, ty = dy == 0 ? k : 0;
+                                                if (proposedGround(x + tx, y + ty) != ground
+                                                    || proposedGround(nx + tx, ny + ty) != previous) {
+                                                    break;
+                                                }
+                                                ++run;
+                                            }
+                                        }
+                                        if (run == straightRunLimit) {
+                                            score -= 36;
+                                        }
+                                    }
+                                    // Check both the incoming patch and the existing quilt. Once a
+                                    // cut strands a footprint on a scrap of water it cannot be cleaned up.
+                                    const auto outside = dest(nx, ny);
+                                    const auto from = provenance[outside];
+                                    const auto priorNeighbour
+                                        = from ? groundAt(int((from - 1) % sw) - dx, int((from - 1) / sw) - dy) : previous;
+                                    if ((water(ground) && (!expected || expected == ground)
+                                         && enclosedFragment(proposedAtIndex, dest(x, y), ground, width, height, clipped))
+                                        || (water(previous) && priorNeighbour == previous
+                                            && enclosedFragment(proposedAtIndex, outside, previous, width, height, clipped))) {
+                                        score -= 48;
+                                    }
+                                }
+                                if (previous && previous != expected) {
+                                    score -= previous != ground && (!expected || expected == ground) ? 6 : 2;
+                                }
+                            }
+                        }
+                    }
+                    // Use the exemplar's ground frequencies as a soft tie-breaker.
+                    for (const auto ground : touched) {
+                        if (const auto change = std::exchange(delta[ground], 0)) {
+                            const auto target = int64_t(sourceCounts[ground]) * examinedCells / int64_t(occupied.size());
+                            const auto old = int64_t(placedCounts[ground]) - target;
+                            score += 3 * (std::abs(old) - std::abs(old + change));
+                        }
+                    }
+                    touched.clear();
+                    if (score > bestScore) {
+                        bestScore = score;
+                        best = selected;
+                        bestSx = sx;
+                        bestSy = sy;
+                    }
+                }
+
+                for (int y = 0; y < ph; ++y) {
+                    for (int x = 0; x < pw; ++x) {
+                        if (!best[y * windowSide + x]) {
+                            continue;
+                        }
+                        const auto i = size_t(bestSy + y) * sw + bestSx + x, j = dest(x, y);
+                        --placedCounts[result.grounds[j]];
+                        result.grounds[j] = source[i];
+                        ++placedCounts[source[i]];
+                        result.labels[j] = sample.cells[i];
+                        result.atomic[j] = groupOf(i) != 0;
+                        provenance[j] = uint32_t(i + 1);
+                    }
+                }
+                for (int y = 0; y < ph; ++y) {
+                    for (int x = 0; x < pw; ++x) {
+                        const auto i = size_t(bestSy + y) * sw + bestSx + x;
+                        if (!best[y * windowSide + x] || groupOf(i) != i + 1 || !walkway(i)) {
+                            continue;
+                        }
+                        for (const auto shore : landings.at(uint32_t(i + 1))) {
+                            result.atomic[dest(int(shore % sw) - bestSx, int(shore / sw) - bestSy)] = 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Continue the sampled neighbourhood into holes left by rejected cuts.
+        // With learned borders, keep the canvas grounds fixed and resolve their stacks below.
+        std::vector<uint32_t> pending;
+        constexpr uint32_t queued = std::numeric_limits<uint32_t>::max();
+        const auto enqueue = [&](size_t i) {
+            if (result.grounds[i] && !provenance[i]) {
+                provenance[i] = queued;
+                pending.push_back(uint32_t(i));
+            }
+        };
+        for (size_t i = 0; !hasManualBorders && i < provenance.size(); ++i) {
+            if (i % 4096 == 0 && stop.stop_requested()) {
+                return std::unexpected(ExampleError::Cancelled);
+            }
+            if (provenance[i] && provenance[i] != queued) {
+                for (const auto [dx, dy] : offsets) {
+                    if (const auto next = neighbour(i, dx, dy, width, height)) {
+                        enqueue(*next);
+                    }
+                }
+            }
+        }
+        for (size_t head = 0; head < pending.size(); ++head) {
+            if (head % 4096 == 0 && stop.stop_requested()) {
+                return std::unexpected(ExampleError::Cancelled);
+            }
+            const auto i = pending[head];
+            const auto random = at(seed, x0 + i % width, y0 + i / width, z);
+            std::array<uint16_t, 4> adjacent {};
+            std::array<uint16_t, 9> context {};
+            std::array<uint32_t, 9> continuations {};
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const auto next = neighbour(i, dx, dy, width, height);
+                    if ((!dx && !dy) || !next) {
+                        continue;
+                    }
+                    const auto from = provenance[*next];
+                    if (from && from != queued) {
+                        const auto slot = (dy + 1) * 3 + dx + 1;
+                        context[slot] = result.grounds[*next];
+                        if (const auto continuation = neighbour(from - 1, -dx, -dy, sw, sh)) {
+                            continuations[slot] = uint32_t(*continuation + 1);
+                        }
+                    }
+                }
+            }
+            for (unsigned direction = 0; direction < offsets.size(); ++direction) {
+                const auto [dx, dy] = offsets[direction];
+                if (const auto next = neighbour(i, dx, dy, width, height)) {
+                    adjacent[direction] = result.grounds[*next];
+                    enqueue(*next);
+                }
+            }
+
+            int bestScore = 0;
+            uint32_t best = 0;
+            const auto consider = [&](uint32_t candidate) {
+                if (!candidate) {
+                    return;
+                }
+                const auto from = candidate - 1;
+                const auto ground = source[from];
+                if (!ground || groupOf(from) || walkway(from)) {
+                    return;
+                }
+                if (ground != result.grounds[i]
+                    && (preserveContext[ground] || preserveContext[result.grounds[i]]
+                        || std::ranges::any_of(adjacent, [&](auto next) { return preserveContext[next]; }))) {
+                    return;
+                }
+                for (unsigned direction = 0; direction < adjacent.size(); ++direction) {
+                    if (!allowed(ground, adjacent[direction], direction)) {
+                        return;
+                    }
+                }
+                int score = 1;
+                for (int slot = 0; slot < int(context.size()); ++slot) {
+                    if (context[slot]) {
+                        if (const auto next = neighbour(from, slot % 3 - 1, slot / 3 - 1, sw, sh)) {
+                            score += source[*next] == context[slot] ? 3 : -1;
+                        }
+                    }
+                }
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = candidate;
+                }
+            };
+            for (size_t n = 0; n < continuations.size(); ++n) {
+                consider(continuations[(random + n) % continuations.size()]);
+            }
+            for (unsigned n = 0; n < 16; ++n) {
+                consider(occupied[mix(random + n) % occupied.size()] + 1);
+            }
+            if (best) {
+                provenance[i] = best;
+                result.grounds[i] = source[best - 1];
+                result.labels[i] = baseLabel[result.grounds[i]];
+            }
+        }
+        // Compare each water brush separately: bog and open water can have very
+        // different shapes even when both were mapped to the Water class.
+        struct ShoreDensity {
+            uint32_t area = 0, edges = 0;
+        };
+        const auto shoreDensity = [&](std::span<const uint16_t> grounds, uint32_t w, uint32_t h) {
+            std::vector<ShoreDensity> density(stride);
+            for (size_t i = 0; i < grounds.size() && !stop.stop_requested(); ++i) {
+                const auto ground = grounds[i];
+                if (!water(ground)) {
+                    continue;
+                }
+                ++density[ground].area;
+                for (const auto [dx, dy] : offsets) {
+                    const auto next = neighbour(i, dx, dy, w, h);
+                    density[ground].edges += next && grounds[*next] && grounds[*next] != ground;
+                }
+            }
+            return density;
+        };
+        const auto canReplaceStack = [&](size_t i) {
+            const auto label = result.labels[i];
+            // A single-item manual stack is entirely border. Keep mixed stacks
+            // and footprint parts, including protected walkway landings, intact.
+            return !result.atomic[i]
+                && (!label || !sample.labels[label - 1].items.front()
+                    || (manualBorder(label) && !sample.labels[label - 1].blocking && !sample.labels[label - 1].items[1]));
+        };
+        const auto resetStack = [&](size_t i) {
+            result.labels[i] = baseLabel[result.grounds[i]];
+            provenance[i] = 0;
+        };
+        const bool hasWater
+            = std::ranges::any_of(sample.grounds, [](const auto& ground) { return ground.naturalClass == uint8_t(StyleKind::Water); });
+        const auto learnedShore = hasWater ? shoreDensity(source, sw, sh) : std::vector<ShoreDensity> {};
+        if (hasWater) {
+            constexpr int longestMeasuredRun = 24;
+            std::vector<int> runLimit(stride, 4);
+            const auto shoreEdge
+                = [&](std::span<const uint16_t> grounds, size_t i, int dx, int dy, uint32_t w, uint32_t h, uint16_t shore, bool wet) {
+                      const auto next = neighbour(i, dx, dy, w, h);
+                      return next && grounds[i] && grounds[*next] && (grounds[i] == shore) == wet && (grounds[*next] == shore) != wet;
+                  };
+            const auto countRun = [&](std::span<const uint16_t> grounds, size_t i, int dx, int dy, uint32_t w, uint32_t h, uint16_t shore,
+                                      bool wet, int step, int limit) {
+                int run = 0;
+                while (run < limit) {
+                    const int distance = (run + 1) * step;
+                    const auto next = neighbour(i, dy * distance, dx * distance, w, h);
+                    if (!next || !shoreEdge(grounds, *next, dx, dy, w, h, shore, wet)) {
+                        break;
+                    }
+                    ++run;
+                }
+                return run;
+            };
+            for (const auto i : occupied) {
+                if (stop.stop_requested()) {
+                    return std::unexpected(ExampleError::Cancelled);
+                }
+                const auto shore = source[i];
+                if (!learnedShore[shore].edges || runLimit[shore] == longestMeasuredRun) {
+                    continue;
+                }
+                for (const auto [dx, dy] : offsets) {
+                    if (shoreEdge(source, i, dx, dy, sw, sh, shore, true) && !countRun(source, i, dx, dy, sw, sh, shore, true, -1, 1)) {
+                        const int run = countRun(source, i, dx, dy, sw, sh, shore, true, 1, longestMeasuredRun - 1);
+                        runLimit[shore] = std::max(runLimit[shore], 1 + run);
+                    }
+                }
+            }
+            const auto grounded = std::ranges::count_if(result.grounds, [](auto ground) { return ground != 0; });
+            // Round patch-sized corners first, then clean up narrow tips and notches.
+            constexpr std::array radii {6, 4, 2, 1};
+            std::vector<uint32_t> minimumArea(stride);
+            std::vector<uint16_t> before;
+            for (const int radius : radii) {
+                if (stop.stop_requested()) {
+                    return std::unexpected(ExampleError::Cancelled);
+                }
+                auto output = shoreDensity(result.grounds, width, height);
+                std::vector<uint8_t> rough(stride);
+                std::vector<int> areaBias(stride);
+                for (size_t ground = 1; ground < stride; ++ground) {
+                    const auto expected = int64_t(learnedShore[ground].area) * grounded;
+                    if (radius == radii.front()) {
+                        // Keep underrepresented water from losing any more area
+                        // and give well-represented shores a small rounding margin.
+                        const auto nearTarget = uint32_t(95 * expected / (100 * int64_t(occupied.size())));
+                        minimumArea[ground] = std::min(output[ground].area, nearTarget);
+                    }
+                    rough[ground] = learnedShore[ground].edges && !preserveContext[ground]
+                        && uint64_t(output[ground].edges) * learnedShore[ground].area
+                            > uint64_t(learnedShore[ground].edges) * output[ground].area;
+                    if (rough[ground]) {
+                        const auto actual = int64_t(output[ground].area) * int64_t(occupied.size());
+                        areaBias[ground]
+                            = int(std::clamp((expected - actual) * (3 * radius * radius + 1) / actual, int64_t(-radius), int64_t(radius)));
+                    }
+                }
+                if (std::ranges::none_of(rough, [](auto value) { return value != 0; })) {
+                    break;
+                }
+                before = result.grounds;
+                for (size_t i = 0; i < before.size() && !stop.stop_requested(); ++i) {
+                    const auto current = before[i];
+                    if (!current || preserveContext[current] || sample.grounds[current - 1].walkway || !canReplaceStack(i)
+                        || (water(current) && output[current].area <= minimumArea[current])) {
+                        continue;
+                    }
+                    std::array<uint16_t, offsets.size()> adjacent {};
+                    for (size_t direction = 0; direction < offsets.size(); ++direction) {
+                        const auto [dx, dy] = offsets[direction];
+                        if (const auto next = neighbour(i, dx, dy, width, height)) {
+                            adjacent[direction] = result.grounds[*next];
+                        }
+                    }
+                    uint16_t best = 0;
+                    int bestVotes = 0;
+                    const auto currentVotes = std::ranges::count(adjacent, current);
+                    for (size_t j = 0; j < adjacent.size(); ++j) {
+                        const auto candidate = adjacent[j];
+                        if (!candidate || candidate == current || preserveContext[candidate] || sample.grounds[candidate - 1].walkway
+                            || (!rough[current] && !rough[candidate]) || (radius == 1 && currentVotes > 1)
+                            || std::ranges::contains(std::span(adjacent).first(j), candidate)) {
+                            continue;
+                        }
+                        bool fits = true;
+                        for (unsigned direction = 0; direction < adjacent.size(); ++direction) {
+                            fits &= adjacent[direction] && allowed(candidate, adjacent[direction], direction);
+                        }
+                        if (!fits) {
+                            continue;
+                        }
+                        const auto shore = rough[current] ? current : candidate;
+                        int same = 0, opposite = 0;
+                        for (int dy = -radius; dy <= radius; ++dy) {
+                            for (int dx = -radius; dx <= radius; ++dx) {
+                                if (dx * dx + dy * dy > radius * radius) {
+                                    continue;
+                                }
+                                if (const auto next = neighbour(i, dx, dy, width, height); next && before[*next]) {
+                                    ((before[*next] == shore) == (current == shore) ? same : opposite)++;
+                                }
+                            }
+                        }
+                        const int votes = int(std::ranges::count(adjacent, candidate));
+                        const auto bias = current == shore ? -areaBias[shore] : areaBias[shore];
+                        if (opposite + bias > same && votes >= currentVotes && votes > bestVotes) {
+                            best = candidate;
+                            bestVotes = votes;
+                        }
+                    }
+                    if (!best) {
+                        continue;
+                    }
+                    if (water(current)) {
+                        // Leave the last few tiles of a pond to the whole-component
+                        // cleanup below. Trimming it one tile at a time can leave
+                        // a speck pinned in place by a retained stack.
+                        std::array<size_t, fragmentLimit + 1> pond {};
+                        const auto liveGround = [&](size_t cell) { return result.grounds[cell]; };
+                        if (enclosedFragment(liveGround, i, current, width, height, pond) == pond.size()) {
+                            continue;
+                        }
+                    }
+                    if (water(current) && currentVotes > 1) {
+                        // Removing the centre must not strand parts of a lake.
+                        // The even bits are cardinal neighbours in the 8-cell ring.
+                        constexpr std::array ring {std::pair {1, 0},  std::pair {1, 1},   std::pair {0, 1},  std::pair {-1, 1},
+                                                   std::pair {-1, 0}, std::pair {-1, -1}, std::pair {0, -1}, std::pair {1, -1}};
+                        unsigned same = 0;
+                        for (size_t j = 0; j < ring.size(); ++j) {
+                            const auto [dx, dy] = ring[j];
+                            same |= unsigned(result.grounds[*neighbour(i, dx, dy, width, height)] == current) << j;
+                        }
+                        constexpr unsigned cardinal = 0x55;
+                        const auto start = same & cardinal;
+                        unsigned connected = std::bit_floor(start);
+                        for (size_t step = 0; step < ring.size() && (connected & start) != start; ++step) {
+                            connected |= ((connected << 1) | (connected >> 1) | (connected << 7) | (connected >> 7)) & same;
+                        }
+                        if ((connected & start) != start) {
+                            continue;
+                        }
+                    }
+                    const auto shore = rough[current] ? current : best;
+                    const bool wet = best == shore;
+                    bool longEdge = false;
+                    for (size_t direction = 0; direction < offsets.size(); ++direction) {
+                        if ((adjacent[direction] == shore) == wet || runLimit[shore] == longestMeasuredRun) {
+                            continue;
+                        }
+                        const auto [dx, dy] = offsets[direction];
+                        // Keep some room below the sample's longest straight
+                        // edge so the filter does not turn every corner into a flat seam.
+                        const int limit = std::max(4, 2 * runLimit[shore] / 3);
+                        const int backward = countRun(result.grounds, i, dx, dy, width, height, shore, wet, -1, limit);
+                        const int forward = countRun(result.grounds, i, dx, dy, width, height, shore, wet, 1, limit - backward);
+                        longEdge |= backward + forward == limit;
+                    }
+                    if (longEdge) {
+                        continue;
+                    }
+                    std::array<size_t, 8> neighbouringBorders {};
+                    size_t borderCount = 0;
+                    bool protectedContext = false;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const auto next = neighbour(i, dx, dy, width, height);
+                            if ((!dx && !dy) || !next || !result.grounds[*next]) {
+                                continue;
+                            }
+                            const auto ground = result.grounds[*next];
+                            if (preserveContext[ground] || sample.grounds[ground - 1].walkway) {
+                                protectedContext = true;
+                            }
+                            if (manualBorder(result.labels[*next])) {
+                                protectedContext |= !canReplaceStack(*next);
+                                neighbouringBorders[borderCount++] = *next;
+                            }
+                        }
+                    }
+                    if (!protectedContext) {
+                        output[current].area -= water(current);
+                        output[best].area += water(best);
+                        result.grounds[i] = best;
+                        resetStack(i);
+                        for (const auto cell : std::span(neighbouringBorders).first(borderCount)) {
+                            resetStack(cell);
+                        }
+                    }
+                }
+            }
+        }
+        // Measure small features against the water brush they border. On land,
+        // different grass and dirt brushes still form a single island or spur.
+        constexpr uint32_t land = uint32_t(std::numeric_limits<uint16_t>::max()) + 1;
+        const auto phase = [&](uint16_t ground) -> uint32_t { return water(ground) || !ground ? ground : land; };
+        struct Feature {
+            size_t size = 0;
+            size_t kind = 0;
+            uint16_t shore = 0;
+        };
+        const auto featureAt = [&](std::span<const uint16_t> grounds, size_t i, uint32_t w, uint32_t h, Fragment& members) {
+            const auto center = phase(grounds[i]);
+            if (!center) {
+                return Feature {};
+            }
+            const auto readPhase = [&](size_t cell) { return phase(grounds[cell]); };
+            const auto size = enclosedFragment(readPhase, i, center, w, h, members);
+            Feature feature;
+            if (size) {
+                if (*std::ranges::min_element(std::span(members).first(size)) != i) {
+                    return feature;
+                }
+                feature = {size, size - 1, 0};
+            } else {
+                std::array<uint32_t, offsets.size()> adjacent {};
+                size_t same = 0, attachment = 0;
+                for (size_t direction = 0; direction < offsets.size(); ++direction) {
+                    const auto [dx, dy] = offsets[direction];
+                    const auto next = neighbour(i, dx, dy, w, h);
+                    if (!next || !(adjacent[direction] = readPhase(*next))) {
+                        return feature;
+                    }
+                    if (adjacent[direction] == center) {
+                        ++same;
+                        attachment = *next;
+                    }
+                }
+                members[0] = i;
+                if (same == 1) {
+                    feature = {1, fragmentLimit, 0};
+                    size_t links = 0;
+                    for (const auto [dx, dy] : offsets) {
+                        const auto next = neighbour(attachment, dx, dy, w, h);
+                        if (!next || !grounds[*next]) {
+                            return Feature {};
+                        }
+                        links += readPhase(*next) == center;
+                    }
+                    if (links == 2) {
+                        members[1] = attachment;
+                        feature = {2, fragmentLimit + 1, 0};
+                    }
+                } else if (center == land && same == 2 && adjacent[0] == adjacent[2] && adjacent[1] == adjacent[3]) {
+                    // Opposite waters across a one-tile land strip.
+                    feature = {1, fragmentLimit + 2, 0};
+                }
+            }
+            if (!feature.size) {
+                return feature;
+            }
+            for (const auto cell : std::span(members).first(feature.size)) {
+                for (const auto [dx, dy] : offsets) {
+                    const auto next = neighbour(cell, dx, dy, w, h);
+                    if (!next || !grounds[*next]) {
+                        return Feature {};
+                    }
+                    const auto adjacent = readPhase(*next);
+                    if (adjacent == center) {
+                        continue;
+                    }
+                    const auto shore = center == land ? uint16_t(adjacent) : uint16_t(center);
+                    if (feature.shore && feature.shore != shore) {
+                        return Feature {};
+                    }
+                    feature.shore = shore;
+                }
+            }
+            return feature;
+        };
+        constexpr size_t kindsPerPhase = fragmentLimit + 3;
+        using FeatureCounts = std::array<uint32_t, 2 * kindsPerPhase>;
+        const auto kindOf = [&](const Feature& feature, uint16_t ground) { return feature.kind + (water(ground) ? 0 : kindsPerPhase); };
+        const auto countFeatures = [&](std::span<const uint16_t> grounds, uint32_t w, uint32_t h) {
+            std::vector<FeatureCounts> counts(stride);
+            Fragment members {};
+            for (size_t i = 0; i < grounds.size() && !stop.stop_requested(); ++i) {
+                const auto feature = featureAt(grounds, i, w, h, members);
+                if (feature.shore) {
+                    ++counts[feature.shore][kindOf(feature, grounds[i])];
+                }
+            }
+            return counts;
+        };
+        if (hasWater) {
+            const auto learned = countFeatures(source, sw, sh);
+            std::vector<uint8_t> usesSmallPools(stride);
+            for (size_t shore = 1; shore < stride; ++shore) {
+                uint64_t poolArea = 0;
+                for (size_t size = 1; size <= fragmentLimit; ++size) {
+                    poolArea += size * learned[shore][size - 1];
+                }
+                // Preserve fine shoreline detail when small pools are common in this brush.
+                usesSmallPools[shore] = 256 * poolArea >= learnedShore[shore].area;
+            }
+            // Removing a tip can expose a shorter tip or an enclosed pool.
+            constexpr int cleanupPasses = 3;
+            for (int pass = 0; pass < cleanupPasses; ++pass) {
+                const auto density = shoreDensity(result.grounds, width, height);
+                auto excess = countFeatures(result.grounds, width, height);
+                for (size_t shore = 1; shore < stride; ++shore) {
+                    const auto& original = learnedShore[shore];
+                    const auto& generated = density[shore];
+                    for (size_t kind = 0; original.area && kind < excess[shore].size(); ++kind) {
+                        if (usesSmallPools[shore]
+                            || (kind % kindsPerPhase >= fragmentLimit
+                                && uint64_t(generated.edges) * original.area <= uint64_t(original.edges) * generated.area)) {
+                            excess[shore][kind] = 0;
+                            continue;
+                        }
+                        const auto limit = (uint64_t(learned[shore][kind]) * generated.area + original.area / 2) / original.area;
+                        excess[shore][kind] -= uint32_t(std::min<uint64_t>(excess[shore][kind], limit));
+                    }
+                }
+                bool changed = false;
+                Fragment members {};
+                for (size_t i = 0; i < result.grounds.size() && !stop.stop_requested(); ++i) {
+                    const auto feature = featureAt(result.grounds, i, width, height, members);
+                    if (!feature.shore || preserveContext[feature.shore]) {
+                        continue;
+                    }
+                    auto& remaining = excess[feature.shore][kindOf(feature, result.grounds[i])];
+                    const auto cells = std::span(members).first(feature.size);
+                    if (!remaining || std::ranges::any_of(cells, [&](auto cell) {
+                            const auto ground = result.grounds[cell];
+                            return result.atomic[cell] || preserveContext[ground] || sample.grounds[ground - 1].walkway;
+                        })) {
+                        continue;
+                    }
+                    struct Edge {
+                        uint16_t ground;
+                        unsigned direction;
+                    };
+                    std::array<Edge, fragmentLimit * offsets.size()> edges;
+                    size_t edgeCount = 0;
+                    for (const auto cell : cells) {
+                        for (unsigned direction = 0; direction < offsets.size(); ++direction) {
+                            const auto [dx, dy] = offsets[direction];
+                            const auto next = *neighbour(cell, dx, dy, width, height);
+                            if (!std::ranges::contains(cells, next)) {
+                                edges[edgeCount++] = {result.grounds[next], direction};
+                            }
+                        }
+                    }
+                    const auto boundary = std::span(edges).first(edgeCount);
+                    uint16_t replacement = 0;
+                    size_t bestVotes = 0;
+                    for (const auto& edge : boundary) {
+                        const auto candidate = edge.ground;
+                        if (phase(candidate) == phase(result.grounds[i]) || preserveContext[candidate]
+                            || sample.grounds[candidate - 1].walkway
+                            || (cells.size() > 1 && (!allowed(candidate, candidate, 0) || !allowed(candidate, candidate, 1)))) {
+                            continue;
+                        }
+                        const auto votes = size_t(std::ranges::count(boundary, candidate, &Edge::ground));
+                        if (votes > bestVotes && std::ranges::all_of(boundary, [&](const Edge& other) {
+                                return allowed(candidate, other.ground, other.direction);
+                            })) {
+                            replacement = candidate;
+                            bestVotes = votes;
+                        }
+                    }
+                    if (replacement) {
+                        changed = true;
+                        --remaining;
+                        for (const auto cell : cells) {
+                            result.grounds[cell] = replacement;
+                            resetStack(cell);
+                        }
+                    }
+                }
+                if (!changed || stop.stop_requested()) {
+                    break;
+                }
+            }
+        }
+        if (hasManualBorders && sw >= 3 && sh >= 3 && width >= 3 && height >= 3) {
+            // Fill the canvas from matching neighbourhoods and repair bare edges
+            // on quilted cells whose original neighbourhood changed.
+            const auto neighbourhood = [](std::span<const uint16_t> grounds, size_t i, size_t row) {
+                return std::array {grounds[i - row - 1], grounds[i - row],     grounds[i - row + 1], grounds[i - 1],      grounds[i],
+                                   grounds[i + 1],       grounds[i + row - 1], grounds[i + row],     grounds[i + row + 1]};
+            };
+            using Stencil = std::array<uint16_t, 9>;
+            using Stack = std::tuple<Stencil, bool, uint16_t>;
+            std::vector<Stack> stacks;
+            stacks.reserve(occupied.size());
+            for (const auto i : occupied) {
+                if (!groupOf(i) && i % sw && i % sw + 1 < sw && i >= sw && i + sw < source.size()) {
+                    const auto stencil = neighbourhood(source, i, sw);
+                    if (std::ranges::find(stencil, 0) == stencil.end()) {
+                        stacks.emplace_back(stencil, !manualBorder(sample.cells[i]), sample.cells[i]);
+                    }
+                }
+            }
+            std::ranges::sort(stacks);
+            for (uint32_t y = 1; y + 1 < height && !stacks.empty(); ++y) {
+                if (stop.stop_requested()) {
+                    return std::unexpected(ExampleError::Cancelled);
+                }
+                for (uint32_t x = 1; x + 1 < width; ++x) {
+                    const auto i = size_t(y) * width + x;
+                    const auto ground = result.grounds[i];
+                    const auto label = result.labels[i];
+                    const bool retainedBorder = manualBorder(label);
+                    if (!ground || result.atomic[i] || (provenance[i] && label != baseLabel[ground] && !retainedBorder)) {
+                        continue;
+                    }
+                    const auto stencil = neighbourhood(result.grounds, i, width);
+                    const auto from = provenance[i] - 1;
+                    if (provenance[i]
+                        && ((!retainedBorder && std::ranges::all_of(stencil, [&](auto next) { return next == ground; }))
+                            || (from % sw && from % sw + 1 < sw && from >= sw && from + sw < source.size()
+                                && neighbourhood(source, from, sw) == stencil))) {
+                        continue;
+                    }
+                    const auto matches = std::ranges::equal_range(stacks, stencil, {}, [](const Stack& stack) -> const Stencil& {
+                        return std::get<0>(stack);
+                    });
+                    const auto end = provenance[i]
+                        ? std::ranges::partition_point(matches, [](const Stack& stack) { return !std::get<1>(stack); })
+                        : matches.end();
+                    const auto candidates = std::ranges::subrange(matches.begin(), end);
+                    if (retainedBorder && std::ranges::contains(candidates, label, [](const Stack& stack) { return std::get<2>(stack); })) {
+                        continue;
+                    }
+                    if (!candidates.empty()) {
+                        const auto random = at(seed, x0 + x, y0 + y, z);
+                        result.labels[i] = std::get<2>(matches.begin()[random % (end - matches.begin())]);
+                    } else if (retainedBorder && std::ranges::find(stencil, 0) == stencil.end()) {
+                        resetStack(i);
+                    }
+                }
+            }
+        }
+        if (sample.groups.empty() && !hasManualBorders) {
+            const auto from = decorOrder(source, sw, sh, {}, seed ^ 0x86bd128cULL, stop);
+            const auto to = decorOrder(result.grounds, region.width, region.height, region, seed ^ 0xa608f155ULL, stop);
+            size_t first = 0, target = 0;
+            while (target < to.size() && !stop.stop_requested()) {
+                const auto ground = to[target].ground;
+                while (from[first].ground < ground) {
+                    ++first;
+                }
+                size_t end = first + 1, targetEnd = target + 1;
+                while (end < from.size() && from[end].ground == ground) {
+                    ++end;
+                }
+                while (targetEnd < to.size() && to[targetEnd].ground == ground) {
+                    ++targetEnd;
+                }
+                const uint64_t n = targetEnd - target, m = end - first;
+                const auto phase = at(seed ^ ground, x0, y0, z) % m;
+                for (uint64_t j = 0; j < n; ++j) {
+                    result.labels[to[target + j].index] = sample.cells[from[first + (j * m + phase) / n].index];
+                }
+                first = end;
+                target = targetEnd;
+            }
+        }
+        if (stop.stop_requested()) {
+            return std::unexpected(ExampleError::Cancelled);
+        }
+        return result;
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(ExampleError::AllocationFailed);
+    }
+
+    std::vector<uint8_t> exampleClasses(const Exemplar& sample, std::span<const uint16_t> grounds)
+    {
+        std::vector<uint8_t> classes;
+        classes.reserve(grounds.size());
+        for (const auto ground : grounds) {
+            classes.push_back(ground ? sample.grounds[ground - 1].naturalClass : 255);
+        }
+        return classes;
+    }
+
+    uint64_t exampleWorkingBytes(const Exemplar& sample, uint64_t cells)
+    {
+        const uint64_t grounds = sample.grounds.size() + 1;
+        const auto adjacency = grounds <= 1024 ? 2 * grounds * grounds : 128 * sample.cells.size();
+        const auto seamStencils = std::ranges::any_of(sample.labels, &ExemplarLabel::manualBorder) ? 40 * sample.cells.size() : 0;
+        return 72 * cells + 64 * sample.cells.size() + adjacency + seamStencils + 65536;
+    }
+} // namespace rme::procedural

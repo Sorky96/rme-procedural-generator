@@ -145,6 +145,60 @@ std::expected<LevelRepairReport, ReachabilityError> repairLevelReach(
     }
 } catch (const std::bad_alloc&) { return std::unexpected(ReachabilityError::AllocationFailed); }
 
+std::expected<LevelRepairReport, ReachabilityError>
+repairExampleReach(const LevelPlan& plan, const LevelReachabilityReport& reach, std::span<uint8_t> mask, std::stop_token stop)
+try {
+    if (!reach.start || std::ranges::find(mask, 1) == mask.end()) {
+        return LevelRepairReport {};
+    }
+    const auto w = plan.region.width, h = plan.region.height;
+    if (plan.floors.size() != 1 || mask.size() != size_t(w) * h || reach.reached.size() != mask.size()) {
+        return std::unexpected(ReachabilityError::InvalidGrid);
+    }
+    auto repairPlan = plan;
+    auto& open = repairPlan.floors.front().walkable;
+    for (size_t i = 0; i < mask.size(); ++i) {
+        open[i] &= mask[i] != 2;
+    }
+    open = component(open, uint32_t(*reach.start), w, h);
+    auto seen = reach.reached;
+    std::vector<uint32_t> queue;
+    constexpr uint32_t limit = 64;
+    for (uint32_t i = 0; i < mask.size(); ++i) {
+        if (i % 4096 == 0 && stop.stop_requested()) {
+            return std::unexpected(ReachabilityError::Cancelled);
+        }
+        if (!open[i] || mask[i] || seen[i]) {
+            continue;
+        }
+        queue.assign(1, i);
+        seen[i] = 1;
+        for (size_t head = 0; head < queue.size(); ++head) {
+            if (head % 4096 == 0 && stop.stop_requested()) {
+                return std::unexpected(ReachabilityError::Cancelled);
+            }
+            neighbours(queue[head], w, h, [&](uint32_t j) {
+                if (open[j] && !mask[j] && !seen[j]) {
+                    seen[j] = 1;
+                    queue.push_back(j);
+                }
+            });
+        }
+        if (queue.size() > 1) {
+            repairPlan.pois.push_back({LevelPoiKind::Site, {0, i}});
+        }
+        if (repairPlan.pois.size() == limit) {
+            break;
+        }
+    }
+    if (repairPlan.pois.empty()) {
+        return LevelRepairReport {};
+    }
+    return repairLevelReach(repairPlan, mask, limit, stop);
+} catch (const std::bad_alloc&) {
+    return std::unexpected(ReachabilityError::AllocationFailed);
+}
+
 std::expected<LevelWorld, ReachabilityError> buildLevelWorld(
     SurfaceGrid surface, DecorGrid decor, uint64_t seed, const SurfaceTuning& tuning,
     const DecorTuning& decorTuning, std::span<const ExitShape> caveShapes,
@@ -316,6 +370,12 @@ std::expected<LevelRepairReport, ReachabilityError> repairLevelReach(
                         if (world.surface.cells[j] != SurfaceKind::Lake && world.surface.cells[j] != SurfaceKind::River) return;
                         world.surface.cells[j] = bridges ? SurfaceKind::Bridge : SurfaceKind::Shore;
                         if (bridges) world.surface.bridgeAxes[j] = axis;
+                        if (!bridges) {
+                            if (world.surface.fordCells.empty()) {
+                                world.surface.fordCells.resize(n);
+                            }
+                            world.surface.fordCells[j] = 1;
+                        }
                         result.bridges += bridges;
                         clearDecor(f, j);
                     };

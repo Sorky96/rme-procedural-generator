@@ -114,13 +114,30 @@ std::expected<MountainStage, SurfaceError> buildMountains(SurfaceGrid surface, c
 	return MountainStage{std::move(surface), std::move(floors)};
 }
 
-SurfaceResult buildSurface(const GenerationConfig& config, MapExtent extent, SurfaceBudget budget,
-	std::span<const uint8_t> mask, std::span<const uint8_t> protection, std::stop_token stop) {
-	auto grid = generateSurface({config.region, config.seed, config.surface}, extent, budget, mask, protection, stop);
+SurfaceConfig surfaceConfigOf(const GenerationConfig& config, const GroundProfile& profile)
+{
+    return {
+        config.region,
+        config.seed,
+        config.surface,
+        profile.walkway ? profile.walkway->permille : 0,
+        profile.waterSharePpm,
+        profile.walkwayShape,
+        profile.keepNaturalIslands,
+        profile.waterSharePpm && profileNeedsEdgeClearance(profile)
+    };
+}
+
+SurfaceResult buildSurface(
+    const SurfaceConfig& config, bool vegetation, MapExtent extent, SurfaceBudget budget, std::span<const uint8_t> mask,
+    std::span<const uint8_t> protection, const DecorTuning& decorTuning, std::stop_token stop
+)
+{
+    auto grid = generateSurface(config, extent, budget, mask, protection, stop);
 	if (!grid) return std::unexpected(grid.error());
 	std::optional<DecorGrid> decor;
-	if (config.vegetation) {
-		auto generated = generateDecoration(*grid, config.seed, config.decor, stop);
+	if (vegetation) {
+        auto generated = generateDecoration(*grid, config.seed, decorTuning, stop);
 		if (!generated) return std::unexpected(generated.error());
 		decor = std::move(*generated);
 	}
@@ -232,6 +249,23 @@ std::expected<PreparationPreflight, PreparationError> preflight(
 	if (contextCells > budget.maxContextCells) return fail(PreparationInputError::ContextLimit);
 	if (budget.maxChanges == 0) return fail(PreparationInputError::ChangeLimit);
 
+    if (profile.exemplar) {
+        const auto& exemplar = *profile.exemplar;
+        if (config.algorithm != GenerationAlgorithm::Surface || profile.count != 0 || !validExemplar(exemplar)) {
+            return fail(PreparationInputError::InvalidProfile);
+        }
+        const uint64_t cells = layout->cellCount;
+        const uint64_t exemplarBytes = exemplar.cells.size() * sizeof(uint16_t) + exemplar.labels.size() * sizeof(ExemplarLabel)
+            + exemplar.grounds.size() * (sizeof(ExemplarGround) + 320) + exemplar.groups.size() * sizeof(uint32_t);
+        const uint64_t planBytes = sizeof(GroundPlan) + cells * 5 + exemplarBytes;
+        const uint64_t semanticBytes = exampleWorkingBytes(exemplar, cells) + copyWorkingBytes(exemplar.cells.size())
+            + copyWorkingBytes(cells) + exemplarBytes + cells * (config.surface.repairReach ? 100 : 12);
+        if (!reserve(planBytes) || !reserve(semanticBytes)) {
+            return fail(PreparationInputError::MemoryLimit);
+        }
+        return PreparationPreflight {cells, remaining, semanticBytes, planBytes, g_version.GetAssetRevision()};
+    }
+
 	const uint8_t expectedBrushes = config.algorithm == GenerationAlgorithm::Surface ?
 		GroundProfile::surfaceCount : GroundProfile::groundRollCount;
 	if (config.algorithm == GenerationAlgorithm::Surface) {
@@ -296,6 +330,23 @@ std::expected<PreparationPreflight, PreparationError> preflight(
 		if (!validName(name.size())) return fail(PreparationInputError::InvalidProfile);
 		profileBytes += stringCopyBytes(name.size());
 	}
+    bool groundDecor = false;
+    for (const auto& palette : profile.groundDecor) {
+        if (!palette) {
+            continue;
+        }
+        if (!vegetation || palette->picks.size() > maxGroundDecorPicks) {
+            return fail(PreparationInputError::InvalidProfile);
+        }
+        groundDecor |= !palette->picks.empty();
+        profileBytes += kSnapshotAllocationOverhead + palette->picks.size() * sizeof(StyleMix);
+        for (const auto& pick : palette->picks) {
+            if (!validName(pick.brush.size())) {
+                return fail(PreparationInputError::InvalidProfile);
+            }
+            profileBytes += stringCopyBytes(pick.brush.size());
+        }
+    }
 	if (profile.structures.size() > GroundProfile::structureCount) return fail(PreparationInputError::InvalidProfile);
 	for (const auto& structure : profile.structures) {
 		if (structure.cells.size() > GroundProfile::structureCells) return fail(PreparationInputError::InvalidProfile);
@@ -336,6 +387,13 @@ std::expected<PreparationPreflight, PreparationError> preflight(
 		&profile.dungeonFloor, &profile.dungeonWall, &profile.dungeonStairs, &profile.dungeonDescent}) {
 		if (!name->empty()) profileBytes += stringCopyBytes(name->size());
 	}
+	if (profile.walkway) {
+        const auto& [brush, permille] = *profile.walkway;
+        if (config.algorithm != GenerationAlgorithm::Surface || !validName(brush.size()) || !permille || permille > 1000) {
+            return fail(PreparationInputError::InvalidProfile);
+        }
+        profileBytes += stringCopyBytes(brush.size());
+    }
 	// Borrowed, allocation-free length check: an oversized client ID is rejected before any
 	// stage copies it. The view is used only here and never stored.
 	const uint64_t clientLength = g_version.GetCurrentVersionIDView().size();
@@ -367,7 +425,8 @@ std::expected<PreparationPreflight, PreparationError> preflight(
 	uint64_t semanticBytes = outputBytes + kSnapshotAllocationOverhead;
 	if (config.algorithm == GenerationAlgorithm::Surface) {
 		// The surface generator also holds working fields and queues; reserve its bound up front.
-		const auto surface = validateSurface({ config.region, config.seed, config.surface }, extent,
+		const auto surface
+            = validateSurface(surfaceConfigOf(config, profile), extent,
 			{ budget.maxCells, UINT64_MAX, UINT64_MAX }, mask, {}, stop);
 		if (!surface) return fail(fromSurface(surface.error()));
 		if (surface->workingBytes > std::numeric_limits<uint64_t>::max() - semanticBytes) {
@@ -381,7 +440,16 @@ std::expected<PreparationPreflight, PreparationError> preflight(
 		semanticBytes += 2 * cellCount + 2 * kSnapshotAllocationOverhead;
 		// The I63 margin mask, alive with them.
 		if (config.protectionMargin) semanticBytes += cellCount + kSnapshotAllocationOverhead;
-		if (background) {
+        if (groundDecor || (vegetation && profile.walkwayItems.front().id)) {
+            // Connectivity scratch and, for matching coverage, up to five ranked lists with spare capacity.
+            const uint64_t bytesPerCell = profile.matchDecorCoverage ? 36 : 20;
+            const uint64_t overhead = (profile.matchDecorCoverage ? 11 : 6) * kSnapshotAllocationOverhead;
+            if (cellCount > (UINT64_MAX - semanticBytes - overhead) / bytesPerCell) {
+                return fail(PreparationInputError::MemoryLimit);
+            }
+            semanticBytes += cellCount * bytesPerCell + overhead;
+        }
+        if (background) {
 			// The worker owns a mask copy; combined protection is moved into it.
 			if (cellCount > UINT64_MAX - semanticBytes - kSnapshotAllocationOverhead) return fail(PreparationInputError::MemoryLimit);
 			semanticBytes += cellCount + kSnapshotAllocationOverhead;
@@ -478,7 +546,113 @@ TerrainPreparationSteps runPreparation(
         std::unique_ptr<PreparedTerrain> plateau;
         std::unique_ptr<PreparedTerrain::Levels> levels;
         {
-			if (input.config.algorithm == GenerationAlgorithm::Surface) {
+            if (profile.exemplar) {
+                preserved = preservedContentOf(*snapshot);
+                preserved.margin = input.config.protectionMargin;
+                const auto margin
+                    = protectionMarginCells(input.protection, config.region.width, config.region.height, config.protectionMargin);
+                for (size_t i = 0; i < margin.size(); ++i) {
+                    preserved.marginCells += margin[i] && input.mask[i] && !input.protection[i];
+                }
+                // Exemplar previews never place outer borders on empty tiles.
+                auto keepClear = surfaceKeepClear(*snapshot);
+                for (size_t i = 0; i < cellCount; ++i) {
+                    keepClear[i] |= input.protection[i];
+                }
+                struct ExampleStage {
+                    ExampleGrid grid;
+                    CopyAssessment copy;
+                    SurfaceGrid surface;
+                    std::optional<CandidateMetrics> metrics;
+                };
+                using Result = std::expected<ExampleStage, ExampleError>;
+                auto work = [exemplar = *profile.exemplar, region = config.region, seed = config.seed, mask = input.mask,
+                             protection = std::move(keepClear), index = budget.copyIndex,
+                             measure = budget.measureCandidate](std::stop_token token) -> Result {
+                    for (uint64_t attempt = 0; attempt < 3; ++attempt) {
+                        auto grid = synthesizeExample(exemplar, region, seed + attempt * 0x9e3779b97f4a7c15ULL, mask, protection, token);
+                        if (!grid) {
+                            return std::unexpected(grid.error());
+                        }
+                        auto copy = assessExampleCopy(exemplar, region, grid->grounds, index, token);
+                        if (!copy) {
+                            return std::unexpected(token.stop_requested() ? ExampleError::Cancelled : ExampleError::InvalidInput);
+                        }
+                        if (copy->hardFail() && attempt != 2) {
+                            continue;
+                        }
+                        constexpr std::array kinds {
+                            SurfaceKind::Grass, SurfaceKind::Dirt, SurfaceKind::Rock, SurfaceKind::Shore, SurfaceKind::Lake
+                        };
+                        SurfaceGrid surface;
+                        surface.region = region;
+                        surface.cells.reserve(grid->grounds.size());
+                        for (const auto label : grid->grounds) {
+                            if (!label) {
+                                surface.cells.push_back(SurfaceKind::Preserve);
+                                continue;
+                            }
+                            const auto& ground = exemplar.grounds[label - 1];
+                            surface.cells.push_back(
+                                ground.walkway                           ? SurfaceKind::Bridge
+                                    : ground.naturalClass < kinds.size() ? kinds[ground.naturalClass]
+                                                                         : SurfaceKind::Path
+                            );
+                        }
+                        std::optional<CandidateMetrics> metrics;
+                        if (measure) {
+                            auto measured = candidateMetricsOf(surface, token);
+                            if (!measured) {
+                                return std::unexpected(token.stop_requested() ? ExampleError::Cancelled : ExampleError::InvalidInput);
+                            }
+                            metrics = std::move(*measured);
+                        }
+                        return ExampleStage {std::move(*grid), std::move(*copy), std::move(surface), std::move(metrics)};
+                    }
+                    return std::unexpected(ExampleError::InvalidInput);
+                };
+                Result stage = std::unexpected(ExampleError::Cancelled);
+                if (background) {
+                    CoreTask<Result> task(std::move(work));
+                    while (!task.done()) {
+                        if (stop.stop_requested()) {
+                            co_return fail(PreparationInputError::Cancelled);
+                        }
+                        co_await std::suspend_always {};
+                    }
+                    stage = task.take();
+                } else {
+                    stage = work(stop);
+                }
+                if (!stage) {
+                    co_return fail(
+                        stage.error() == ExampleError::Cancelled              ? PreparationInputError::Cancelled
+                            : stage.error() == ExampleError::AllocationFailed ? PreparationInputError::MemoryLimit
+                                                                              : PreparationInputError::InvalidParameters
+                    );
+                }
+                plan = {config, profile, g_version.GetCurrentVersionID(), input.mapGeneration, input.mapRevision, input.assetRevision};
+                plan.items.resize(cellCount);
+                levels = std::make_unique<PreparedTerrain::Levels>();
+                levels->plan.region = config.region;
+                auto& floor = levels->plan.floors.emplace_back(LevelFloor {config.region.z, std::vector<uint8_t>(cellCount)});
+                levels->blockingMask.resize(cellCount);
+                for (size_t i = 0; i < cellCount; ++i) {
+                    if (i % 4096 == 0 && stop.stop_requested()) {
+                        co_return fail(PreparationInputError::Cancelled);
+                    }
+                    if (const auto label = stage->grid.grounds[i]) {
+                        plan.items[i] = profile.exemplar->grounds[label - 1].item;
+                        floor.walkable[i] = !g_item_definitions.get(plan.items[i]).hasFlag(ItemFlag::Unpassable);
+                    }
+                    ++surfaceCells[size_t(stage->surface.cells[i])];
+                }
+                plan.exampleLabels = std::move(stage->grid.labels);
+                plan.exampleAtomic = std::move(stage->grid.atomic);
+                preserved.contacts = preservedContacts(*snapshot, stage->surface.cells);
+                copyAssessment = std::move(stage->copy);
+                candidateMetrics = std::move(stage->metrics);
+            } else if (input.config.algorithm == GenerationAlgorithm::Surface) {
 				// I63: surfaceKeepClear includes the margin around existing tiles; counted here on cells otherwise writable.
 				preserved = preservedContentOf(*snapshot);
 				preserved.margin = input.config.protectionMargin;
@@ -489,12 +663,15 @@ TerrainPreparationSteps runPreparation(
 				std::vector<uint8_t> protection = input.protection;
 				for (size_t i = 0; i < protection.size(); ++i) protection[i] |= keepClear[i];
 				const SurfaceBudget surfaceBudget{budget.maxCells, semanticBytes, semanticBytes};
+                const auto surfaceConfig = surfaceConfigOf(input.config, profile);
 				SurfaceResult generated = std::unexpected(SurfaceError::Cancelled);
 				if (background) {
                     const auto completion = std::exchange(surfaceWorkerCompletionProbe, nullptr);
-                    CoreTask<SurfaceResult> task([config = input.config, extent = input.extent, surfaceBudget, mask = input.mask,
-                                                  protection = std::move(protection), completion](std::stop_token token) {
-                        auto result = buildSurface(config, extent, surfaceBudget, mask, protection, token);
+                    CoreTask<SurfaceResult> task([surfaceConfig, config = input.config, extent = input.extent, surfaceBudget,
+                                                  mask = input.mask, protection = std::move(protection),
+                                                  completion](std::stop_token token) {
+                        auto result
+                            = buildSurface(surfaceConfig, config.vegetation, extent, surfaceBudget, mask, protection, config.decor, token);
                         if (completion) {
                             completion(token);
                         }
@@ -506,7 +683,10 @@ TerrainPreparationSteps runPreparation(
 					}
 					generated = task.take();
 				} else {
-					generated = buildSurface(input.config, input.extent, surfaceBudget, input.mask, protection, stop);
+					generated = buildSurface(
+                        surfaceConfig, input.config.vegetation, input.extent, surfaceBudget, input.mask, protection, input.config.decor,
+                        stop
+                    );
 				}
 				if (stop.stop_requested()) co_return fail(PreparationInputError::Cancelled);
 				if (g_version.GetAssetRevision() != input.assetRevision) co_return fail(PreviewError::StaleSnapshot);
@@ -612,6 +792,10 @@ TerrainPreparationSteps runPreparation(
                             floorProfile.brushes[0] = profile.plateauGround;
                             floorProfile.wall.clear(); floorProfile.door.clear(); floorProfile.campfire.clear();
                             floorProfile.grassMix = {}; floorProfile.grassMixPermille = {};
+                            floorProfile.groundDecor = {};
+                            floorProfile.walkway.reset();
+                            floorProfile.walkwayShape.reset();
+                            floorProfile.walkwayItems = {};
                             floorProfile.grassMixDecorKeep = GroundProfile {}.grassMixDecorKeep; floorProfile.grassMixDecor = {}; floorProfile.treeMix = {}; floorProfile.treeMixPermille = {}; floorProfile.bushMix = {}; floorProfile.bushMixPermille = {}; floorProfile.overlay = {}; floorProfile.overlayTreePpm = {}; floorProfile.overlayGroundPpm = {}; floorProfile.interior = {}; floorProfile.interiorPpm = {}; floorProfile.wallStacks = {}; floorProfile.structures = {}; floorProfile.carpet.clear(); floorProfile.carpetPpm = 0; floorProfile.waterTree.clear();
                         }
                         auto resolved = resolveSurfacePlan(floorInput, floorGrid, floorProfile, semanticBytes, stop,
@@ -632,7 +816,9 @@ TerrainPreparationSteps runPreparation(
                         if (world->surface.cells[e] == SurfaceKind::Rock && blocking[e] == 2) blocking[e] = 0;
                     if (input.config.surface.repairReach) {
                         auto work = [ownedWorld = std::move(*world), walls = !profile.wall.empty(), rockBlocks,
-                            caveShapes, fordLength = input.config.surface.fordLength, bridges = !profile.bridgeBrush.empty(),
+                            caveShapes,
+                                     fordLength = input.config.surface.fordLength,
+                                     bridges = !profile.bridgeBrush.empty() || profile.walkway.has_value(),
                             blocking = std::move(blocking)](std::stop_token token) mutable {
                             auto repaired = repairLevelReach(ownedWorld, walls, rockBlocks, caveShapes, {}, fordLength, bridges, blocking, token);
                             return std::pair(std::move(ownedWorld), std::move(repaired));
@@ -996,6 +1182,10 @@ TerrainPreparationSteps runPreparation(
                         if (!withStoreys) upperProfile.wall.clear();
                         upperProfile.door.clear();
                         upperProfile.campfire.clear();
+                        upperProfile.groundDecor = {};
+                        upperProfile.walkway.reset();
+                        upperProfile.walkwayShape.reset();
+                        upperProfile.walkwayItems = {};
                         // Caps and storeys use their own ground; the learned mixes belong to the surface below.
                         upperProfile.grassMix = {}; upperProfile.grassMixPermille = {};
                         upperProfile.grassMixDecorKeep = GroundProfile {}.grassMixDecorKeep; upperProfile.grassMixDecor = {}; upperProfile.treeMix = {}; upperProfile.treeMixPermille = {}; upperProfile.bushMix = {}; upperProfile.bushMixPermille = {}; upperProfile.overlay = {}; upperProfile.overlayTreePpm = {}; upperProfile.overlayGroundPpm = {}; upperProfile.interior = {}; upperProfile.interiorPpm = {}; upperProfile.wallStacks = {}; upperProfile.structures = {}; upperProfile.carpet.clear(); upperProfile.carpetPpm = 0; upperProfile.waterTree.clear();
@@ -1232,6 +1422,7 @@ TerrainPreparationSteps runPreparation(
             using SliceClock = std::chrono::steady_clock;
             constexpr auto slice = std::chrono::milliseconds(8);
             auto deadline = SliceClock::now() + slice;
+            bool exampleRepair = profile.exemplar && input.config.surface.repairReach;
             for (;;) {
                 std::vector<uint8_t> repairMask(levels->blockingMask.size());
                 for (size_t f = 0; f < previews.size(); ++f) for (size_t i = 0; i < cellCount; ++i) {
@@ -1245,10 +1436,22 @@ TerrainPreparationSteps runPreparation(
                     const auto* tile = previews[f]->getBuffer().getTile(position);
                     levels->plan.floors[f].walkable[i] &= tile && tile->ground;
                     uint8_t blocks = tile && tile->ground && tile->ground->isBlocking() ? 2 : 0;
-                    if (tile) for (const auto& item : tile->items) if (item->isBlocking() &&
-                        !(!plans[f]->doors.empty() && plans[f]->doors[i] && item->isBrushDoor() && !item->isLocked())) {
-                        const bool decor = !plans[f]->decor.empty() && plans[f]->decor[i] == item->getID();
-                        blocks = std::max<uint8_t>(blocks, item->isBorder() || decor ? 1 : 2);
+                    if (tile) {
+                        const auto& floorPlan = *plans[f];
+                        const bool exemplarCell = !floorPlan.exampleAtomic.empty() && floorPlan.exampleAtomic[i];
+                        for (const auto& item : tile->items) {
+                            if (!item->isBlocking()
+                                || (!floorPlan.doors.empty() && floorPlan.doors[i] && item->isBrushDoor() && !item->isLocked())) {
+                                continue;
+                            }
+                            const bool example = !floorPlan.exampleLabels.empty() && floorPlan.exampleLabels[i] && !item->isWall();
+                            const bool decor = example || (!floorPlan.decor.empty() && floorPlan.decor[i] == item->getID());
+                            // Exemplar shorelines are part of the terrain. Do not cut
+                            // holes in them to connect land separated by blocking borders.
+                            const bool border = item->isBorder();
+                            const bool permanent = exemplarCell || (profile.exemplar && border);
+                            blocks = std::max<uint8_t>(blocks, !permanent && (border || decor) ? 1 : 2);
+                        }
                     }
                     levels->blockingMask[f * cellCount + i] = blocks != 0;
                     repairMask[f * cellCount + i] = blocks;
@@ -1274,12 +1477,20 @@ TerrainPreparationSteps runPreparation(
                     if (!levels->report.walkable[i]) co_return fail(PreviewError::InvalidPlan);
                 const bool complete = levels->report.allReached() && levels->report.walkableEdges == levels->report.edges;
                 if (!input.config.surface.repairReach) break;
-                levels->repair.unrepaired = !complete;
-                if (complete || levels->repair.repairs == 64) break;
+                if (!profile.exemplar) {
+                    levels->repair.unrepaired = !complete;
+                }
+                if ((complete && !exampleRepair) || levels->repair.repairs == 64) {
+                    break;
+                }
                 co_await std::suspend_always{};
                 decltype(repairLevelReach(levels->plan, repairMask, 0, stop)) repaired = std::unexpected(ReachabilityError::Cancelled);
                 {
-                    auto work = [&plan = levels->plan, &repairMask, limit = 64 - levels->repair.repairs](std::stop_token token) {
+                    auto work = [&plan = levels->plan, &reach = levels->report, &repairMask, exampleRepair,
+                                 limit = 64 - levels->repair.repairs](std::stop_token token) {
+                        if (exampleRepair) {
+                            return repairExampleReach(plan, reach, repairMask, token);
+                        }
                         return repairLevelReach(plan, repairMask, limit, token);
                     };
                     if (background) {
@@ -1294,6 +1505,10 @@ TerrainPreparationSteps runPreparation(
                 deadline = SliceClock::now() + slice;
                 if (!repaired) co_return fail(repaired.error() == ReachabilityError::Cancelled ?
                     PreparationInputError::Cancelled : PreparationInputError::AllocationFailed);
+                if (exampleRepair) {
+                    levels->repair.unrepaired = repaired->unrepaired;
+                    exampleRepair = false;
+                }
                 if (!repaired->repairs) break; // stable: no legal clearance remains
                 levels->repair.repairs += repaired->repairs;
                 levels->repair.removedDecor += repaired->removedDecor;

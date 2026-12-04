@@ -48,7 +48,15 @@ Open **Map > Generate terrain... > Reference Style > Learn from open map...**. I
 
 To learn a profile, open a map of your own and follow the same menu path. Enter the bounds of a representative single-floor surface region or click **Use map selection** with a single-floor selection active. Check **I have the right to use this map for local style learning** and click **Read rectangle**. Review the class column in **Ground mapping** and keep the tabs between columns. Enter a new **Profile name**, then click **Analyze**. When analysis finishes, click **Save profile**. The generator lists the saved profile under **Reference Style > Style profile** for the matching client. [Profile files and compatibility](FORMATS.md) · [Learning troubleshooting](TROUBLESHOOTING.md#learning-and-copy-index-editing)
 
+Newly learned profiles synthesize terrain from the sample's ground patterns and item stacks when selected. Include whole scenery objects and both landings of each walkway in the learning rectangle. The generator keeps recognized footprints whole, places walkways with walkable landings, and keeps sampled borders that the border pass would miss. The **Vegetation** checkbox controls sampled scenery. The generator honors the target mask and protection margin and checks for copied 16 × 16 natural-ground windows with I53. Relearn older profiles to capture footprints and hand-placed borders.
+
 After step 6, you can learn from the new terrain you placed in the walkthrough. In the reopened map, use **X** and **Y** `500`, **Floor** `7`, **Width** and **Height** `192`, and **Profile name** `user-guide-style`.
+
+To learn wooden walkways, sample the planks with the surrounding land and water. Leave the planks **Unmapped** in **Ground mapping**. The ground item name must match a wall brush with walkable horizontal and vertical ground variants. The profile learns the most common matching brush, its share, typical widths and runs, junction density, and the frequency of one eligible item per plank tile. Generation uses these measurements for bank crossings, piers and platforms. Water availability and selection shape can limit the result. Relearn under a new profile name to keep the original alongside the updated style.
+
+Newly learned walkway styles with decoration turn on **Vegetation** when selected. The generator matches learned decoration coverage for each ground class where it can preserve access. Walkway styles with still water use the learned water share after terrain cleanup.
+
+The **Bridge brush** still controls bridges placed by **Repair unreachable places**. Leaving **Bridge brush** empty uses the learned walkway brush for repairs when the profile has one, or sand fords otherwise. Learned walkways can appear with repairs disabled.
 
 ![Learn from open map showing the demo ground mapping](images/user-guide/learn-from-open-map.png)
 

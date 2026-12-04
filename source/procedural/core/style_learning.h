@@ -12,6 +12,10 @@ struct GroundDoodadItems {
     std::string doodad;
     uint64_t items = 0;
 };
+struct GroundDecorObservations {
+    std::span<const GroundDoodadItems> picks;
+    std::span<const uint64_t> decoratedCells; // indexed by sample ground key, counted once per cell
+};
 // Stacked items that are not trees, bushes or stones (or blocking walls, doors, tables, carpets, borders) of one name
 // (doodad brush or "raw:item:<id>") on tiles of one ground key: onTree on tiles that also hold a tree, onGround on the others.
 struct GroundOverlayItems {
@@ -30,11 +34,15 @@ struct PlacedStack {
     bool wallLike = false; // an item of it is named as a wall, pillar, column or railing (a wall laid without a brush)
 };
 struct LearningSample {
+    std::optional<StyleMix> walkway;
+    std::optional<WalkwayShape> walkwayShape;
+    WalkwayItems walkwayItems {};
     StyleStats stats;
     uint64_t present = 0, recognized = 0;
     StylePalette palette;
     DecorContext decor;               // tree/bush/stone counts by ground context, from the decor traits
     StyleDecorPalette decorPalette;
+    StyleGroundDecorPalettes groundDecor {};
     std::array<StyleMix, maxGrassMix> grassMix; // further grass brushes with at least 5% of the grass tiles each
     std::array<StyleMix, maxTreeMix> treeMix; // further tree brushes with at least 5% of the tree items each
     std::array<StyleMix, maxTreeMix> bushMix; // further bush brushes with at least 5% of the bush items each
@@ -62,6 +70,7 @@ struct LearningSample {
     CandidateMetrics metrics {};
     // Present tiles of each merged sample, heaviest first; empty for a sample read as one.
     std::vector<uint64_t> sampleWeights;
+    std::optional<Exemplar> exemplar;
 };
 inline constexpr size_t maxLearningSamples = 8;
 // The generator builds its land from the Grass kind. A sample whose land is mostly sand (a desert) has almost no
@@ -71,10 +80,13 @@ void promoteMainLand(std::vector<KeyMapEntry>& mapping, const SemanticMap& map);
 // Surface-only, bounded input. Unknown keys remain visible in the denominator.
 // `doodadItems` are the stacked doodad items per ground key and brush read from the same rectangle; `groundItems` the
 // ground item of every tile of it, row-major (0 = none), for the structures; without it none are learned.
-std::expected<LearningSample, std::string> inspectLearningSample(const SemanticMap& map,
-    std::span<const KeyMapEntry> mapping, std::span<const GroundDoodadItems> doodadItems, bool permission, std::stop_token stop = {},
-    std::span<const GroundOverlayItems> overlayItems = {}, std::span<const GroundDoodadItems> wallBrushes = {}, std::span<const PlacedStack> placedStacks = {},
-    std::span<const GroundDoodadItems> carpetItems = {}, std::span<const uint16_t> groundItems = {});
+std::expected<LearningSample, std::string> inspectLearningSample(
+    const SemanticMap& map, std::span<const KeyMapEntry> mapping, std::span<const GroundDoodadItems> doodadItems, bool permission,
+    std::stop_token stop = {}, std::span<const GroundOverlayItems> overlayItems = {}, std::span<const GroundDoodadItems> wallBrushes = {},
+    std::span<const PlacedStack> placedStacks = {}, std::span<const GroundDoodadItems> carpetItems = {},
+    std::span<const uint16_t> groundItems = {}, GroundDecorObservations groundDecor = {}, std::span<const uint16_t> walkwayKeys = {},
+    std::span<const uint16_t> walkwayItems = {}, std::optional<Exemplar> exemplar = {}
+);
 std::expected<StyleProfile, std::string> fitLearningSample(const LearningSample& sample,
     std::vector<KeyMapEntry> mapping, std::string client, std::string otb, std::string dat,
     std::stop_token stop = {});

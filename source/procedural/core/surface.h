@@ -3,9 +3,11 @@
 
 #include "procedural/core/generation.h"
 
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <vector>
@@ -20,12 +22,31 @@ enum class SurfaceKind : uint8_t { Preserve = 0, Grass, Dirt, Rock, Shore, Lake,
 enum class BridgeAxis : uint8_t { None, Horizontal, Vertical };
 
 // All fields below are pure functions of (seed, absolute coordinates) and of
-// whole-region thresholds. A mask or protection therefore never changes the
-// value of another cell. Integer math only, so results do not depend on the FPU.
+// whole-region thresholds. Integer math only, so results do not depend on the FPU.
+struct WalkwayShape {
+    uint32_t minWidth = 1, maxWidth = 1;
+    uint32_t minRun = 1, maxRun = 1;
+    uint32_t junctionPermille = 0;
+    auto operator<=>(const WalkwayShape&) const = default;
+};
+
+inline constexpr uint32_t maxWalkwayWidth = 8, maxWalkwayRun = 32;
+
+constexpr bool validWalkwayShape(const WalkwayShape& shape)
+{
+    return shape.minWidth >= 1 && shape.minWidth <= shape.maxWidth && shape.maxWidth <= maxWalkwayWidth && shape.minRun >= 1
+        && shape.minRun <= shape.maxRun && shape.maxRun <= maxWalkwayRun && shape.junctionPermille <= 1000;
+}
+
 struct SurfaceConfig {
 	GenerationRegion region;
 	uint64_t seed = 0;
 	SurfaceTuning tuning;
+	uint32_t walkwayPermille = 0; // routes use only writable ground and water
+    std::optional<uint32_t> waterSharePpm; // natural water share, excluding learned walkways
+    std::optional<WalkwayShape> walkwayShape;
+    bool keepNaturalIslands = false;
+    bool waterShareInsideBorder = false; // preview reserves a one-cell outer border
 };
 
 // Working memory is an upper-bound estimate, not a measurement.
@@ -51,7 +72,9 @@ struct SurfaceGrid {
 	std::vector<uint32_t> fires;
 	// Z entrances: RockFace on Rock or FloorHole on Grass/Dirt; same x/y one floor below.
 	std::vector<uint32_t> entrances;
-    std::vector<BridgeAxis> bridgeAxes; // empty without repair bridges; one axis per cell otherwise
+    std::vector<BridgeAxis> bridgeAxes; // empty without bridges; one axis per cell otherwise
+    std::vector<uint32_t> walkwayCells; // learned bridges, sorted by row-major index
+    bool keepNaturalIslands = false;
 	// Floor cells of ruins drawn with the land ground instead of the floor (SurfaceTuning::ruinFloorPercent; a listed cell that
 	// is no longer Floor is ignored); they keep the
 	// building's walls. Empty unless set.
@@ -59,7 +82,8 @@ struct SurfaceGrid {
 	// Loose floor tiles around ruins: Grass or Dirt cells drawn with the floor ground (a listed cell that is no longer Grass
 	// or Dirt is ignored). Empty unless set.
 	std::vector<uint32_t> strewn;
-	[[nodiscard]] bool valid() const noexcept;
+    std::vector<uint8_t> fordCells; // Shore stamped to cross water, excluded from learned decoration
+    [[nodiscard]] bool valid() const noexcept;
 	uint64_t fingerprint() const;
 };
 
@@ -109,7 +133,14 @@ void trimSpits(std::vector<SurfaceKind>& kinds, uint32_t width, uint32_t height)
 // Crossings of at least 8 water cells get a natural shape (swinging axis, varying width, iteration 14d) driven by the seed and the
 // absolute position of the area; shorter ones stay straight.
 // `repair` (iteration 23): only components that hold a door or an exit and are not the start's component get a ford, whatever their size.
-struct FordShape { uint64_t seed = 0; int32_t x = 0; int32_t y = 0; bool repair = false; std::span<const uint32_t> sites = {}; };
+struct FordShape {
+    uint64_t seed = 0;
+    int32_t x = 0;
+    int32_t y = 0;
+    bool repair = false;
+    std::span<const uint32_t> sites = {};
+    std::span<uint8_t> fordCells = {};
+};
 
 std::expected<void, SurfaceError> placeFords(std::vector<SurfaceKind>& kinds, uint32_t width, uint32_t height, uint32_t reach,
 	std::span<const uint32_t> doors, std::stop_token stop = {}, FordShape shape = {});

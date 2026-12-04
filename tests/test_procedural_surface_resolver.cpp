@@ -3,50 +3,35 @@
 // Resolves surface v2 against the loaded 1098-BlackTek client and runs the existing
 // GroundBorderCalculator over the result. It adds no border logic of its own.
 #include "app/main.h"
-#include "procedural_probe_warnings.h"
-#include "procedural/adapter/generation_input.h"
-#include "procedural/core/reachability.h"
-#include "procedural/adapter/surface_resolver.h"
-#include "procedural/adapter/ground_resolver.h"
 #include "app/managers/version_manager.h"
 #include "app/settings.h"
-#include "editor/action_queue.h"
-#include "editor/editor.h"
-#include "editor/operations/draw_operations.h"
-#include "procedural/adapter/generation_selection.h"
-#include "procedural/adapter/terrain_preparation.h"
-#include "procedural/adapter/terrain_validation.h"
-#include "procedural/adapter/style_profile_store.h"
-#include "procedural/core/style_profile.h"
-#include "procedural/adapter/snapshot_equal.h"
-#include <format>
 #include "brushes/doodad/doodad_brush.h"
 #include "brushes/ground/ground_border_calculator.h"
 #include "brushes/ground/ground_brush.h"
 #include "brushes/ground/terrain_placement.h"
 #include "brushes/wall/wall_brush.h"
-#include "item_definitions/core/item_definition_store.h"
+#include "editor/action_queue.h"
+#include "editor/editor.h"
+#include "editor/operations/draw_operations.h"
 #include "map/map.h"
+#include "ui/dialogs/terrain_generator_dialog.h"
 #include "ui/gui.h"
 #include "ui/main_frame.h"
-#include "ui/dialogs/terrain_generator_dialog.h"
-#include <wx/choice.h>
-#include <wx/spinctrl.h>
 #include <wx/button.h>
 #include <wx/checkbox.h>
-#include <wx/stattext.h>
-#include <wx/textctrl.h>
-#include <wx/button.h>
 #include <wx/choice.h>
 #include <wx/combobox.h>
-#include <wx/spinctrl.h>
-#include <wx/timer.h>
 #include <wx/listctrl.h>
 #include <wx/module.h>
+#include <wx/spinctrl.h>
+#include <wx/stattext.h>
+#include <wx/textctrl.h>
+#include <wx/timer.h>
 #include <algorithm>
 #include <chrono>
 #include <climits>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <map>
 #include <optional>
@@ -54,6 +39,19 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "item_definitions/core/item_definition_store.h"
+#include "procedural/adapter/generation_input.h"
+#include "procedural/adapter/generation_selection.h"
+#include "procedural/adapter/ground_resolver.h"
+#include "procedural/adapter/snapshot_equal.h"
+#include "procedural/adapter/style_profile_store.h"
+#include "procedural/adapter/surface_resolver.h"
+#include "procedural/adapter/terrain_preparation.h"
+#include "procedural/adapter/terrain_validation.h"
+#include "procedural/core/decoration.h"
+#include "procedural/core/reachability.h"
+#include "procedural/core/style_profile.h"
+#include "procedural_probe_warnings.h"
 
 namespace {
 using namespace rme::procedural;
@@ -66,6 +64,97 @@ const GroundProfile profile {{"grass", "dirt", "rocky ground", "sand", "sea", "s
 constexpr CoreBudget coreBudget {250000, 1024 * 1024};
 constexpr SurfaceBudget surfaceBudget {250000, 4 * 1024 * 1024, 64 * 1024 * 1024};
 constexpr uint64_t inputBudget = 4 * 1024 * 1024, planBudget = 4 * 1024 * 1024;
+
+void groundClassDecoration(std::ostream& report)
+{
+    WallBrush planks;
+    planks.items.addWallItem(WALL_HORIZONTAL, 100, 4);
+    planks.items.addWallItem(WALL_HORIZONTAL, 101, 0);
+    planks.items.addWallItem(WALL_HORIZONTAL, 102, 2);
+    const BridgeBrush weighted {100, 0, &planks};
+    check(
+        weighted.pick(true, 0) == 100 && weighted.pick(true, 3) == 100 && weighted.pick(true, 4) == 102 && weighted.pick(true, 5) == 102
+            && weighted.pick(true, 6) == 100 && !weighted.contains(101, true),
+        "Walkway uses cumulative wall chances and skips zero-weight variants"
+    );
+    Map map;
+    map.initializeEmpty();
+    GenerationConfig config {{100, 100, 7, 16, 16}, 1729};
+    config.algorithm = GenerationAlgorithm::Surface;
+    config.vegetation = true;
+    auto active = profile;
+    active.brushes[6] = "dirt";
+    active.count = GroundProfile::surfaceWithPathCount;
+    active.decor = {"trees", "bushes", "small rocks"};
+    active.decorCount = GroundProfile::decorationCount;
+    auto input = captureGenerationInput(map, config, coreBudget, inputBudget);
+    check(bool(input), "Ground class decoration input");
+    SurfaceGrid grid {config.region, std::vector<SurfaceKind>(256, SurfaceKind::Grass)};
+    for (size_t i = 0; i < grid.cells.size(); ++i) {
+        if (i % 16 < 4) {
+            grid.cells[i] = SurfaceKind::Lake;
+        }
+        if (i % 16 >= 12) {
+            grid.cells[i] = SurfaceKind::River;
+        }
+    }
+    grid.cells[17] = SurfaceKind::Bridge;
+    grid.cells[20] = SurfaceKind::Path;
+    grid.cells[21] = SurfaceKind::Shore;
+    grid.cells[23] = SurfaceKind::Preserve;
+    grid.cells[24] = SurfaceKind::Preserve;
+    input->mask[23] = 0;
+    input->protection[24] = 1;
+    grid.entrances.push_back(25);
+    auto legacyDecor = generateDecoration(grid, config.seed, config.decor);
+    check(bool(legacyDecor), "Legacy vegetation grid");
+    const auto legacy = resolveSurfacePlan(*input, grid, active, planBudget, {}, &*legacyDecor);
+    check(bool(legacy), "Legacy vegetation plan");
+    // Recorded with this fixture on d52c677 before ground-class palettes were added.
+    check(legacy->fingerprint() == 8399387211321313188ULL, "Legacy plan fingerprint changed");
+
+    grid.fordCells.resize(grid.cells.size());
+    grid.fordCells[21] = 1;
+    const auto bushes = checkDecorBrush("bushes");
+    const auto stones = checkDecorBrush("small rocks");
+    check(bushes && stones && bushes->item(1) != stones->item(1), "Two distinct loaded decorations");
+    const auto a = "raw:item:" + std::to_string(bushes->item(1));
+    const auto b = "raw:item:" + std::to_string(stones->item(1));
+    active.groundDecor[size_t(StyleKind::Shore)] = StyleGroundDecor {1000, {{a, 1000}}};
+    active.groundDecor[size_t(StyleKind::Water)] = StyleGroundDecor {1000, {{a, 620}, {b, 380}}};
+    active.groundDecor[size_t(StyleKind::Grass)] = StyleGroundDecor {1000, {{a, 1000}}};
+    const auto learned = resolveSurfacePlan(*input, grid, active, planBudget, {}, &*legacyDecor);
+    const auto repeat = resolveSurfacePlan(*input, grid, active, planBudget, {}, &*legacyDecor);
+    check(
+        learned && repeat && learned->fingerprint() == repeat->fingerprint() && learned->decor == repeat->decor,
+        "Ground decor is deterministic"
+    );
+    std::set<uint16_t> waterItems;
+    for (size_t i = 0; i < grid.cells.size(); ++i) {
+        if (grid.cells[i] == SurfaceKind::Lake || grid.cells[i] == SurfaceKind::River) {
+            check(!legacy->decor[i] && learned->decor[i], "New palettes decorate lake and river cells, including their interiors");
+            waterItems.insert(learned->decor[i]);
+        }
+    }
+    check(waterItems == std::set {bushes->item(1), stones->item(1)}, "Water takes both palette picks");
+    for (const size_t i : {17, 20, 21, 23, 24, 25}) {
+        check(!learned->decor[i], "New decoration avoids crossings, paths, entrances, mask holes and protected tiles");
+    }
+    const auto unchanged = resolveSurfacePlan(*input, grid, legacy->profile, planBudget, {}, &*legacyDecor);
+    check(unchanged && unchanged->fingerprint() == legacy->fingerprint(), "Ford metadata alone cannot affect legacy placement");
+
+    active.matchDecorCoverage = true;
+    active.groundDecor[size_t(StyleKind::Grass)] = StyleGroundDecor {485, {{"raw:item:6217", 1000}}};
+    active.groundDecor[size_t(StyleKind::Shore)].reset();
+    active.brushes[size_t(StyleKind::Shore)] = active.brushes[size_t(StyleKind::Grass)];
+    SurfaceGrid shore {config.region, std::vector<SurfaceKind>(256, SurfaceKind::Shore)};
+    auto shoreInput = captureGenerationInput(map, config, coreBudget, inputBudget);
+    check(bool(shoreInput), "Coverage fixture input");
+    const auto shoreDecor = generateDecoration(shore, config.seed, config.decor);
+    const auto exact = resolveSurfacePlan(*shoreInput, shore, active, planBudget, {}, &*shoreDecor);
+    check(exact && std::ranges::count_if(exact->decor, [](uint16_t id) { return id != 0; }) == 124, "Grass palette covers aliased Shore");
+    report << "GROUND_CLASS_DECOR_PASS\n";
+}
 
 const GroundBrush* brushOf(uint16_t id) {
 	const auto definition = g_item_definitions.get(id);
@@ -2101,7 +2190,13 @@ void levelRepairProbe(std::ostream& report) {
         config.algorithm = GenerationAlgorithm::Surface; config.vegetation = true;
         config.surface.repairReach = 1; config.surface.fordLength = 1;
         GroundProfile p {{"grass", "dirt", "rocky ground", "sand", "sea", "sea", "cobblestone", "stone floor"}, GroundProfile::surfaceWithFloorCount};
-        p.bridgeBrush = bridgeGround ? "bridge" : ""; p.decorCount = 3; p.decor = {"trees", "bushes", "small rocks"};
+        const bool learned = bridgeGround && vertical;
+        p.bridgeBrush = bridgeGround && !learned ? "bridge" : "";
+        if (learned) {
+            p.walkway = StyleMix {"bridge", 25};
+        }
+        p.decorCount = 3;
+        p.decor = {"trees", "bushes", "small rocks"};
         auto snapshot = captureGenerationSnapshot(editor.map, config, {n, 64ULL << 20}, {10000, 64ULL << 20});
         check(bool(snapshot), "Repair snapshot");
         const auto clear = surfaceKeepClear(*snapshot, profileNeedsEdgeClearance(p));
@@ -2117,6 +2212,11 @@ void levelRepairProbe(std::ostream& report) {
         world.surface.cells[at(18, 11)] = SurfaceKind::Floor; world.surface.sites = {at(18, 11)};
         const auto repaired = repairLevelReach(world, false, false, {}, {true, true, true}, 1, bridgeGround);
         check(repaired && !repaired->unrepaired && repaired->bridges == (bridgeGround ? 2u : 0u) && repaired->removedDecor == 1, "Repair fixture path with clipped water-border shoulder");
+        if (learned) {
+            // Exercise the learned material lookup and the fallback for a repair in the same grid.
+            const auto firstBridge = std::ranges::find(world.surface.cells, SurfaceKind::Bridge);
+            world.surface.walkwayCells.push_back(uint32_t(firstBridge - world.surface.cells.begin()));
+        }
         auto plan = resolveSurfacePlan(snapshot->input, world.surface, p, 64ULL << 20, {}, &world.decor[0], clear);
         check(bool(plan), "Repair resolution");
         auto preview = DrawOperations::prepareTerrainPreview(editor.map, *snapshot, *plan, {10000, 128ULL << 20});
@@ -3648,6 +3748,7 @@ void run() {
 		wxString error;
 		std::vector<std::string> warnings;
 		check(g_version.LoadVersion("1098-BlackTek", error, warnings), "Private client load failed");
+        groundClassDecoration(report);
         occupiedLowerFloorCase(report);
         occupiedFixtureCases(report);
         m19NoCavesCase(report);

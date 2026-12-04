@@ -24,7 +24,7 @@ public:
 	 *        deduplicated by sorting on their addresses. When true, duplicates are dropped while keeping
 	 *        the first-seen neighbour traversal order, so the result does not depend on allocation addresses.
 	 */
-	static void calculate(BaseMap* map, Tile* tile, bool deterministicSpecificOrder = false);
+	static void calculate(const BaseMap* map, Tile* tile, bool deterministicSpecificOrder = false);
 };
 
 #endif // RME_GROUND_BORDER_CALCULATOR_H

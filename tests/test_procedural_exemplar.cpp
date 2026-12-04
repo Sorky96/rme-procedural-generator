@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "procedural/core/copy_guard.h"
+#include "procedural/core/exemplar.h"
+#include "procedural/core/level_repair.h"
+#include "procedural/core/style_profile.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <set>
+#include <stdexcept>
+
+using namespace rme::procedural;
+namespace {
+    void require(bool ok, const char* message)
+    {
+        if (!ok) {
+            throw std::runtime_error(message);
+        }
+    }
+
+    Exemplar fixture()
+    {
+        Exemplar sample {
+            64,
+            64,
+            {{"grass", 100, true, 0}, {"water", 101, true, 4}, {"item planks", 102, false, 255}},
+            {{1}, {1, {200, 201}}, {1, {202}}, {2}, {2, {203}}, {3, {204}}}
+        };
+        for (uint32_t y = 0; y < sample.height; ++y) {
+            for (uint32_t x = 0; x < sample.width; ++x) {
+                const auto v = (x * 53 + y * 31 + x * y * 19) % 97;
+                if ((x == 26 || x == 27) && y % 16 >= 4 && y % 16 <= 9) {
+                    sample.cells.push_back(6);
+                } else if ((x + y / 3) % 23 < 9) {
+                    sample.cells.push_back(v < 14 ? 5 : 4);
+                } else {
+                    sample.cells.push_back(v < 3 ? 3 : v < 33 ? 2 : 1);
+                }
+            }
+        }
+        return sample;
+    }
+
+    void format(const Exemplar& sample)
+    {
+        StyleProfile old;
+        old.client = "10.98";
+        old.otbSha256 = std::string(64, 'a');
+        old.datSha256 = std::string(64, 'b');
+        const auto legacy = serializeProfile(old).value();
+        require(serializeProfile(parseProfile(legacy).value()).value() == legacy, "legacy bytes changed");
+        old.exemplar = sample;
+        const auto text = serializeProfile(old).value();
+        require(parseProfile(text).value() == old && text.starts_with(legacy), "profile round trip");
+        auto encoded = encodeExemplar(sample);
+        require(decodeExemplar(encoded) == sample, "exemplar round trip");
+        require(!decodeExemplar(encoded + "00") && !decodeExemplar(encoded.substr(0, encoded.size() - 2)), "payload length validation");
+        encoded.replace(encoded.size() - 4, 4, "ffff");
+        require(!decodeExemplar(encoded), "invalid label reference accepted");
+        auto bad = sample;
+        bad.labels.front().items[1] = 123;
+        require(!validExemplar(bad), "stack gap accepted");
+        bad = sample;
+        bad.width = 513;
+        require(!validExemplar(bad), "oversized sample accepted");
+        const std::array parts {&sample, &sample};
+        const auto atlas = mergeExemplars(parts).value();
+        require(
+            atlas.height == 2 * sample.height + 2 && atlas.labels == sample.labels && atlas.grounds == sample.grounds, "atlas dictionaries"
+        );
+        require(std::ranges::equal(sample.cells, std::span(atlas.cells).last(sample.cells.size())), "second rectangle missing");
+    }
+
+    void synthesis(const Exemplar& sample)
+    {
+        const GenerationRegion region {104, 312, 7, 512, 512};
+        const auto start = std::chrono::steady_clock::now();
+        const auto grid = synthesizeExample(sample, region, 1729).value();
+        const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        std::cout << "512 x 512 synthesis: " << ms << " ms\n";
+        require(grid == synthesizeExample(sample, region, 1729).value(), "seed is not deterministic");
+        require(grid != synthesizeExample(sample, region, 1730).value(), "seed has no effect");
+        auto shifted = region;
+        shifted.x += 8;
+        require(grid != synthesizeExample(sample, shifted, 1729).value(), "absolute origin has no effect");
+        std::vector<uint8_t> mask(grid.grounds.size(), 1), protectedCells(mask.size());
+        mask[0] = 0;
+        protectedCells[1] = 1;
+        const auto masked = synthesizeExample(sample, region, 1729, mask, protectedCells).value();
+        require(!masked.grounds[0] && !masked.labels[0] && !masked.grounds[1] && !masked.labels[1], "mask or protection ignored");
+        std::stop_source cancelled;
+        cancelled.request_stop();
+        require(synthesizeExample(sample, region, 1729, {}, {}, cancelled.get_token()).error() == ExampleError::Cancelled, "stop ignored");
+        const auto copy = assessExampleCopy(sample, region, grid.grounds).value();
+        require(copy.state == CopyState::Clear, "I53 did not clear synthesized output");
+
+        std::vector<uint16_t> source;
+        std::array<size_t, 4> sourceCounts {}, targetCounts {};
+        std::array<size_t, 7> sourceLabels {}, targetLabels {};
+        for (const auto label : sample.cells) {
+            const auto ground = sample.labels[label - 1].ground;
+            source.push_back(ground);
+            ++sourceCounts[ground];
+            ++sourceLabels[label];
+        }
+        for (size_t cell = 0; cell < grid.labels.size(); ++cell) {
+            const auto label = grid.labels[cell], ground = grid.grounds[cell];
+            require(sample.labels[label - 1].ground == ground, "stack selected for wrong ground");
+            ++targetCounts[ground];
+            ++targetLabels[label];
+        }
+        for (size_t i = 1; i < sourceLabels.size(); ++i) {
+            const auto ground = sample.labels[i - 1].ground;
+            const auto expected = double(sourceLabels[i]) * targetCounts[ground] / sourceCounts[ground];
+            require(
+                targetLabels[i] && std::abs(double(targetLabels[i]) - expected) < targetCounts[ground] * 0.02, "stack frequencies drifted"
+            );
+        }
+        for (size_t i = 1; i < sourceCounts.size(); ++i) {
+            const auto expected = double(sourceCounts[i]) * grid.grounds.size() / source.size();
+            require(std::abs(double(targetCounts[i]) - expected) < grid.grounds.size() * 0.08, "ground frequencies drifted");
+        }
+    }
+
+    void geometry()
+    {
+        Exemplar sample {
+            18,
+            18,
+            {{"grass", 100, true, 0}, {"water", 101, true, 4, false, true}, {"item planks", 102, false, 255, true}},
+            {{1}, {2}, {3}, {1, {300}}, {1, {301}}, {1, {302}}, {1, {303}}, {1, {304}, false, true}},
+            std::vector<uint16_t>(18 * 18, 1),
+            std::vector<uint32_t>(18 * 18)
+        };
+        const auto place = [&](unsigned x, unsigned y, uint16_t label, uint32_t group = 0) {
+            auto i = y * sample.width + x;
+            sample.cells[i] = label;
+            sample.groups[i] = group;
+        };
+        place(0, 0, 0);
+        for (unsigned y = 2; y < 16; ++y) {
+            for (unsigned x = 6; x <= 8; ++x) {
+                place(x, y, 2);
+            }
+        }
+        for (unsigned x = 6; x <= 8; ++x) {
+            place(x, 6, 3, 6 * 18 + 7);
+        }
+        place(6, 12, 3, 12 * 18 + 7); // sample's dangling walkway
+        place(3, 4, 4, 4 * 18 + 4);
+        place(4, 4, 5, 4 * 18 + 4);
+        place(3, 5, 6, 4 * 18 + 4);
+        place(4, 5, 7, 4 * 18 + 4);
+        place(5, 9, 8);
+        format(sample);
+
+        using Pair = std::pair<uint16_t, uint16_t>;
+        std::array<std::set<Pair>, 2> pairs;
+        for (size_t i = 0; i < sample.cells.size(); ++i) {
+            if (!sample.cells[i]) {
+                continue;
+            }
+            const auto here = sample.labels[sample.cells[i] - 1].ground;
+            if (i % 18 != 17 && sample.cells[i + 1]) {
+                pairs[0].emplace(here, sample.labels[sample.cells[i + 1] - 1].ground);
+            }
+            if (i + 18 < sample.cells.size() && sample.cells[i + 18]) {
+                pairs[1].emplace(here, sample.labels[sample.cells[i + 18] - 1].ground);
+            }
+        }
+        const GenerationRegion region {11, 19, 7, 87, 67};
+        for (const auto seed : {17, 100, 1729}) {
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            const int width = region.width;
+            size_t objects = 0, bridges = 0, borders = 0;
+            constexpr std::array objectOffsets {0, 1, 87, 88};
+            for (int i = 0; i < int(grid.grounds.size()); ++i) {
+                const auto ground = grid.grounds[i], label = grid.labels[i];
+                require(ground != 0, "writable cell has no ground");
+                if (i % width + 1 < width) {
+                    require(pairs[0].contains({ground, grid.grounds[i + 1]}), "unseen horizontal pair");
+                }
+                if (i + width < int(grid.grounds.size())) {
+                    require(pairs[1].contains({ground, grid.grounds[i + width]}), "unseen vertical pair");
+                }
+                if (label >= 4 && label <= 7) {
+                    ++objects;
+                    const int origin = i - objectOffsets[label - 4];
+                    for (int part = 0; part < int(objectOffsets.size()); ++part) {
+                        const int cell = origin + objectOffsets[part];
+                        require(cell >= 0 && cell < int(grid.labels.size()) && grid.labels[cell] == 4 + part, "partial footprint");
+                    }
+                }
+                if (label == 8 && i % width + 1 < width) {
+                    ++borders;
+                    require(grid.grounds[i + 1] == 2, "sampled border lost its water-side neighbour");
+                }
+                if (ground == 3 && i % width && grid.grounds[i - 1] != 3) {
+                    ++bridges;
+                    require(
+                        i % width + 3 < width && grid.grounds[i - 1] == 1 && grid.grounds[i + 1] == 3 && grid.grounds[i + 2] == 3
+                            && grid.grounds[i + 3] == 1,
+                        "walkway has no land-to-land route"
+                    );
+                }
+            }
+            require(objects && bridges && borders, "geometry test emitted no objects, walkways or borders");
+        }
+    }
+
+    void seamStacks()
+    {
+        Exemplar sample {
+            32,
+            32,
+            {{"plain", 100, true, 0}, {"item rock", 101, false, 2}},
+            {{1}, {2}, {2, {300, 301}, false, true}},
+            std::vector<uint16_t>(32 * 32, 1)
+        };
+        for (const auto [cx, cy] : {std::pair {5, 6}, std::pair {16, 20}, std::pair {28, 12}}) {
+            for (int dy = -3; dy <= 3; ++dy) {
+                for (int dx = std::abs(dy) - 3; dx <= 3 - std::abs(dy); ++dx) {
+                    sample.cells[(cy + dy) * sample.width + cx + dx] = std::abs(dx) + std::abs(dy) == 3 ? 3 : 2;
+                }
+            }
+        }
+
+        const GenerationRegion region {11, 19, 7, 87, 67};
+        for (const auto seed : {17, 100, 1729}) {
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            size_t transitions = 0;
+            for (unsigned y = 1; y + 1 < region.height; ++y) {
+                for (unsigned x = 1; x + 1 < region.width; ++x) {
+                    const auto i = y * region.width + x;
+                    if (grid.grounds[i] != 2) {
+                        continue;
+                    }
+                    const bool besidePlain = grid.grounds[i - 1] == 1 || grid.grounds[i + 1] == 1 || grid.grounds[i - region.width] == 1
+                        || grid.grounds[i + region.width] == 1;
+                    require(grid.labels[i] == (besidePlain ? 3 : 2), "terrain seam separated a ground from its learned stack");
+                    transitions += besidePlain;
+                }
+            }
+            require(transitions > 0, "no learned terrain transitions were placed");
+        }
+    }
+
+    void lakeFragments()
+    {
+        const GenerationRegion region {1000, 1000, 7, 48, 40};
+        Exemplar sample {
+            uint16_t(region.width),
+            uint16_t(region.height),
+            {{"grass", 100, true, uint8_t(StyleKind::Grass)}, {"water", 101, true, uint8_t(StyleKind::Water), false, true}},
+            {{1}, {2}},
+            std::vector<uint16_t>(region.width * region.height, 1)
+        };
+        for (const auto [cx, cy, radius] : {std::array {8, 8, 4}, {24, 7, 5}, {40, 16, 5}, {13, 29, 6}, {34, 31, 4}}) {
+            for (int dy = -radius; dy <= radius; ++dy) {
+                for (int dx = std::abs(dy) - radius; dx <= radius - std::abs(dy); ++dx) {
+                    sample.cells[(cy + dy) * region.width + cx + dx] = 2;
+                }
+            }
+        }
+
+        for (const auto seed : {1729, 1730, 2026}) {
+            auto grounds = synthesizeExample(sample, region, seed).value().grounds;
+            require(std::ranges::count(grounds, 2) > 100, "lake synthesis drained the sample");
+            std::vector<size_t> pool;
+            for (size_t i = 0; i < grounds.size(); ++i) {
+                if (grounds[i] != 2) {
+                    continue;
+                }
+                pool.assign(1, i);
+                grounds[i] = 1;
+                bool enclosed = true;
+                for (size_t head = 0; head < pool.size(); ++head) {
+                    const auto cell = pool[head];
+                    const auto x = cell % region.width, y = cell / region.width;
+                    if (!x || x + 1 == region.width || !y || y + 1 == region.height) {
+                        enclosed = false;
+                    }
+                    for (const auto next :
+                         {x ? cell - 1 : cell, x + 1 < region.width ? cell + 1 : cell, y ? cell - region.width : cell,
+                          y + 1 < region.height ? cell + region.width : cell}) {
+                        if (grounds[next] == 2) {
+                            grounds[next] = 1;
+                            pool.push_back(next);
+                        }
+                    }
+                }
+                require(!enclosed || pool.size() > 4, "a quilt seam stranded a fragment of a lake");
+            }
+        }
+
+        const GenerationRegion expanded {region.x, region.y, region.z, 160, 192};
+        for (const auto seed : {1729, 1730, 2026}) {
+            const auto grid = synthesizeExample(sample, expanded, seed).value();
+            const auto cells = std::span(grid.grounds);
+            const auto north = std::ranges::count(cells.first(cells.size() / 2), 2);
+            const auto south = std::ranges::count(cells.last(cells.size() / 2), 2);
+            require(north > 100 && south > 100, "expanded synthesis drained the lakes");
+            require(5 * std::abs(north - south) < north + south, "quilt order concentrated lakes in one half");
+        }
+    }
+
+    void repair()
+    {
+        LevelPlan plan {{0, 0, 7, 9, 3}, {{7, std::vector<uint8_t>(27, 1)}}};
+        std::vector<uint8_t> mask(27);
+        for (size_t row = 0; row < 3; ++row) {
+            mask[row * 9 + 3] = 1;
+            mask[row * 9 + 7] = 2;
+        }
+        const auto reach = levelReachabilityOf(plan, {}, mask).value();
+        const auto report = repairExampleReach(plan, reach, mask).value();
+        require(report.repairs == 1 && report.removedDecor == 1 && !report.unrepaired, "decor did not reconnect land");
+        require(mask[7] == 2 && mask[16] == 2 && mask[25] == 2, "permanent obstacles were removed");
+    }
+} // namespace
+
+int main()
+try {
+    const auto sample = fixture();
+    format(sample);
+    synthesis(sample);
+    geometry();
+    seamStacks();
+    lakeFragments();
+    repair();
+    return 0;
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 1;
+}

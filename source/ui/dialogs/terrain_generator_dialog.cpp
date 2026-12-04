@@ -1379,8 +1379,16 @@ void TerrainGeneratorDialog::OnProfileChosen(wxCommandEvent& event) {
 		return;
 	}
 	const auto& entry = profiles_[static_cast<size_t>(picked) - 1];
+    if (entry.profile.exemplar) {
+        vegetation_check_->SetValue(true);
+    }
 	// A saved adjusted version keeps its own generation settings (restored above); learned defaults do not replace them.
 	const bool adjusted = !entry.versionId.empty() && entry.adjustment.has_value();
+    if (!adjusted && entry.profile.matchSurfaceCoverage
+        && (entry.profile.walkwayItems.front().id
+            || std::ranges::any_of(entry.profile.groundDecor, [](const auto& palette) { return palette && palette->coveragePermille; }))) {
+        vegetation_check_->SetValue(true);
+    }
 	wxString applied, skipped;
 	const auto note = [](wxString& list, const char* label, const wxString& name) {
 		list += (list.empty() ? "" : ", ") + wxString(label) + ": " + name;
@@ -1743,6 +1751,24 @@ std::optional<TerrainGeneratorDialog::Request> TerrainGeneratorDialog::ReadReque
 	config.seed = value;
 
 	const bool natural = NaturalSurface();
+    const int pickedProfile = profile_choice_->GetSelection();
+    if (natural && pickedProfile > 0 && size_t(pickedProfile) <= profiles_.size()) {
+        const auto& exemplar = profiles_[size_t(pickedProfile) - 1].profile.exemplar;
+        if (exemplar) {
+            config.algorithm = GenerationAlgorithm::Surface;
+            config.region = selection_ ? selection_->region
+                                       : GenerationRegion {
+                                             x_spin_->GetValue(), y_spin_->GetValue(), z_spin_->GetValue(),
+                                             uint32_t(width_spin_->GetValue()), uint32_t(height_spin_->GetValue())
+                                         };
+            config.vegetation = vegetation_check_->GetValue();
+            config.protectionMargin = uint32_t(margin_spin_->GetValue());
+            config.surface.repairReach = repair_check_->GetValue();
+            request.profile.count = 0;
+            request.profile.exemplar = exemplar;
+            return request;
+        }
+    }
 	if (natural) {
 		// Weights belong to the classic mix only; the surface algorithm keeps the defaults.
 		config.algorithm = GenerationAlgorithm::Surface;
@@ -1861,6 +1887,18 @@ std::optional<TerrainGeneratorDialog::Request> TerrainGeneratorDialog::ReadReque
 	bool learnedPatchStep = false;
 	if (const int picked = profile_choice_->GetSelection(); natural && picked > 0 && static_cast<size_t>(picked) <= profiles_.size()) {
 		const auto& profile = profiles_[static_cast<size_t>(picked) - 1].profile;
+		request.profile.walkway = profile.walkway;
+        request.profile.walkwayShape = profile.walkwayShape;
+        if (config.vegetation) {
+            request.profile.walkwayItems = profile.walkwayItems;
+        }
+        if (profile.matchSurfaceCoverage) {
+            request.profile.matchDecorCoverage = config.vegetation;
+            if (profile.target) {
+                request.profile.waterSharePpm = profile.target->sharesPpm[size_t(StyleKind::Water)];
+                request.profile.keepNaturalIslands = !profile.target->sharesPpm[size_t(StyleKind::Shore)];
+            }
+        }
 		for (size_t i = 0, used = 0; i < profile.grassMix.size() && used < GroundProfile::grassMixCount; ++i) {
 			const auto& mix = profile.grassMix[i];
 			const auto* brush = mix.brush.empty() ? nullptr : g_brushes.getBrush(mix.brush);
@@ -1889,7 +1927,10 @@ std::optional<TerrainGeneratorDialog::Request> TerrainGeneratorDialog::ReadReque
 		copyMix(profile.treeMix, request.profile.treeMix, request.profile.treeMixPermille);
 		copyMix(profile.bushMix, request.profile.bushMix, request.profile.bushMixPermille);
 		if (config.vegetation && !profile.shoreTree.empty() && usableDecor(profile.shoreTree)) request.profile.waterTree = profile.shoreTree;
-		for (size_t i = 0, used = 0; config.vegetation && i < profile.interiors.size() && used < GroundProfile::overlayCount; ++i) {
+        if (config.vegetation) {
+            request.profile.groundDecor = profile.groundDecor;
+        }
+        for (size_t i = 0, used = 0; config.vegetation && i < profile.interiors.size() && used < GroundProfile::overlayCount; ++i) {
 			const auto& interior = profile.interiors[i];
 			if (interior.name.empty() || !usableDecor(interior.name) ||
 				!rme::procedural::decorItemPassable(rme::procedural::findDecorSource(interior.name, 100000).item(1))) continue;
@@ -2379,7 +2420,8 @@ void TerrainGeneratorDialog::FinishCandidate(rme::procedural::PreparedTerrain& r
     const bool learnedReach = request.profile.unreachedCapPermille || request.profile.unreachedWalkPermille;
     const bool hardFail = result.copyAssessment.hardFail()
         || (result.levels
-            && (learnedReach ? candidateHardFail(
+            && (request.profile.exemplar ? result.levels->repair.unrepaired
+                    : learnedReach       ? candidateHardFail(
                                    true, result.levels->plan, result.levels->report, result.levels->repair,
                                    {request.profile.unreachedCapPermille, request.profile.unreachedWalkPermille}
                                )
@@ -2744,7 +2786,11 @@ std::pair<size_t, size_t> TerrainGeneratorDialog::ShowReport(const Request& requ
     if (request.profile.unreachedCapPermille || request.profile.unreachedWalkPermille)
         input.tolerance = ReachTolerance {request.profile.unreachedCapPermille, request.profile.unreachedWalkPermille};
     std::vector<std::string> aliases;
-    if (copy_index_) {
+    if (prepared_->copyAssessment.exemplar) {
+        input.copy = &prepared_->copyAssessment;
+        aliases.emplace_back("learned sample");
+        input.aliases = aliases;
+    } else if (copy_index_) {
         input.copy = &prepared_->copyAssessment;
         for (const auto& reference : copy_index_->references) aliases.push_back(reference.alias);
         input.aliases = aliases;

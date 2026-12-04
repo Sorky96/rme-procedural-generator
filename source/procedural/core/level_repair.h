@@ -113,5 +113,8 @@ struct LevelRepairPath { std::vector<uint32_t> cells; uint64_t cost = 0; };
 [[nodiscard]] std::expected<LevelRepairReport, ReachabilityError> repairLevelReach(
     const LevelPlan& plan, std::span<uint8_t> blockingMask,
     uint32_t remainingRepairs, std::stop_token stop = {});
+// Reconnect pockets cut off by removable items within the exemplar's starting landmass.
+[[nodiscard]] std::expected<LevelRepairReport, ReachabilityError>
+repairExampleReach(const LevelPlan& plan, const LevelReachabilityReport& reach, std::span<uint8_t> blockingMask, std::stop_token stop = {});
 
 } // namespace rme::procedural

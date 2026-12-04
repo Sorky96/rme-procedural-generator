@@ -12,9 +12,10 @@
 #include <array>
 #include <algorithm>
 
-void GroundBorderCalculator::calculate(BaseMap* map, Tile* tile, bool deterministicSpecificOrder) {
-	static const auto extractGroundBrushFromTile = [](BaseMap* map, int x, int y, int z) -> GroundBrush* {
-		Tile* tile = map->getTile(x, y, z);
+void GroundBorderCalculator::calculate(const BaseMap* map, Tile* tile, bool deterministicSpecificOrder)
+{
+    static const auto extractGroundBrushFromTile = [](const BaseMap* map, int x, int y, int z) -> GroundBrush* {
+        const Tile* tile = map->getTile(x, y, z);
 		if (tile) {
 			return tile->getGroundBrush();
 		}

@@ -5,6 +5,7 @@
 #include "procedural/core/decor_stats.h"
 #include "procedural/core/decoration.h"
 #include "procedural/core/generation.h"
+#include "procedural/core/exemplar.h"
 #include "procedural/core/semantic_map.h"
 
 #include <array>
@@ -160,6 +161,25 @@ struct StyleMix {
 	uint32_t permille = 0; // 1..1000 when brush is set, else 0
 	bool operator==(const StyleMix&) const = default;
 };
+
+struct WalkwayItem {
+    uint16_t id = 0;
+    uint16_t permille = 0;
+    auto operator<=>(const WalkwayItem&) const = default;
+};
+using WalkwayItems = std::array<WalkwayItem, 32>;
+
+[[nodiscard]] bool validWalkwayItems(const WalkwayItems& items) noexcept;
+
+inline constexpr size_t maxGroundDecorPicks = 8;
+
+struct StyleGroundDecor {
+    uint32_t coveragePermille = 0;
+    std::vector<StyleMix> picks;
+    bool operator==(const StyleGroundDecor&) const = default;
+};
+
+using StyleGroundDecorPalettes = std::array<std::optional<StyleGroundDecor>, naturalKindCount>;
 inline constexpr size_t maxTreeMix = 3, maxGrassMix = 3, maxOverlays = 32;
 
 // An item laid over other vegetation or bare land (cobwebs, leaves, debris): any learned item that is not a tree,
@@ -221,6 +241,11 @@ struct StyleStructure {
 };
 
 struct StyleProfile {
+	std::optional<Exemplar> exemplar;
+    bool matchSurfaceCoverage = false;
+    std::optional<StyleMix> walkway;
+    std::optional<WalkwayShape> walkwayShape;
+    WalkwayItems walkwayItems {};
 	std::string client;
 	std::string otbSha256, datSha256;   // lowercase hex of the client's items.otb and Tibia.dat
 	StyleLevel level = StyleLevel::Surface;
@@ -234,7 +259,8 @@ struct StyleProfile {
 	std::optional<DecorTuning> decorTuning;    // vegetation chances fitted to decorTarget
 	StylePalette palette;                      // brushes the style used (see StylePalette)
 	StyleDecorPalette decorPalette;            // doodad brushes the style used (see StyleDecorPalette)
-	// Learned mixes (empty brush = none): further grass brushes in patches, each covering `permille` of the grass,
+    StyleGroundDecorPalettes groundDecor {};
+    // Learned mixes (empty brush = none): further grass brushes in patches, each covering `permille` of the grass,
 	// and further tree (bush) brushes, each standing in for the tree (bush) brush on `permille` of the trees (bushes).
 	std::array<StyleMix, maxGrassMix> grassMix;
 	uint32_t grassPatchStep = 0; // lattice step of the grassMix patch noise, 1..64; 0 = the built-in one
@@ -268,7 +294,8 @@ struct StyleProfile {
 };
 
 // Refuses tab/newline in keys, duplicate keys, an unordered or out-of-range floor span and empty client/hashes.
-[[nodiscard]] std::expected<void, ProfileError> validateProfile(const StyleProfile& profile);
+// On failure, `reason` (when given) receives the first broken rule in words.
+[[nodiscard]] std::expected<void, ProfileError> validateProfile(const StyleProfile& profile, std::string* reason = nullptr);
 [[nodiscard]] std::expected<std::string, ProfileError> serializeProfile(const StyleProfile& profile);
 [[nodiscard]] std::expected<StyleProfile, ProfileError> parseProfile(std::string_view text);
 

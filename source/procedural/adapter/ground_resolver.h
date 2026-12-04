@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "procedural/adapter/generation_input.h"
 #include <array>
 #include <span>
 #include <string>
 #include <vector>
+#include "procedural/adapter/generation_input.h"
+#include "procedural/core/style_profile.h"
 
 namespace rme::procedural {
 
 struct GroundProfile {
+	std::optional<Exemplar> exemplar;
 	// GroundRoll: Grass, Dirt, Water (count 3). Surface: Grass, Dirt, Rock, Shore, Lake, River (count 6), or with a
 	// seventh brush for Path cells (count 7), or with an eighth for Floor cells as well (count 8). A grid may only
 	// contain the kinds its profile has brushes for.
@@ -106,13 +108,20 @@ struct GroundProfile {
 	// Doodad brush or "raw:tree:<id>" of the trees standing in the water (DecorTuning::shoreTreePermille; vegetation only);
 	// empty = such trees are left out.
 	std::string waterTree;
-	bool operator==(const GroundProfile&) const = default;
+    StyleGroundDecorPalettes groundDecor {};
+    bool matchDecorCoverage = false;
+    std::optional<uint32_t> waterSharePpm;
+    bool keepNaturalIslands = false;
+    bool operator==(const GroundProfile&) const = default;
 	std::string caveEntrance, caveExit, caveGround;
 	std::string caveWall;
     std::string caveDoor; // wall brush supplying closed, unlocked normal doors
     std::string plateauGround, plateauRamp;
     std::string plateauCliff = "mountain";
     std::string bridgeBrush; // empty: sand fords; otherwise walkable wall-brush ground variants
+    std::optional<StyleMix> walkway; // learned crossing material and quota, also the fallback repair material
+    std::optional<WalkwayShape> walkwayShape;
+    WalkwayItems walkwayItems {};
     std::string buildingStairs; // ramp-like doodad for storey stairs; set exactly when SurfaceTuning::buildingStoreys is
     // Iteration 45, set exactly when SurfaceTuning::buildingDungeons is: dungeon floor (ground brush), walls with closed,
     // unlocked normal doors (wall brush), the ramp-like doodad for the stairs up in the dungeon and (iteration 45b) the
@@ -161,6 +170,8 @@ struct GroundPlan {
     std::vector<uint16_t> plateauRamps;
     // Surface plan with storeys: stairs and tail items on the ground floor (0 = none); empty otherwise.
     std::vector<uint16_t> stairs;
+    std::vector<uint16_t> exampleLabels;
+    std::vector<uint8_t> exampleAtomic;
 };
 
 // True when a ground brush of the profile has an outer border to "nothing": the border calculator then draws

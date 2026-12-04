@@ -1,4 +1,59 @@
-# tibia_data.py
+# Client data and map tools
+
+## Compare two OTBM maps
+
+Run from the repository root with Python 3.9 or later. This example uses the
+editor's 10.98 asset set and writes a sheet and two reports. Substitute the
+paths to your sample and generated OTBM.
+
+```powershell
+python tools/map_compare.py sample.otbm generated.otbm --dat C:/Users/Sorky/Downloads/tibia-1098-assets/Tibia.dat --spr C:/Users/Sorky/Downloads/tibia-1098-assets/Tibia.spr --otb data/1098/items.otb --out-dir local-data/procedural-smoke/map-compare
+```
+
+- `sheet.png` shows the sample on the left and generated map on the right.
+  The default is four seeded 24×18 windows at 16 pixels per tile. Set
+  `--windows`, `--seed`, `--window-size WIDTH HEIGHT`, or
+  `--tile-pixels` to change this. For exact origins, repeat
+  `--window-pair SAMPLE_X SAMPLE_Y GENERATED_X GENERATED_Y` once per row.
+- `metrics.txt` (also printed) and `metrics.json` cover floor 7 by default.
+  Use `--floor` and optionally `--generated-floor` to change floors. The
+  measurement rectangle defaults to the stored tile bounds on each floor.
+  For matching dimensions or to exclude unrelated areas, pass
+  `--source-region X Y WIDTH HEIGHT` and `--generated-region X Y WIDTH HEIGHT`.
+  The reports include the selected window origins.
+- Ground shares use grounded cells as the denominator and group variants by
+  ground brush when available, falling back to item names and IDs. Decorated
+  share counts cells with any top-level non-ground item, including borders.
+  The distinct counts use server item IDs. Groundless cells include absent
+  tiles within the rectangle, with stored groundless tiles counted separately.
+- Adjacency counts unordered east/south ground pairs once per edge. The seam
+  score is the share of unlike-ground boundary edges in straight runs of the
+  same ordered pair, at least `--seam-length` tiles long (default 8).
+- Repeat `--water-ground NAME` to measure a shore across one or more exact
+  ground names. The report counts wet-to-dry edges per water tile, straight
+  shoreline runs, wet tips and dry notches with at most one same-side
+  cardinal neighbour, and enclosed water components of up to four tiles.
+  Edges beside void or outside the measurement bounds are excluded.
+- A footprint rule requires the same companion item at the same offset inside
+  a large sprite's up-left rectangle at every observed source anchor of that
+  ID. Anchors clipped by the measurement bounds are excluded. The default
+  minimum is two source examples. The report lists rules, checked anchors and
+  missing-piece examples. These are source-based indicators, so consistent
+  neighboring decor can also trigger a rule.
+
+The renderer uses DAT/SPR sprites, serialized tile stacks, position patterns,
+displacement, elevation, and frame zero. It approximates the editor's
+compositing at reduced scale. Lighting, other floors, creatures, editor
+overlays, wall-hook orientation and special item visuals such as podium
+outfits are omitted. Container contents and companion files are ignored.
+The reader supports raw and gzip OTBM tile data. It reads legacy subtypes from
+the OTB mapping and reports item IDs whose sprite mapping is unavailable.
+
+Run the synthetic tests with `python -B tools/test_map_compare.py`. See the
+[procedural smoke notes](../docs/procedural/smoke/README.md#visual-map-comparison)
+for generation probes.
+
+## tibia_data.py
 
 Self-contained Tibia client data inspector for AI agents and developers.
 

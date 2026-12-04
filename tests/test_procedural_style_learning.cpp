@@ -26,6 +26,90 @@ SemanticMap fixture(int natural, int unknown = 0) {
     return m;
 }
 
+void testGroundDecor()
+{
+    auto map = fixture(2048, 1024);
+    auto mapping = proposeKeyMap(map.groundKeys(), defaultKeyRules());
+    mapping.back().kind = StyleKind::Water;
+    const auto water = uint16_t(map.groundKeys().size() - 1);
+    const auto grass = uint16_t(water - 1);
+    std::vector<GroundDoodadItems> picks {
+        {grass, "grass tufts", 512}, {water, "reeds", 307}, {water, "raw:item:2258", 100}, {water, "rare", 19}
+    };
+    for (unsigned i = 0; i < 7; ++i) {
+        picks.push_back({water, "fern " + std::to_string(i), 22});
+    }
+    std::vector<uint64_t> coverage(map.groundKeys().size());
+    coverage[grass] = 512;
+    coverage[water] = 409; // some of the 562 decorations share a tile
+    const auto sample = inspectLearningSample(map, mapping, {}, true, {}, {}, {}, {}, {}, {}, {picks, coverage});
+    check(sample.has_value(), "ground decoration sample is valid");
+    if (!sample) {
+        return;
+    }
+    const auto& wet = sample->groundDecor[size_t(StyleKind::Water)];
+    check(
+        wet && wet->coveragePermille == 399 && wet->picks.size() == maxGroundDecorPicks && wet->picks[0].brush == "reeds"
+            && wet->picks[0].permille > wet->picks[1].permille && wet->picks[1].brush == "raw:item:2258"
+            && wet->picks.back().brush == "fern 5",
+        "water coverage and top weighted picks"
+    );
+    check(
+        sample->groundDecor[size_t(StyleKind::Grass)] == StyleGroundDecor {250, {{"grass tufts", 1000}}},
+        "grass coverage measured separately"
+    );
+    check(!sample->groundDecor[size_t(StyleKind::Rock)], "unsampled class uses the legacy fallback");
+    const auto profile = fitLearningSample(*sample, mapping, "10.98", "otb", "dat");
+    check(profile && profile->groundDecor == sample->groundDecor, "learned palettes survive fitting");
+
+    auto sparse = *sample;
+    sparse.groundDecor[size_t(StyleKind::Water)] = StyleGroundDecor {};
+    const auto merged = mergeLearningSamples(std::array {*sample, sparse});
+    check(
+        merged && merged->groundDecor[size_t(StyleKind::Water)] && merged->groundDecor[size_t(StyleKind::Water)]->coveragePermille == 200
+            && merged->groundDecor[size_t(StyleKind::Water)]->picks.front().brush == "reeds",
+        "multisample coverage includes explicitly undecorated water"
+    );
+}
+
+void testWalkway()
+{
+    auto map = fixture(2048, 1024);
+    const auto plank = map.internGroundKey("item grimy wooden plank").value();
+    const auto blocked = map.internGroundKey("item other plank (unpassable)").value();
+    for (int x = 10; x < 42; ++x) {
+        check(bool(map.set(x, 58, 7, plank, bit(Trait::HasGround))), "walkway sample");
+        check(bool(map.set(x, 59, 7, blocked, bit(Trait::HasGround) | bit(Trait::Blocking))), "unpassable sample");
+    }
+    auto mapping = proposeKeyMap(map.groundKeys(), defaultKeyRules());
+    mapping[2].kind = StyleKind::Water; // the original unnamed terrain forms the pond
+    const auto plain = inspectLearningSample(map, mapping, {}, true);
+    check(plain && !plain->walkway, "a name without a resolved bridge brush is ignored");
+    const std::array eligible {blocked, plank};
+    std::vector<uint16_t> items(4096);
+    std::fill_n(items.begin() + 38 * 64, 16, 6217);
+    const auto inspect = [&] { return inspectLearningSample(map, mapping, {}, true, {}, {}, {}, {}, {}, {}, {}, eligible, items); };
+    const auto sample = inspect();
+    check(sample && sample->walkway == StyleMix {"grimy wooden plank", 10}, "only the eligible walkable ground sets the quota");
+    if (sample) {
+        check(sample->walkwayShape == WalkwayShape {1, 1, 32, 32, 0}, "a straight walkway has a single width and no junctions");
+        check(sample->walkwayItems.front() == WalkwayItem {6217, 500}, "walkway overlay frequency uses only walkway tiles");
+        const auto fitted = fitLearningSample(*sample, mapping, "10.98", "otb", "dat");
+        check(
+            fitted && fitted->walkway == sample->walkway && fitted->walkwayShape == sample->walkwayShape
+                && fitted->walkwayItems == sample->walkwayItems && fitted->matchSurfaceCoverage,
+            "walkway and coverage mode survive fitting"
+        );
+        if (plain) {
+            const auto merged = mergeLearningSamples(std::array {*plain, *sample});
+            check(merged && merged->walkway == StyleMix {"grimy wooden plank", 5}, "multisample quota includes samples without walkways");
+        }
+    }
+    mapping[plank].kind = StyleKind::Other;
+    const auto mapped = inspect();
+    check(mapped && !mapped->walkway, "an explicitly mapped ground is ignored");
+}
+
 int runDeterminism(std::string_view mode, const std::filesystem::path& path)
 {
     if (mode == "--write-determinism-profile") {
@@ -58,6 +142,8 @@ int main(int argc, char** argv) {
     if (argc == 3 && (std::string_view(argv[1]) == "--write-determinism-profile" || std::string_view(argv[1]) == "--fingerprint")) {
         return runDeterminism(argv[1], argv[2]);
     }
+    testGroundDecor();
+    testWalkway();
     auto m = fixture(1024, 1024);
     auto mapping = proposeKeyMap(m.groundKeys(), defaultKeyRules());
     check(mapping.back().kind == StyleKind::Unmapped, "unknown names not guessed");

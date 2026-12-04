@@ -85,8 +85,29 @@ void testSerialization() {
     check(back && serializeProfile(*back).value() == *text, "serialization is stable");
     check(text->starts_with("g4-profile/6\n"), "schema line first");
 
-	// I62: learned ranking bands round-trip; a bound that is not the rule's, a duplicate or an unknown metric is refused.
-	StyleProfile banded = p;
+    auto decorated = p;
+    decorated.groundDecor[size_t(StyleKind::Grass)] = StyleGroundDecor {};
+    decorated.groundDecor[size_t(StyleKind::Water)] = StyleGroundDecor {460, {{"reeds", 670}, {"raw:tree:2258", 330}}};
+    const auto paletteText = serializeProfile(decorated);
+    check(
+        paletteText && paletteText->find("decor\tGrass\t0\n") != std::string::npos
+            && paletteText->find("decor\tWater\t460\ndecorpick\tWater\t670\treeds\n") != std::string::npos
+            && parseProfile(*paletteText) == std::expected<StyleProfile, ProfileError>(decorated),
+        "ground palettes round trip in schema 6"
+    );
+    check(back && back->groundDecor == StyleGroundDecorPalettes {}, "older profiles have no ground palette override");
+    for (const std::string invalid :
+         {"decor\tFloor\t0\n", "decor\tWater\t1001\n", "decorpick\tWater\t1000\treeds\n", "decor\tWater\t500\n",
+          "decor\tWater\t0\ndecorpick\tWater\t10\treeds\n",
+          "decor\tWater\t200\ndecorpick\tWater\t901\treeds\ndecorpick\tWater\t100\tferns\n",
+          "decor\tWater\t200\ndecorpick\tWater\t400\treeds\ndecorpick\tWater\t300\treeds\n"}) {
+        check(!parseProfile(*text + invalid), "invalid ground decoration records refused");
+    }
+    decorated.groundDecor[size_t(StyleKind::Water)]->picks[0].brush = "bog\treeds";
+    check(!serializeProfile(decorated), "tab in decoration name refused");
+
+    // I62: learned ranking bands round-trip; a bound that is not the rule's, a duplicate or an unknown metric is refused.
+    StyleProfile banded = p;
 	banded.bands = {*learnedCandidateBand(0, 384), *learnedCandidateBand(12, 33)};
 	const auto bandText = serializeProfile(banded);
 	check(bandText && bandText->find("band\tchannels.L\t384\t25728\t57600\n") != std::string::npos, "band line written");
@@ -126,6 +147,43 @@ void testKeyMapText() {
 	check(parseKeyMap("g4-keymap/1\nkey\tMoss\t-\tx\n").error() == ProfileError::UnknownKind, "unknown kind refused");
 	check(parseKeyMap("g4-keymap/1\nkey\tGrass\t-\tx\nkey\tDirt\t-\tx\n").error() == ProfileError::DuplicateKey, "duplicate key refused");
 	check(parseKeyMap("g4-keymap/1\n# note\nkey\tGrass\t-\tx\n").has_value(), "comments skipped");
+}
+
+void testWalkway()
+{
+    auto profile = sample();
+    const auto oldText = serializeProfile(profile).value();
+    const auto oldProfile = parseProfile(oldText);
+    check(oldProfile && !oldProfile->walkway && serializeProfile(*oldProfile) == oldText, "legacy profile keeps its bytes");
+
+    profile.walkway = StyleMix {"grimy wooden plank", 26};
+    const auto text = serializeProfile(profile).value();
+    const std::string line = "walkway\tgrimy wooden plank\t26\n";
+    check(text.contains(line) && parseProfile(text) == profile, "walkway record round trip");
+    check(parseProfile(text + line).error() == ProfileError::BadFormat, "duplicate walkway refused");
+    check(parseProfile(oldText + "walkway\tplank\t-1\n").error() == ProfileError::BadFormat, "invalid walkway number refused");
+    auto shaped = profile;
+    shaped.matchSurfaceCoverage = true;
+    shaped.walkwayShape = WalkwayShape {1, 3, 3, 8, 55};
+    shaped.walkwayItems[0] = {6219, 190};
+    shaped.walkwayItems[1] = {7653, 12};
+    const auto shapedText = serializeProfile(shaped).value();
+    check(parseProfile(shapedText) == shaped, "walkway shape, items and coverage mode round trip");
+    for (const auto invalid : {"walkshape\t1\t2\t3\t8\t55\n", "walkitem\t6219\t1\n", "walkitem\t6218\t900\n"}) {
+        check(!parseProfile(shapedText + invalid), "duplicate shape or invalid walkway item frequencies refused");
+    }
+    check(!parseProfile(text + "walkitem\t6219\t1\n"), "walkway item requires shape");
+    std::string reason;
+    profile.walkway->permille = 0;
+    check(
+        validateProfile(profile, &reason).error() == ProfileError::InvalidRange && reason.contains("walkway"), "zero walkway share refused"
+    );
+    profile.walkway->permille = 1001;
+    check(validateProfile(profile).error() == ProfileError::InvalidRange, "oversized walkway share refused");
+    profile.walkway = StyleMix {"plank\tbrush", 26};
+    check(
+        validateProfile(profile, &reason).error() == ProfileError::InvalidKey && reason.contains("walkway"), "invalid walkway name refused"
+    );
 }
 
 void testTargetAndTuning() {
@@ -365,6 +423,7 @@ void testStats() {
 int main() {
 	testRules();
 	testSerialization();
+	testWalkway();
 	testKeyMapText();
 	testTargetAndTuning();
 	testPalette();
