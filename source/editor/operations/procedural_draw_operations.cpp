@@ -5,28 +5,30 @@
 #include "app/managers/version_manager.h"
 #include "brushes/carpet/carpet_brush.h"
 #include "brushes/doodad/doodad_brush.h"
+#include "brushes/door/door_brush.h"
+#include "brushes/ground/auto_border.h"
 #include "brushes/ground/ground_border_calculator.h"
 #include "brushes/ground/ground_brush.h"
 #include "brushes/ground/terrain_placement.h"
-#include "brushes/door/door_brush.h"
-#include "game/complexitem.h"
 #include "brushes/wall/wall_brush.h"
-#include "procedural/adapter/door_types.h"
-#include "procedural/adapter/decor_source.h"
-#include "item_definitions/core/item_definition_store.h"
+#include "game/complexitem.h"
 #include "map/map.h"
 #include "map/tile_operations.h"
-#include "procedural/adapter/generation_snapshot.h"
-#include "procedural/adapter/ground_resolver.h"
-#include "procedural/adapter/surface_resolver.h"
-#include "procedural/adapter/snapshot_equal.h"
-#include "procedural/adapter/snapshot_memory.h"
+#include <wx/thread.h>
 #include <algorithm>
+#include <bitset>
 #include <chrono>
 #include <new>
 #include <string_view>
 #include <typeinfo>
-#include <wx/thread.h>
+#include "item_definitions/core/item_definition_store.h"
+#include "procedural/adapter/decor_source.h"
+#include "procedural/adapter/door_types.h"
+#include "procedural/adapter/generation_snapshot.h"
+#include "procedural/adapter/ground_resolver.h"
+#include "procedural/adapter/snapshot_equal.h"
+#include "procedural/adapter/snapshot_memory.h"
+#include "procedural/adapter/surface_resolver.h"
 
 namespace {
 using namespace rme::procedural;
@@ -1018,8 +1020,29 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 		using Clock = std::chrono::steady_clock;
 		constexpr auto slice = std::chrono::milliseconds(8);
 		auto deadline = Clock::now() + slice;
-		for (uint32_t y = 0; y < c.height; ++y) {
-			if (Clock::now() >= deadline) {
+        std::bitset<1u << 16> shoreBorders;
+        if (exemplar) {
+            for (const auto& ground : exemplar->grounds) {
+                if (!ground.brush || ground.naturalClass != uint8_t(StyleKind::Water)) {
+                    continue;
+                }
+                const auto* brush = g_item_definitions.get(ground.item).editorData().brush;
+                if (!brush || !brush->is<GroundBrush>()) {
+                    continue;
+                }
+                for (const auto& block : brush->as<GroundBrush>()->getBorders()) {
+                    if (block->autoborder) {
+                        for (const auto id : block->autoborder->tiles) {
+                            if (id && id < shoreBorders.size()) {
+                                shoreBorders.set(id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (uint32_t y = 0; y < c.height; ++y) {
+            if (Clock::now() >= deadline) {
 				co_await std::suspend_always{};
 				deadline = Clock::now() + slice;
 			}
@@ -1034,8 +1057,8 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 				if (!snapshotTilesEqual(original, copy.get())) co_return std::unexpected(PreviewError::InvalidPlan);
 				(void)result.buffer_->setTile(std::move(copy));
 			}
-		}
-		for (size_t i = 0; i < plan.items.size(); ++i) {
+        }
+        for (size_t i = 0; i < plan.items.size(); ++i) {
 			if (i % 256 == 0 && Clock::now() >= deadline) {
 				co_await std::suspend_always{};
 				deadline = Clock::now() + slice;
@@ -1100,8 +1123,18 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 					!charge(borderScratchBytes)) co_return std::unexpected(PreviewError::Limit);
 				GroundBorderCalculator::calculate(result.buffer_.get(), tile, true);
                 if (exemplar && !exemplar->bareBorders.empty()) {
+                    std::span<const uint16_t> learned;
+                    const int localX = position.x - r.x, localY = position.y - r.y;
+                    if (localX >= 0 && uint32_t(localX) < r.width && localY >= 0 && uint32_t(localY) < r.height) {
+                        const auto cell = size_t(localY) * r.width + size_t(localX);
+                        if (const auto label = plan.exampleLabels[cell]; label && !plan.exampleAtomic[cell]) {
+                            learned = exemplar->labels[label - 1].items;
+                        }
+                    }
                     std::erase_if(tile->items, [&](const auto& item) {
-                        return item->isBorder() && std::ranges::binary_search(exemplar->bareBorders, uint16_t(item->getID()));
+                        const auto id = uint16_t(item->getID());
+                        return item->isBorder() && std::ranges::binary_search(exemplar->bareBorders, id)
+                            && !(shoreBorders[id] && std::ranges::contains(learned, id));
                     });
                 }
 				const auto memory = estimateSnapshotTileMemory(*tile, tileBytes[i]+used-before, stop);
@@ -1201,7 +1234,10 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
                     co_return std::unexpected(PreviewError::InvalidItem);
                 }
                 if (item->isBorder()) {
-                    if (std::ranges::find(tile->items, id, &Item::getID) != tile->items.end()) {
+                    // The border pass already placed brush-defined shoreline items
+                    // wherever the actual ground neighbourhood calls for them.
+                    if ((shoreBorders[id] && !plan.exampleAtomic[i])
+                        || std::ranges::find(tile->items, id, &Item::getID) != tile->items.end()) {
                         continue;
                     }
                 } else if (!plan.config.vegetation) {
