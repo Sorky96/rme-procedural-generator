@@ -935,7 +935,8 @@ namespace rme::procedural {
                             }
                             // Cutting through a uniform area invents a terrain edge.
                             // Score the entire cut, including the perimeter of the window.
-                            for (const auto [dx, dy] : offsets) {
+                            for (unsigned direction = 0; direction < offsets.size(); ++direction) {
+                                const auto [dx, dy] = offsets[direction];
                                 const int nx = x + dx, ny = y + dy;
                                 if ((inside(nx, ny) && selected[ny * windowSide + nx]) || left + nx < 0 || top + ny < 0
                                     || left + nx >= int(width) || top + ny >= int(height)) {
@@ -943,6 +944,10 @@ namespace rme::procedural {
                                 }
                                 const auto outside = dest(nx, ny);
                                 const auto from = provenance[outside];
+                                // Zone boundaries join grounds the sample may never place side by side.
+                                if (guide.zonesLand && !allowed(ground, result.grounds[outside], direction)) {
+                                    score -= 24;
+                                }
                                 if (!from) {
                                     continue;
                                 }
