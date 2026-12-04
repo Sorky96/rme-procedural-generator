@@ -512,7 +512,6 @@ namespace rme::procedural {
                 return std::unexpected(ExampleError::InvalidInput);
             }
         }
-        uint32_t writableCells = 0;
         for (uint32_t y = 0; y < height; ++y) {
             if (stop.stop_requested()) {
                 return std::unexpected(ExampleError::Cancelled);
@@ -523,8 +522,6 @@ namespace rme::procedural {
                     const auto ground = fill[((y0 + y) % 2) * 2 + (x0 + x) % 2];
                     result.grounds[i] = ground;
                     result.labels[i] = baseLabel[ground];
-                    ++placedCounts[ground];
-                    ++writableCells;
                 }
             }
         }
@@ -540,6 +537,8 @@ namespace rme::procedural {
             = [](int anchor, int length, int extent) { return std::clamp(anchor - extent / 2, 0, std::max(0, length - extent)); };
         // One-based source coordinates distinguish a quilted cell from the initial canvas.
         std::vector<uint32_t> provenance(size_t(count), 0);
+        std::vector<uint8_t> examined(size_t(count), 0);
+        uint32_t examinedCells = 0;
         std::vector<int> delta(stride);
         std::vector<uint16_t> touched;
         touched.reserve(windowSide * windowSide * 2);
@@ -554,6 +553,17 @@ namespace rme::procedural {
                 const int pw = std::min(int(width), bx + patchSide + overlap + jitterX) - left;
                 const int ph = std::min(int(height), by + patchSide + overlap + jitterY) - top;
                 const auto dest = [&](int x, int y) { return size_t(top + y) * width + left + x; };
+                // Only balance the part of the canvas reached so far. The untouched
+                // background would otherwise make early patches overproduce rare grounds.
+                for (int y = 0; y < ph; ++y) {
+                    for (int x = 0; x < pw; ++x) {
+                        const auto i = dest(x, y);
+                        if (result.grounds[i] && !std::exchange(examined[i], 1)) {
+                            ++placedCounts[result.grounds[i]];
+                            ++examinedCells;
+                        }
+                    }
+                }
                 Selection best {};
                 int bestSx = 0, bestSy = 0;
                 int64_t bestScore = 0;
@@ -696,7 +706,7 @@ namespace rme::procedural {
                     // Use the exemplar's ground frequencies as a soft tie-breaker.
                     for (const auto ground : touched) {
                         if (const auto change = std::exchange(delta[ground], 0)) {
-                            const auto target = int64_t(sourceCounts[ground]) * writableCells / int64_t(occupied.size());
+                            const auto target = int64_t(sourceCounts[ground]) * examinedCells / int64_t(occupied.size());
                             const auto old = int64_t(placedCounts[ground]) - target;
                             score += 3 * (std::abs(old) - std::abs(old + change));
                         }

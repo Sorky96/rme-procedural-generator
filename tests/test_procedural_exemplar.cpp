@@ -295,6 +295,16 @@ namespace {
                 require(!enclosed || pool.size() > 4, "a quilt seam stranded a fragment of a lake");
             }
         }
+
+        const GenerationRegion expanded {region.x, region.y, region.z, 160, 192};
+        for (const auto seed : {1729, 1730, 2026}) {
+            const auto grid = synthesizeExample(sample, expanded, seed).value();
+            const auto cells = std::span(grid.grounds);
+            const auto north = std::ranges::count(cells.first(cells.size() / 2), 2);
+            const auto south = std::ranges::count(cells.last(cells.size() / 2), 2);
+            require(north > 100 && south > 100, "expanded synthesis drained the lakes");
+            require(5 * std::abs(north - south) < north + south, "quilt order concentrated lakes in one half");
+        }
     }
 
     void repair()
