@@ -89,6 +89,6 @@ namespace rme::procedural {
         std::span<const uint8_t> protection = {}, std::stop_token stop = {}
     );
     [[nodiscard]] std::vector<uint8_t> exampleClasses(const Exemplar& sample, std::span<const uint16_t> grounds);
-    [[nodiscard]] uint64_t exampleWorkingBytes(const Exemplar& sample, uint64_t cells);
+    [[nodiscard]] uint64_t exampleWorkingBytes(const Exemplar& sample, const GenerationRegion& region);
 
 } // namespace rme::procedural

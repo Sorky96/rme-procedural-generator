@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "procedural/core/exemplar.h"
+#include "procedural/core/exemplar_guide.h"
 #include "procedural/core/style_profile.h"
 
 #include <algorithm>
@@ -534,6 +535,65 @@ namespace rme::procedural {
         }
 
         const auto water = [&](uint16_t ground) { return ground && sample.grounds[ground - 1].naturalClass == uint8_t(StyleKind::Water); };
+        auto guide = buildExemplarGuide(sample, region, seed, stop);
+        if (stop.stop_requested()) {
+            return std::unexpected(ExampleError::Cancelled);
+        }
+        const bool guided = !guide.classes.empty();
+        const auto classIndex = [](GuideClass kind) { return size_t(kind); };
+        constexpr size_t landClass = size_t(GuideClass::Land), waterClass = size_t(GuideClass::Water), rockClass = size_t(GuideClass::Rock);
+        std::vector<GuideClass> groundClass;
+        std::array<uint16_t, 4> classFill {};
+        std::array<std::vector<uint32_t>, 3> classAreas;
+        if (guided) {
+            groundClass.resize(stride);
+            for (size_t ground = 1; ground < stride; ++ground) {
+                auto kind = exemplarGuideClass(sample.grounds[ground - 1].naturalClass);
+                if (kind == GuideClass::Rock && !guide.guidesRock) {
+                    kind = GuideClass::Land;
+                }
+                groundClass[ground] = kind;
+            }
+            for (const auto i : occupied) {
+                const auto ground = source[i];
+                auto& chosen = classFill[classIndex(groundClass[ground])];
+                if (!groupOf(i) && !walkway(i) && baseLabel[ground] && sourceCounts[ground] > sourceCounts[chosen]
+                    && allowed(ground, ground, 0) && allowed(ground, ground, 1)) {
+                    chosen = ground;
+                }
+            }
+            const bool leaveWaterFree = !guide.guidesWater && classFill[waterClass];
+            for (size_t i = 0; i < guide.classes.size(); ++i) {
+                if (!writable(i)) {
+                    guide.classes[i] = GuideClass::None;
+                    continue;
+                }
+                const auto kind = guide.classes[i];
+                const auto ground = classFill[classIndex(kind)];
+                if (ground && guide.depth[i] >= 2 && !(leaveWaterFree && kind == GuideClass::Land)) {
+                    result.grounds[i] = ground;
+                    result.labels[i] = baseLabel[ground];
+                }
+            }
+            // Summed-area tables give the exemplar window composition in constant time.
+            const size_t pitch = sw + 1;
+            for (auto& table : classAreas) {
+                table.resize(pitch * (sh + 1));
+            }
+            for (uint32_t y = 0; y < sh; ++y) {
+                for (uint32_t x = 0; x < sw; ++x) {
+                    auto kind = groundClass[source[size_t(y) * sw + x]];
+                    if (!guide.guidesWater && kind == GuideClass::Water) {
+                        kind = GuideClass::Land;
+                    }
+                    const size_t corner = (y + 1) * pitch + x + 1;
+                    for (size_t k = 0; k < classAreas.size(); ++k) {
+                        auto& table = classAreas[k];
+                        table[corner] = (classIndex(kind) == k + 1) + table[corner - 1] + table[corner - pitch] - table[corner - pitch - 1];
+                    }
+                }
+            }
+        }
         constexpr size_t fragmentLimit = 4;
         const auto neighbour = [](size_t i, int dx, int dy, uint32_t w, uint32_t h) -> std::optional<size_t> {
             const int x = int(i % w) + dx, y = int(i / w) + dy;
@@ -665,9 +725,44 @@ namespace rme::procedural {
                 Selection best {};
                 int bestSx = 0, bestSy = 0;
                 int64_t bestScore = 0;
+                std::array<int, 4> want {};
+                if (guided) {
+                    for (int y = 0; y < ph; ++y) {
+                        for (int x = 0; x < pw; ++x) {
+                            ++want[classIndex(guide.classes[dest(x, y)])];
+                        }
+                    }
+                }
                 for (int trial = 0; trial < trials; ++trial) {
                     const auto anchor = occupied[mix(random + trial) % occupied.size()];
-                    const int sx = windowOrigin(anchor % sw, sw, pw), sy = windowOrigin(anchor / sw, sh, ph);
+                    int sx = windowOrigin(anchor % sw, sw, pw), sy = windowOrigin(anchor / sw, sh, ph);
+                    if (guided) {
+                        const auto compositionError = [&](int cx, int cy) {
+                            const size_t pitch = sw + 1;
+                            const auto ex = std::min<int>(cx + pw, sw), ey = std::min<int>(cy + ph, sh);
+                            int error = 0;
+                            for (size_t k = 0; k < classAreas.size(); ++k) {
+                                const auto& table = classAreas[k];
+                                const int have = int(
+                                    table[ey * pitch + ex] - table[cy * pitch + ex] - table[ey * pitch + cx] + table[cy * pitch + cx]
+                                );
+                                const int area = pw * ph;
+                                error += std::abs(have * (area - want[0]) - want[k + 1] * area);
+                            }
+                            return error;
+                        };
+                        int closest = compositionError(sx, sy);
+                        for (uint64_t candidate = 1; candidate < 16 && closest; ++candidate) {
+                            const auto next = occupied[mix(random + trial + candidate * 0x9e3779b97f4a7c15ULL) % occupied.size()];
+                            const int cx = windowOrigin(next % sw, sw, pw), cy = windowOrigin(next / sw, sh, ph);
+                            const int error = compositionError(cx, cy);
+                            if (error < closest) {
+                                closest = error;
+                                sx = cx;
+                                sy = cy;
+                            }
+                        }
+                    }
                     const auto src = [&](int x, int y) { return size_t(sy + y) * sw + sx + x; };
                     const auto inside = [&](int x, int y) { return x >= 0 && x < pw && y >= 0 && y < ph; };
                     Selection selected {};
@@ -815,6 +910,14 @@ namespace rme::procedural {
                             touched.push_back(old);
                             touched.push_back(ground);
                             score += provenance[dest(x, y)] ? 1 : 5;
+                            if (guided) {
+                                const auto j = dest(x, y);
+                                const auto kind = groundClass[ground];
+                                if (guide.depth[j] > 1 && guide.classes[j] != kind && (guide.guidesWater || kind != GuideClass::Water)) {
+                                    const bool crossesCoast = (kind == GuideClass::Water) != (guide.classes[j] == GuideClass::Water);
+                                    score -= (crossesCoast ? 4 : 2) * (guide.depth[j] - 1);
+                                }
+                            }
                             // Cutting through a uniform area invents a terrain edge.
                             // Score the entire cut, including the perimeter of the window.
                             for (const auto [dx, dy] : offsets) {
@@ -913,6 +1016,50 @@ namespace rme::procedural {
             }
         }
 
+        // Reset small pieces in the opposite medium to provisional fill. The neighbourhood
+        // fill below can adapt these cells to any adjacent quilted terrain.
+        if (guide.guidesWater && classFill[landClass] && classFill[waterClass]) {
+            constexpr size_t speckSize = 64;
+            std::vector<uint8_t> seen(size_t(count), 0);
+            std::vector<uint32_t> members;
+            members.reserve(size_t(count));
+            for (size_t start = 0; start < seen.size(); ++start) {
+                if (start % 4096 == 0 && stop.stop_requested()) {
+                    return std::unexpected(ExampleError::Cancelled);
+                }
+                if (seen[start] || !result.grounds[start]) {
+                    continue;
+                }
+                const bool wet = water(result.grounds[start]);
+                members.assign(1, uint32_t(start));
+                seen[start] = 1;
+                bool atomic = false;
+                size_t against = 0;
+                for (size_t head = 0; head < members.size(); ++head) {
+                    const auto cell = members[head];
+                    atomic |= result.atomic[cell] != 0;
+                    against += (guide.classes[cell] == GuideClass::Water) != wet;
+                    for (const auto [dx, dy] : offsets) {
+                        const auto next = neighbour(cell, dx, dy, width, height);
+                        if (next && !seen[*next] && result.grounds[*next] && water(result.grounds[*next]) == wet) {
+                            seen[*next] = 1;
+                            members.push_back(uint32_t(*next));
+                        }
+                    }
+                }
+                if (atomic || members.size() >= speckSize || 2 * against <= members.size()) {
+                    continue;
+                }
+                for (const auto cell : members) {
+                    const auto ground = wet
+                        ? classFill[guide.classes[cell] == GuideClass::Rock && classFill[rockClass] ? rockClass : landClass]
+                        : classFill[waterClass];
+                    result.grounds[cell] = ground;
+                    result.labels[cell] = baseLabel[ground];
+                    provenance[cell] = 0;
+                }
+            }
+        }
         // Count the edges a ground would break next to the current neighbours of a cell.
         const auto conflicts = [&](size_t i, uint16_t ground) {
             int count = 0;
@@ -1687,11 +1834,12 @@ namespace rme::procedural {
         return classes;
     }
 
-    uint64_t exampleWorkingBytes(const Exemplar& sample, uint64_t cells)
+    uint64_t exampleWorkingBytes(const Exemplar& sample, const GenerationRegion& region)
     {
+        const uint64_t cells = uint64_t(region.width) * region.height;
         const uint64_t grounds = sample.grounds.size() + 1;
         const auto adjacency = grounds <= 1024 ? 2 * grounds * grounds : 128 * sample.cells.size();
         const auto seamStencils = std::ranges::any_of(sample.labels, &ExemplarLabel::manualBorder) ? 40 * sample.cells.size() : 0;
-        return 72 * cells + 64 * sample.cells.size() + adjacency + seamStencils + 65536;
+        return 72 * cells + 64 * sample.cells.size() + adjacency + seamStencils + 65536 + exemplarGuideWorkingBytes(sample, region);
     }
 } // namespace rme::procedural

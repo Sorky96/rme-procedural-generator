@@ -258,7 +258,7 @@ std::expected<PreparationPreflight, PreparationError> preflight(
         const uint64_t exemplarBytes = exemplar.cells.size() * sizeof(uint16_t) + exemplar.labels.size() * sizeof(ExemplarLabel)
             + exemplar.grounds.size() * (sizeof(ExemplarGround) + 320) + exemplar.groups.size() * sizeof(uint32_t);
         const uint64_t planBytes = sizeof(GroundPlan) + cells * 5 + exemplarBytes;
-        const uint64_t semanticBytes = exampleWorkingBytes(exemplar, cells) + copyWorkingBytes(exemplar.cells.size())
+        const uint64_t semanticBytes = exampleWorkingBytes(exemplar, region) + copyWorkingBytes(exemplar.cells.size())
             + copyWorkingBytes(cells) + exemplarBytes + cells * (config.surface.repairReach ? 100 : 12);
         if (!reserve(planBytes) || !reserve(semanticBytes)) {
             return fail(PreparationInputError::MemoryLimit);
