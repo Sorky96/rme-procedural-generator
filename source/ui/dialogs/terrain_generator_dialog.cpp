@@ -1766,6 +1766,9 @@ std::optional<TerrainGeneratorDialog::Request> TerrainGeneratorDialog::ReadReque
             config.surface.repairReach = repair_check_->GetValue();
             request.profile.count = 0;
             request.profile.exemplar = exemplar;
+            rebaseGroundBorders(*request.profile.exemplar, [](uint16_t id) {
+                return uint16_t(g_item_definitions.get(id).attribute(ItemAttributeKey::BorderBaseGroundId));
+            });
             return request;
         }
     }

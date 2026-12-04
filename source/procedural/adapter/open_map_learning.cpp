@@ -440,7 +440,10 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
                     }
                 }
                 if (!tile->isHouseTile() && exampleItemPlaceable(*tile->ground, true)) {
-                    const auto id = uint16_t(tile->ground->getID());
+                    // A border the brush draws as ground (a shoreline piece) stands for the brush's base ground;
+                    // the border pass picks the piece again from the generated neighbourhood.
+                    const auto base = brush ? tile->ground->borderBaseGroundId() : uint16_t(0);
+                    const auto id = base ? base : uint16_t(tile->ground->getID());
                     const auto [ground, newGround] = exemplarGrounds.try_emplace({key, brush ? uint16_t(0) : id});
                     if (newGround) {
                         if (exemplar.grounds.size() == maxExemplarEntries) {
@@ -459,8 +462,9 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
                         GroundBorderCalculator::calculate(&source, &*automatic, true);
                         for (const auto& item : automatic->items) {
                             auto& [shown, missing] = autoBorders[uint16_t(item->getID())];
-                            ++(std::ranges::any_of(tile->items, [&](const auto& own) { return own->getID() == item->getID(); }) ? shown
-                                                                                                                                : missing);
+                            const bool own = tile->ground->getID() == item->getID()
+                                || std::ranges::any_of(tile->items, [&](const auto& other) { return other->getID() == item->getID(); });
+                            ++(own ? shown : missing);
                         }
                     }
                     // Borders beside a tile without ground edge the drawn area, not the terrain; the output never has such a

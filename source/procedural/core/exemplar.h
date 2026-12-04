@@ -3,6 +3,7 @@
 
 #include "procedural/core/generation.h"
 
+#include <algorithm>
 #include <array>
 #include <expected>
 #include <optional>
@@ -56,6 +57,25 @@ namespace rme::procedural {
     [[nodiscard]] std::string encodeExemplar(const Exemplar& sample);
     [[nodiscard]] std::optional<Exemplar> decodeExemplar(std::string_view text);
     [[nodiscard]] std::expected<Exemplar, std::string> mergeExemplars(std::span<const Exemplar* const> samples);
+
+    // A brush can draw its border onto the ground itself (a shoreline piece standing for sand).
+    // Profiles learned before that was recognised keep such a piece as the brush ground's item
+    // and list the brush's pieces as bare borders. baseOf maps a piece to its base ground, or 0.
+    template <typename BaseOf>
+    void rebaseGroundBorders(Exemplar& sample, BaseOf&& baseOf)
+    {
+        std::vector<uint16_t> rebased;
+        for (auto& ground : sample.grounds) {
+            if (const uint16_t base = ground.brush ? baseOf(ground.item) : 0) {
+                ground.item = base;
+                rebased.push_back(base);
+            }
+        }
+        std::erase_if(sample.bareBorders, [&](uint16_t id) {
+            const uint16_t base = baseOf(id);
+            return base && std::ranges::find(rebased, base) != rebased.end();
+        });
+    }
 
     struct ExampleGrid {
         std::vector<uint16_t> grounds, labels;

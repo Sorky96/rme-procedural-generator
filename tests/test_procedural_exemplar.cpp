@@ -350,6 +350,37 @@ namespace {
         }
     }
 
+    void groundBorders()
+    {
+        // The sand brush draws its sea border as ground pieces 4632-4643 standing for sand 231. A profile
+        // that kept piece 4637 as the sand ground paints every sand cell as that piece, and listing the
+        // pieces as bare borders erases the ones the border pass derives from the generated shore.
+        const auto baseOf = [](uint16_t id) { return uint16_t(id >= 4632 && id <= 4643 ? 231 : 0); };
+        Exemplar sample {
+            4,
+            4,
+            {{"sea", 4611, true, 4}, {"sand", 4637, true, 3}, {"item sand shore", 4640, false, 3}},
+            {{1}, {2}, {3}},
+            std::vector<uint16_t>(16, 1)
+        };
+        for (uint16_t id = 4632; id <= 4643; ++id) {
+            sample.bareBorders.push_back(id);
+        }
+        sample.bareBorders.insert(sample.bareBorders.begin(), 873);
+        sample.bareBorders.push_back(8335);
+        rebaseGroundBorders(sample, baseOf);
+        require(sample.grounds[1].item == 231, "a shoreline piece stayed the brush ground's item");
+        require(sample.grounds[0].item == 4611 && sample.grounds[2].item == 4640, "a ground without a border piece changed");
+        require(sample.bareBorders == std::vector<uint16_t> {873, 8335}, "the rebased brush's pieces stayed bare");
+        require(validExemplar(sample), "rebasing invalidated the exemplar");
+
+        // A profile learned from the base ground keeps its measured bare borders.
+        sample.grounds[1].item = 231;
+        sample.bareBorders = {873, 4632, 4637};
+        rebaseGroundBorders(sample, baseOf);
+        require(sample.bareBorders == std::vector<uint16_t> {873, 4632, 4637}, "bare borders of a correct profile were dropped");
+    }
+
     void repair()
     {
         LevelPlan plan {{0, 0, 7, 9, 3}, {{7, std::vector<uint8_t>(27, 1)}}};
@@ -374,6 +405,7 @@ try {
     seamStacks();
     massifs();
     lakeFragments();
+    groundBorders();
     repair();
     return 0;
 } catch (const std::exception& e) {
