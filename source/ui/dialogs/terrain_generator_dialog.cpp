@@ -1753,7 +1753,8 @@ std::optional<TerrainGeneratorDialog::Request> TerrainGeneratorDialog::ReadReque
 	const bool natural = NaturalSurface();
     const int pickedProfile = profile_choice_->GetSelection();
     if (natural && pickedProfile > 0 && size_t(pickedProfile) <= profiles_.size()) {
-        const auto& exemplar = profiles_[size_t(pickedProfile) - 1].profile.exemplar;
+        const auto& picked = profiles_[size_t(pickedProfile) - 1].profile;
+        const auto& exemplar = picked.exemplar;
         if (exemplar) {
             config.algorithm = GenerationAlgorithm::Surface;
             config.region = selection_ ? selection_->region
@@ -1766,6 +1767,12 @@ std::optional<TerrainGeneratorDialog::Request> TerrainGeneratorDialog::ReadReque
             config.surface.repairReach = repair_check_->GetValue();
             request.profile.count = 0;
             request.profile.exemplar = exemplar;
+            // Mountain ground leaves its own tile bare: the outline of rocks on the land beside it covers it.
+            // The border pass draws that outline around whatever shape the quilt gave each mountain.
+            request.profile.rockOutline = picked.rockOutlinePermille >= 250;
+            rebaseGroundBorders(*request.profile.exemplar, [](uint16_t id) {
+                return uint16_t(g_item_definitions.get(id).attribute(ItemAttributeKey::BorderBaseGroundId));
+            });
             return request;
         }
     }

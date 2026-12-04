@@ -10,7 +10,9 @@
 #include <cmath>
 #include <iostream>
 #include <set>
+#include <span>
 #include <stdexcept>
+#include <tuple>
 
 using namespace rme::procedural;
 namespace {
@@ -248,6 +250,145 @@ namespace {
         }
     }
 
+    // A massif larger than the quilting window, as learning now records it: loose mountain cells
+    // and a rim of manual border stacks, with no footprint group tying them together.
+    void massifs()
+    {
+        constexpr uint32_t side = 96, lo = 28, hi = 68;
+        Exemplar sample {
+            side,
+            side,
+            {{"grass", 100, true, uint8_t(StyleKind::Grass)}, {"mountain", 101, true, uint8_t(StyleKind::Rock), false, true}},
+            {{1}, {2}, {1, {300}, false, true}},
+            std::vector<uint16_t>(side * side, 1)
+        };
+        for (uint32_t y = lo - 1; y <= hi; ++y) {
+            for (uint32_t x = lo - 1; x <= hi; ++x) {
+                const bool inside = x >= lo && x < hi && y >= lo && y < hi;
+                sample.cells[y * side + x] = inside ? 2 : 3;
+            }
+        }
+        const GenerationRegion region {1000, 1000, 7, 128, 128};
+        const auto sourceShare = double(std::ranges::count(sample.cells, 2)) / sample.cells.size();
+        for (const auto seed : {17, 1729, 2026}) {
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            const auto placed = double(std::ranges::count(grid.grounds, 2)) / grid.grounds.size();
+            require(placed > sourceShare / 2, "a massif larger than the quilting window was not placed");
+            const int width = int(region.width), height = int(region.height);
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    if (grid.labels[y * width + x] != 3) {
+                        continue;
+                    }
+                    bool besideMountain = false;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const int nx = x + dx, ny = y + dy;
+                            besideMountain |= nx >= 0 && ny >= 0 && nx < width && ny < height && grid.grounds[ny * width + nx] == 2;
+                        }
+                    }
+                    require(
+                        besideMountain || x == 0 || y == 0 || x + 1 == width || y + 1 == height, "mountain rim stack left its mountain"
+                    );
+                }
+            }
+        }
+    }
+
+    // Count straight runs of at least six cells along which ground a meets ground b.
+    size_t straightSeams(std::span<const uint16_t> grounds, uint32_t width, uint32_t height, uint16_t a, uint16_t b)
+    {
+        size_t seams = 0;
+        for (const bool vertical : {false, true}) {
+            const uint32_t lines = vertical ? width - 1 : height - 1, length = vertical ? height : width;
+            for (uint32_t line = 0; line < lines; ++line) {
+                uint32_t run = 0;
+                std::pair<uint16_t, uint16_t> previous {};
+                for (uint32_t along = 0; along <= length; ++along) {
+                    std::pair<uint16_t, uint16_t> pair {};
+                    if (along < length) {
+                        const auto first = vertical ? size_t(along) * width + line : size_t(line) * width + along;
+                        const auto second = vertical ? first + 1 : first + width;
+                        if ((grounds[first] == a && grounds[second] == b) || (grounds[first] == b && grounds[second] == a)) {
+                            pair = {grounds[first], grounds[second]};
+                        }
+                    }
+                    if (pair.first && pair == previous) {
+                        ++run;
+                        continue;
+                    }
+                    seams += run >= 6;
+                    run = pair.first ? 1 : 0;
+                    previous = pair;
+                }
+            }
+        }
+        return seams;
+    }
+
+    // Round patches whose every edge carries a learned stack, as hand-bordered sand does. Patch
+    // boundaries must follow the terrain rather than the quilting window, and a generated edge
+    // the sample never shows exactly still takes the stack an auto-border would pick for it.
+    void edgedPatches()
+    {
+        constexpr uint32_t side = 96;
+        Exemplar sample {
+            side,
+            side,
+            {{"grass", 100, true, uint8_t(StyleKind::Grass)}, {"sand", 101, true, uint8_t(StyleKind::Shore)}},
+            {{1}, {2}, {2, {300}, false, true}},
+            std::vector<uint16_t>(side * side, 1)
+        };
+        for (const auto [cx, cy, r] :
+             {std::tuple {14, 15, 7},
+              {44, 12, 5},
+              {75, 18, 9},
+              {20, 48, 6},
+              {52, 45, 10},
+              {84, 52, 4},
+              {15, 80, 9},
+              {47, 79, 6},
+              {78, 82, 8}}) {
+            for (int y = cy - r; y <= cy + r; ++y) {
+                for (int x = cx - r; x <= cx + r; ++x) {
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r + r) {
+                        sample.cells[size_t(y) * side + x] = 2;
+                    }
+                }
+            }
+        }
+        const auto sand = [&](size_t i) { return sample.cells[i] != 1; };
+        for (size_t i = 0; i < sample.cells.size(); ++i) {
+            if (sand(i) && (!sand(i - 1) || !sand(i + 1) || !sand(i - side) || !sand(i + side))) {
+                sample.cells[i] = 3;
+            }
+        }
+        std::vector<uint16_t> sourceGrounds(sample.cells.size());
+        std::ranges::transform(sample.cells, sourceGrounds.begin(), [&](uint16_t label) { return sample.labels[label - 1].ground; });
+        const double sourceSeams = double(straightSeams(sourceGrounds, side, side, 1, 2)) / sourceGrounds.size();
+
+        const GenerationRegion region {300, 200, 7, 160, 160};
+        size_t edges = 0, bare = 0, seams = 0;
+        for (const auto seed : {5, 77, 2048}) {
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            const auto w = region.width;
+            for (uint32_t y = 1; y + 1 < region.height; ++y) {
+                for (uint32_t x = 1; x + 1 < w; ++x) {
+                    const auto i = size_t(y) * w + x;
+                    if (grid.grounds[i] == 2
+                        && (grid.grounds[i - 1] == 1 || grid.grounds[i + 1] == 1 || grid.grounds[i - w] == 1 || grid.grounds[i + w] == 1)) {
+                        ++edges;
+                        bare += grid.labels[i] != 3;
+                    }
+                }
+            }
+            seams += straightSeams(grid.grounds, w, region.height, 1, 2);
+        }
+        require(edges > 0, "no generated sand edges");
+        require(50 * bare <= edges, "generated sand edges lost their learned stack");
+        require(double(seams) / (3.0 * region.width * region.height) <= 2 * sourceSeams + 1e-3, "patch seams left straight terrain edges");
+    }
+
     void lakeFragments()
     {
         const GenerationRegion region {1000, 1000, 7, 48, 40};
@@ -307,6 +448,37 @@ namespace {
         }
     }
 
+    void groundBorders()
+    {
+        // The sand brush draws its sea border as ground pieces 4632-4643 standing for sand 231. A profile
+        // that kept piece 4637 as the sand ground paints every sand cell as that piece, and listing the
+        // pieces as bare borders erases the ones the border pass derives from the generated shore.
+        const auto baseOf = [](uint16_t id) { return uint16_t(id >= 4632 && id <= 4643 ? 231 : 0); };
+        Exemplar sample {
+            4,
+            4,
+            {{"sea", 4611, true, 4}, {"sand", 4637, true, 3}, {"item sand shore", 4640, false, 3}},
+            {{1}, {2}, {3}},
+            std::vector<uint16_t>(16, 1)
+        };
+        for (uint16_t id = 4632; id <= 4643; ++id) {
+            sample.bareBorders.push_back(id);
+        }
+        sample.bareBorders.insert(sample.bareBorders.begin(), 873);
+        sample.bareBorders.push_back(8335);
+        rebaseGroundBorders(sample, baseOf);
+        require(sample.grounds[1].item == 231, "a shoreline piece stayed the brush ground's item");
+        require(sample.grounds[0].item == 4611 && sample.grounds[2].item == 4640, "a ground without a border piece changed");
+        require(sample.bareBorders == std::vector<uint16_t> {873, 8335}, "the rebased brush's pieces stayed bare");
+        require(validExemplar(sample), "rebasing invalidated the exemplar");
+
+        // A profile learned from the base ground keeps its measured bare borders.
+        sample.grounds[1].item = 231;
+        sample.bareBorders = {873, 4632, 4637};
+        rebaseGroundBorders(sample, baseOf);
+        require(sample.bareBorders == std::vector<uint16_t> {873, 4632, 4637}, "bare borders of a correct profile were dropped");
+    }
+
     void repair()
     {
         LevelPlan plan {{0, 0, 7, 9, 3}, {{7, std::vector<uint8_t>(27, 1)}}};
@@ -329,7 +501,10 @@ try {
     synthesis(sample);
     geometry();
     seamStacks();
+    massifs();
+    edgedPatches();
     lakeFragments();
+    groundBorders();
     repair();
     return 0;
 } catch (const std::exception& e) {

@@ -39,7 +39,7 @@ Learning runs locally. The profile stores learned terrain patterns, not the sour
 
 Full instructions: [procedural terrain guide](PROCEDURAL_README.md).
 
-### Results on the two sample maps
+### Results on four sample maps
 
 Left: the sample. Right: terrain generated with seed 1729.
 
@@ -51,7 +51,15 @@ Left: the sample. Right: terrain generated with seed 1729.
 
 ![swamp-island: sample on the left, generated terrain on the right](docs/images/procedural/swamp-island-comparison.jpg)
 
-Neither output has tiles without ground, cut multi-tile objects or windows copied from the sample. Shores on swamp-island are still somewhat rougher than in the sample; this is being worked on.
+**sand_jungle** (sandy island with jungle, mangroves, mountains, huts and moored ships):
+
+![sand_jungle: sample on the left, generated terrain on the right](docs/images/procedural/sand-jungle-comparison.jpg)
+
+**sand_island** (desert island with rocks, dirt patches and palms):
+
+![sand_island: sample on the left, generated terrain on the right](docs/images/procedural/sand-island-comparison.jpg)
+
+No output has tiles without ground or windows copied from the sample. Only sand_jungle has cut multi-tile objects: 9 of 45, mostly mountain edge pieces. Shores on swamp-island are still somewhat rougher than in the sample; this is being worked on.
 
 To compare your own sample and output side by side, use `tools/map_compare.py`.
 

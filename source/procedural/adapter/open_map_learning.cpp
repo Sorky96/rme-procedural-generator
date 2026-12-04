@@ -100,8 +100,14 @@ bool learnFootprints(Exemplar& sample)
 
     // Undeclared raw scenery pieces share a client name. Restrict this fallback to
     // natural scenery and different IDs, so a grove of identical trees stays separate.
+    // Brush border pieces are outlines, not objects: a mountain's whole rim shares one
+    // name and would chain into a footprint no synthesis window can hold. The synthesis
+    // keeps each manual border stack next to the grounds it was learned beside.
     const auto rawScenery = [](uint16_t id) -> std::string_view {
         const auto definition = g_item_definitions.get(id);
+        if (definition.hasFlag(ItemFlag::IsBorder)) {
+            return {};
+        }
         const auto name = definition.name();
         const auto kind = classifyDoodadBrush(name);
         return kind == DecorKind::Tree || kind == DecorKind::Stone
@@ -130,7 +136,7 @@ bool learnFootprints(Exemplar& sample)
             continue;
         }
         const auto& ground = groundOf(i);
-        member[i] |= ground.walkway || mountain(ground);
+        member[i] |= ground.walkway;
         for (size_t slot = 0; slot < exemplarStackSize; ++slot) {
             const auto id = labelOf(i).items[slot];
             if (!id) {
@@ -183,11 +189,11 @@ bool learnFootprints(Exemplar& sample)
             }
             const auto& left = raw[sample.cells[i] - 1];
             const auto& right = raw[sample.cells[next] - 1];
-            const auto mountainItem = [](const auto& item) { return item.second.ends_with("mountain"); };
-            if ((mountain(ground) && (mountain(groundOf(next)) || std::ranges::any_of(right, mountainItem)))
-                || (mountain(groundOf(next)) && std::ranges::any_of(left, mountainItem)) || std::ranges::any_of(left, [&](const auto& a) {
-                       return std::ranges::any_of(right, [&](const auto& b) { return a.first != b.first && a.second == b.second; });
-                   })) {
+            // Mountain ground stays ordinary terrain: a massif outgrows any synthesis window, and the
+            // quilting keeps its edges through the learned ground pairs and manual border stacks.
+            if (std::ranges::any_of(left, [&](const auto& a) {
+                    return std::ranges::any_of(right, [&](const auto& b) { return a.first != b.first && a.second == b.second; });
+                })) {
                 join(i, next);
             }
         }
@@ -434,7 +440,10 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
                     }
                 }
                 if (!tile->isHouseTile() && exampleItemPlaceable(*tile->ground, true)) {
-                    const auto id = uint16_t(tile->ground->getID());
+                    // A border the brush draws as ground (a shoreline piece) stands for the brush's base ground;
+                    // the border pass picks the piece again from the generated neighbourhood.
+                    const auto base = brush ? tile->ground->borderBaseGroundId() : uint16_t(0);
+                    const auto id = base ? base : uint16_t(tile->ground->getID());
                     const auto [ground, newGround] = exemplarGrounds.try_emplace({key, brush ? uint16_t(0) : id});
                     if (newGround) {
                         if (exemplar.grounds.size() == maxExemplarEntries) {
@@ -453,8 +462,9 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
                         GroundBorderCalculator::calculate(&source, &*automatic, true);
                         for (const auto& item : automatic->items) {
                             auto& [shown, missing] = autoBorders[uint16_t(item->getID())];
-                            ++(std::ranges::any_of(tile->items, [&](const auto& own) { return own->getID() == item->getID(); }) ? shown
-                                                                                                                                : missing);
+                            const bool own = tile->ground->getID() == item->getID()
+                                || std::ranges::any_of(tile->items, [&](const auto& other) { return other->getID() == item->getID(); });
+                            ++(own ? shown : missing);
                         }
                     }
                     // Borders beside a tile without ground edge the drawn area, not the terrain; the output never has such a
