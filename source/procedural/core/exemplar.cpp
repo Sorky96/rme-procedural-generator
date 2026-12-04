@@ -3,6 +3,7 @@
 #include "procedural/core/style_profile.h"
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cstdlib>
 #include <limits>
@@ -537,7 +538,7 @@ namespace rme::procedural {
         };
         using Fragment = std::array<size_t, fragmentLimit>;
         const auto enclosedFragment
-            = [&](const auto& groundAtIndex, size_t i, uint16_t ground, uint32_t w, uint32_t h, Fragment& members) -> size_t {
+            = [&](const auto& groundAtIndex, size_t i, uint16_t ground, uint32_t w, uint32_t h, auto& members) -> size_t {
             members[0] = i;
             size_t size = 1;
             for (size_t head = 0; head < size; ++head) {
@@ -920,6 +921,238 @@ namespace rme::procedural {
                 provenance[i] = best;
                 result.grounds[i] = source[best - 1];
                 result.labels[i] = baseLabel[result.grounds[i]];
+            }
+        }
+        // Compare each water brush separately: bog and open water can have very
+        // different shapes even when both were mapped to the Water class.
+        struct ShoreDensity {
+            uint32_t area = 0, edges = 0;
+        };
+        const auto shoreDensity = [&](std::span<const uint16_t> grounds, uint32_t w, uint32_t h) {
+            std::vector<ShoreDensity> density(stride);
+            for (size_t i = 0; i < grounds.size() && !stop.stop_requested(); ++i) {
+                const auto ground = grounds[i];
+                if (!water(ground)) {
+                    continue;
+                }
+                ++density[ground].area;
+                for (const auto [dx, dy] : offsets) {
+                    const auto next = neighbour(i, dx, dy, w, h);
+                    density[ground].edges += next && grounds[*next] && grounds[*next] != ground;
+                }
+            }
+            return density;
+        };
+        const auto canReplaceStack = [&](size_t i) {
+            const auto label = result.labels[i];
+            // A single-item manual stack is entirely border. Keep mixed stacks
+            // and footprint parts, including protected walkway landings, intact.
+            return !result.atomic[i]
+                && (!label || !sample.labels[label - 1].items.front()
+                    || (manualBorder(label) && !sample.labels[label - 1].blocking && !sample.labels[label - 1].items[1]));
+        };
+        const auto resetStack = [&](size_t i) {
+            result.labels[i] = baseLabel[result.grounds[i]];
+            provenance[i] = 0;
+        };
+        if (std::ranges::any_of(sample.grounds, [](const auto& ground) { return ground.naturalClass == uint8_t(StyleKind::Water); })) {
+            const auto learned = shoreDensity(source, sw, sh);
+            constexpr int longestMeasuredRun = 24;
+            std::vector<int> runLimit(stride, 4);
+            const auto shoreEdge
+                = [&](std::span<const uint16_t> grounds, size_t i, int dx, int dy, uint32_t w, uint32_t h, uint16_t shore, bool wet) {
+                      const auto next = neighbour(i, dx, dy, w, h);
+                      return next && grounds[i] && grounds[*next] && (grounds[i] == shore) == wet && (grounds[*next] == shore) != wet;
+                  };
+            const auto countRun = [&](std::span<const uint16_t> grounds, size_t i, int dx, int dy, uint32_t w, uint32_t h, uint16_t shore,
+                                      bool wet, int step, int limit) {
+                int run = 0;
+                while (run < limit) {
+                    const int distance = (run + 1) * step;
+                    const auto next = neighbour(i, dy * distance, dx * distance, w, h);
+                    if (!next || !shoreEdge(grounds, *next, dx, dy, w, h, shore, wet)) {
+                        break;
+                    }
+                    ++run;
+                }
+                return run;
+            };
+            for (const auto i : occupied) {
+                if (stop.stop_requested()) {
+                    return std::unexpected(ExampleError::Cancelled);
+                }
+                const auto shore = source[i];
+                if (!learned[shore].edges || runLimit[shore] == longestMeasuredRun) {
+                    continue;
+                }
+                for (const auto [dx, dy] : offsets) {
+                    if (shoreEdge(source, i, dx, dy, sw, sh, shore, true) && !countRun(source, i, dx, dy, sw, sh, shore, true, -1, 1)) {
+                        const int run = countRun(source, i, dx, dy, sw, sh, shore, true, 1, longestMeasuredRun - 1);
+                        runLimit[shore] = std::max(runLimit[shore], 1 + run);
+                    }
+                }
+            }
+            const auto grounded = std::ranges::count_if(result.grounds, [](auto ground) { return ground != 0; });
+            // Round patch-sized corners first, then clean up narrow tips and notches.
+            constexpr std::array radii {6, 4, 2, 1};
+            std::vector<uint32_t> minimumArea(stride);
+            std::vector<uint16_t> before;
+            for (const int radius : radii) {
+                if (stop.stop_requested()) {
+                    return std::unexpected(ExampleError::Cancelled);
+                }
+                auto output = shoreDensity(result.grounds, width, height);
+                std::vector<uint8_t> rough(stride);
+                std::vector<int> areaBias(stride);
+                for (size_t ground = 1; ground < stride; ++ground) {
+                    const auto expected = int64_t(learned[ground].area) * grounded;
+                    if (radius == radii.front()) {
+                        // Keep underrepresented water from losing any more area
+                        // and give well-represented shores a small rounding margin.
+                        const auto nearTarget = uint32_t(95 * expected / (100 * int64_t(occupied.size())));
+                        minimumArea[ground] = std::min(output[ground].area, nearTarget);
+                    }
+                    rough[ground] = learned[ground].edges && !preserveContext[ground]
+                        && uint64_t(output[ground].edges) * learned[ground].area > uint64_t(learned[ground].edges) * output[ground].area;
+                    if (rough[ground]) {
+                        const auto actual = int64_t(output[ground].area) * int64_t(occupied.size());
+                        areaBias[ground]
+                            = int(std::clamp((expected - actual) * (3 * radius * radius + 1) / actual, int64_t(-radius), int64_t(radius)));
+                    }
+                }
+                if (std::ranges::none_of(rough, [](auto value) { return value != 0; })) {
+                    break;
+                }
+                before = result.grounds;
+                for (size_t i = 0; i < before.size() && !stop.stop_requested(); ++i) {
+                    const auto current = before[i];
+                    if (!current || preserveContext[current] || sample.grounds[current - 1].walkway || !canReplaceStack(i)
+                        || (water(current) && output[current].area <= minimumArea[current])) {
+                        continue;
+                    }
+                    std::array<uint16_t, offsets.size()> adjacent {};
+                    for (size_t direction = 0; direction < offsets.size(); ++direction) {
+                        const auto [dx, dy] = offsets[direction];
+                        if (const auto next = neighbour(i, dx, dy, width, height)) {
+                            adjacent[direction] = result.grounds[*next];
+                        }
+                    }
+                    uint16_t best = 0;
+                    int bestVotes = 0;
+                    const auto currentVotes = std::ranges::count(adjacent, current);
+                    for (size_t j = 0; j < adjacent.size(); ++j) {
+                        const auto candidate = adjacent[j];
+                        if (!candidate || candidate == current || preserveContext[candidate] || sample.grounds[candidate - 1].walkway
+                            || (!rough[current] && !rough[candidate]) || (radius == 1 && currentVotes > 1)
+                            || std::ranges::contains(std::span(adjacent).first(j), candidate)) {
+                            continue;
+                        }
+                        bool fits = true;
+                        for (unsigned direction = 0; direction < adjacent.size(); ++direction) {
+                            fits &= adjacent[direction] && allowed(candidate, adjacent[direction], direction);
+                        }
+                        if (!fits) {
+                            continue;
+                        }
+                        const auto shore = rough[current] ? current : candidate;
+                        int same = 0, opposite = 0;
+                        for (int dy = -radius; dy <= radius; ++dy) {
+                            for (int dx = -radius; dx <= radius; ++dx) {
+                                if (dx * dx + dy * dy > radius * radius) {
+                                    continue;
+                                }
+                                if (const auto next = neighbour(i, dx, dy, width, height); next && before[*next]) {
+                                    ((before[*next] == shore) == (current == shore) ? same : opposite)++;
+                                }
+                            }
+                        }
+                        const int votes = int(std::ranges::count(adjacent, candidate));
+                        const auto bias = current == shore ? -areaBias[shore] : areaBias[shore];
+                        if (opposite + bias > same && votes >= currentVotes && votes > bestVotes) {
+                            best = candidate;
+                            bestVotes = votes;
+                        }
+                    }
+                    if (!best) {
+                        continue;
+                    }
+                    if (water(current)) {
+                        // Leave the last few tiles of a pond to the whole-component
+                        // cleanup below. Trimming it one tile at a time can leave
+                        // a speck pinned in place by a retained stack.
+                        std::array<size_t, fragmentLimit + 1> pond {};
+                        const auto liveGround = [&](size_t cell) { return result.grounds[cell]; };
+                        if (enclosedFragment(liveGround, i, current, width, height, pond) == pond.size()) {
+                            continue;
+                        }
+                    }
+                    if (water(current) && currentVotes > 1) {
+                        // Removing the centre must not strand parts of a lake.
+                        // The even bits are cardinal neighbours in the 8-cell ring.
+                        constexpr std::array ring {std::pair {1, 0},  std::pair {1, 1},   std::pair {0, 1},  std::pair {-1, 1},
+                                                   std::pair {-1, 0}, std::pair {-1, -1}, std::pair {0, -1}, std::pair {1, -1}};
+                        unsigned same = 0;
+                        for (size_t j = 0; j < ring.size(); ++j) {
+                            const auto [dx, dy] = ring[j];
+                            same |= unsigned(result.grounds[*neighbour(i, dx, dy, width, height)] == current) << j;
+                        }
+                        constexpr unsigned cardinal = 0x55;
+                        const auto start = same & cardinal;
+                        unsigned connected = std::bit_floor(start);
+                        for (size_t step = 0; step < ring.size() && (connected & start) != start; ++step) {
+                            connected |= ((connected << 1) | (connected >> 1) | (connected << 7) | (connected >> 7)) & same;
+                        }
+                        if ((connected & start) != start) {
+                            continue;
+                        }
+                    }
+                    const auto shore = rough[current] ? current : best;
+                    const bool wet = best == shore;
+                    bool longEdge = false;
+                    for (size_t direction = 0; direction < offsets.size(); ++direction) {
+                        if ((adjacent[direction] == shore) == wet || runLimit[shore] == longestMeasuredRun) {
+                            continue;
+                        }
+                        const auto [dx, dy] = offsets[direction];
+                        // Keep some room below the sample's longest straight
+                        // edge so the filter does not turn every corner into a flat seam.
+                        const int limit = std::max(4, 2 * runLimit[shore] / 3);
+                        const int backward = countRun(result.grounds, i, dx, dy, width, height, shore, wet, -1, limit);
+                        const int forward = countRun(result.grounds, i, dx, dy, width, height, shore, wet, 1, limit - backward);
+                        longEdge |= backward + forward == limit;
+                    }
+                    if (longEdge) {
+                        continue;
+                    }
+                    std::array<size_t, 8> neighbouringBorders {};
+                    size_t borderCount = 0;
+                    bool protectedContext = false;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const auto next = neighbour(i, dx, dy, width, height);
+                            if ((!dx && !dy) || !next || !result.grounds[*next]) {
+                                continue;
+                            }
+                            const auto ground = result.grounds[*next];
+                            if (preserveContext[ground] || sample.grounds[ground - 1].walkway) {
+                                protectedContext = true;
+                            }
+                            if (manualBorder(result.labels[*next])) {
+                                protectedContext |= !canReplaceStack(*next);
+                                neighbouringBorders[borderCount++] = *next;
+                            }
+                        }
+                    }
+                    if (!protectedContext) {
+                        output[current].area -= water(current);
+                        output[best].area += water(best);
+                        result.grounds[i] = best;
+                        resetStack(i);
+                        for (const auto cell : std::span(neighbouringBorders).first(borderCount)) {
+                            resetStack(cell);
+                        }
+                    }
+                }
             }
         }
         // A legal cut can strand a few cells of a lake against the canvas. Remove
