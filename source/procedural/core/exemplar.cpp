@@ -321,7 +321,7 @@ namespace rme::procedural {
 
     std::expected<ExampleGrid, ExampleError> synthesizeExample(
         const Exemplar& sample, const GenerationRegion& region, uint64_t seed, std::span<const uint8_t> mask,
-        std::span<const uint8_t> protection, std::stop_token stop
+        std::span<const uint8_t> protection, std::stop_token stop, bool archipelago
     )
     try {
         const uint64_t count = uint64_t(region.width) * region.height;
@@ -535,12 +535,16 @@ namespace rme::procedural {
         }
 
         const auto water = [&](uint16_t ground) { return ground && sample.grounds[ground - 1].naturalClass == uint8_t(StyleKind::Water); };
-        auto guide = buildExemplarGuide(sample, region, seed, stop);
+        auto guide = buildExemplarGuide(sample, region, seed, stop, archipelago);
         if (stop.stop_requested()) {
             return std::unexpected(ExampleError::Cancelled);
         }
         const bool guided = !guide.classes.empty();
         const auto classIndex = [](GuideClass kind) { return size_t(kind); };
+        const bool hasSeaFrame = guide.seaMarginX || guide.seaMarginY;
+        const auto inSeaFrame = [&](uint32_t x, uint32_t y) {
+            return x < guide.seaMarginX || width - 1 - x < guide.seaMarginX || y < guide.seaMarginY || height - 1 - y < guide.seaMarginY;
+        };
         constexpr size_t landClass = size_t(GuideClass::Land), waterClass = size_t(GuideClass::Water), rockClass = size_t(GuideClass::Rock);
         std::vector<GuideClass> groundClass;
         std::array<uint16_t, 4> classFill {};
@@ -570,7 +574,8 @@ namespace rme::procedural {
                 }
                 const auto kind = guide.classes[i];
                 const auto ground = classFill[classIndex(kind)];
-                if (ground && guide.depth[i] >= 2 && !(leaveWaterFree && kind == GuideClass::Land)) {
+                if (ground && (guide.depth[i] >= 2 || (hasSeaFrame && inSeaFrame(uint32_t(i % width), uint32_t(i / width))))
+                    && !(leaveWaterFree && kind == GuideClass::Land)) {
                     result.grounds[i] = ground;
                     result.labels[i] = baseLabel[ground];
                 }
@@ -594,6 +599,7 @@ namespace rme::procedural {
                 }
             }
         }
+        const bool sealSeaFrame = classFill[waterClass] && hasSeaFrame;
         constexpr size_t fragmentLimit = 4;
         const auto neighbour = [](size_t i, int dx, int dy, uint32_t w, uint32_t h) -> std::optional<size_t> {
             const int x = int(i % w) + dx, y = int(i / w) + dy;
@@ -711,6 +717,7 @@ namespace rme::procedural {
                 const int pw = std::min(int(width), bx + patchSide + overlap + jitterX) - left;
                 const int ph = std::min(int(height), by + patchSide + overlap + jitterY) - top;
                 const auto dest = [&](int x, int y) { return size_t(top + y) * width + left + x; };
+                const bool crossesFrame = sealSeaFrame && (inSeaFrame(left, top) || inSeaFrame(left + pw - 1, top + ph - 1));
                 // Only balance the part of the canvas reached so far. The untouched
                 // background would otherwise make early patches overproduce rare grounds.
                 for (int y = 0; y < ph; ++y) {
@@ -773,8 +780,8 @@ namespace rme::procedural {
                     for (int y = 0; y < ph && sy + y < int(sh); ++y) {
                         for (int x = 0; x < pw && sx + x < int(sw); ++x) {
                             const auto i = src(x, y), j = dest(x, y);
-                            selected[y * windowSide + x]
-                                = source[i] && result.grounds[j] && !result.atomic[j] && (!walkway(i) || groupOf(i));
+                            selected[y * windowSide + x] = source[i] && result.grounds[j] && !result.atomic[j]
+                                && (!walkway(i) || groupOf(i)) && (!crossesFrame || !inSeaFrame(left + x, top + y) || water(source[i]));
                         }
                     }
                     // Prefer the proposal that continues the quilt it overlaps. Learned stacks edge some
@@ -1636,6 +1643,18 @@ namespace rme::procedural {
                 }
             }
         }
+        // The quilt can soften the coast. Its final terrain refinements must leave the outer sea ring open.
+        if (sealSeaFrame) {
+            for (uint32_t y = 0; y < height; ++y) {
+                for (uint32_t x = 0; x < width; ++x) {
+                    const auto i = size_t(y) * width + x;
+                    if (inSeaFrame(x, y) && result.grounds[i] && !water(result.grounds[i]) && !result.atomic[i]) {
+                        result.grounds[i] = classFill[waterClass];
+                        resetStack(i);
+                    }
+                }
+            }
+        }
         if (hasManualBorders && sw >= 3 && sh >= 3 && width >= 3 && height >= 3) {
             // Fill the canvas from matching neighbourhoods and repair bare edges
             // on quilted cells whose original neighbourhood changed.
@@ -1704,7 +1723,7 @@ namespace rme::procedural {
                     for (uint32_t x = 1; x + 1 < width; ++x) {
                         const auto i = size_t(y) * width + x;
                         const auto ground = result.grounds[i];
-                        if (!ground || result.atomic[i] || sample.grounds[ground - 1].walkway) {
+                        if (!ground || result.atomic[i] || sample.grounds[ground - 1].walkway || (sealSeaFrame && inSeaFrame(x, y))) {
                             continue;
                         }
                         const auto stencil = neighbourhood(result.grounds, i, width);

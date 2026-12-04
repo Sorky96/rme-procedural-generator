@@ -567,10 +567,12 @@ TerrainPreparationSteps runPreparation(
                 };
                 using Result = std::expected<ExampleStage, ExampleError>;
                 auto work = [exemplar = *profile.exemplar, region = config.region, seed = config.seed, mask = input.mask,
-                             protection = std::move(keepClear), index = budget.copyIndex,
+                             archipelago = config.exemplarArchipelago, protection = std::move(keepClear), index = budget.copyIndex,
                              measure = budget.measureCandidate](std::stop_token token) -> Result {
                     for (uint64_t attempt = 0; attempt < 3; ++attempt) {
-                        auto grid = synthesizeExample(exemplar, region, seed + attempt * 0x9e3779b97f4a7c15ULL, mask, protection, token);
+                        auto grid = synthesizeExample(
+                            exemplar, region, seed + attempt * 0x9e3779b97f4a7c15ULL, mask, protection, token, archipelago
+                        );
                         if (!grid) {
                             return std::unexpected(grid.error());
                         }

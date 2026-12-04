@@ -94,7 +94,7 @@ The file parser accepts any key matching that grammar. Applying a preset to the 
 | `terrain-door-type` | Normal door, Locked door, Magic door, Quest door, Normal door (alt) or Archway. |
 | `terrain-cave-entrance-style` | Rock face or Floor hole. |
 | `terrain-profile` | Built-in (manual settings) or an entry in the local compatible profile list. |
-| `terrain-smooth-beaches`, `terrain-rock-passes`, `terrain-walls`, `terrain-doors`, `terrain-building-storeys`, `terrain-cave-far-exits`, `terrain-cave-door-corridors`, `terrain-building-dungeons`, `terrain-vegetation`, `terrain-repair` | Flag, 0 or 1. |
+| `terrain-smooth-beaches`, `terrain-rock-passes`, `terrain-walls`, `terrain-doors`, `terrain-building-storeys`, `terrain-cave-far-exits`, `terrain-cave-door-corridors`, `terrain-building-dungeons`, `terrain-vegetation`, `terrain-repair`, `terrain-archipelago` | Flag, 0 or 1. |
 | `terrain-grass-brush`, `terrain-dirt-brush`, `terrain-water-brush`, `terrain-rock-brush`, `terrain-shore-brush`, `terrain-path-brush`, `terrain-floor-brush`, `terrain-wall-brush`, `terrain-building-stairs`, `terrain-campfire-brush`, `terrain-cave-entrance-brush`, `terrain-cave-exit-brush`, `terrain-cave-ground-brush`, `terrain-cave-wall-brush`, `terrain-cave-door-brush`, `terrain-dungeon-floor`, `terrain-dungeon-wall`, `terrain-dungeon-stairs`, `terrain-dungeon-descent`, `terrain-plateau-ground`, `terrain-plateau-cliff`, `terrain-plateau-ramp`, `terrain-tree-brush`, `terrain-bush-brush`, `terrain-stone-brush`, `terrain-bridge-brush` | Brush name string or empty. |
 
 ## Copy index (.i53)

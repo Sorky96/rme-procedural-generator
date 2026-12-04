@@ -77,13 +77,10 @@ namespace {
         require(std::ranges::equal(sample.cells, std::span(atlas.cells).last(sample.cells.size())), "second rectangle missing");
     }
 
-    void guideGating(const Exemplar& sample)
+    uint64_t gridHash(const ExampleGrid& grid)
     {
-        const GenerationRegion region {104, 312, 7, 128, 128};
-        require(buildExemplarGuide(sample, region, 1729).classes.empty(), "narrow water channels enabled the guide");
-        const auto grid = synthesizeExample(sample, region, 1729).value();
         uint64_t hash = 1469598103934665603ULL;
-        const auto add = [&](auto& values) {
+        const auto add = [&](const auto& values) {
             for (auto v : values) {
                 hash = (hash ^ v) * 1099511628211ULL;
             }
@@ -91,8 +88,19 @@ namespace {
         add(grid.grounds);
         add(grid.labels);
         add(grid.atomic);
+        return hash;
+    }
+
+    void guideGating(const Exemplar& sample)
+    {
+        const GenerationRegion region {104, 312, 7, 128, 128};
+        require(buildExemplarGuide(sample, region, 1729).classes.empty(), "narrow water channels enabled the guide");
         // Captured from the parent branch for this fixture, region and seed.
-        require(hash == 0xec8052ee0a794645ULL, "gated synthesis changed");
+        require(gridHash(synthesizeExample(sample, region, 1729).value()) == 0xec8052ee0a794645ULL, "gated synthesis changed");
+        require(
+            gridHash(synthesizeExample(sample, region, 1729, {}, {}, {}, true).value()) == 0xec8052ee0a794645ULL,
+            "archipelago affected a gated sample"
+        );
     }
 
     void macroGuide()
@@ -119,26 +127,49 @@ namespace {
         constexpr uint64_t seed = 1729;
         constexpr uint32_t side = 320;
         const GenerationRegion region {1000, 1000, 7, side, side};
-        const auto full = buildExemplarGuide(sample, {region.x, region.y, region.z, side * 2, side}, seed);
-        require(full.guidesWater && full.guidesRock, "large island and massif did not enable the guide");
+        const auto island = buildExemplarGuide(sample, region, seed);
+        require(island.guidesWater && island.guidesRock, "large island and massif did not enable the guide");
+        require(std::ranges::count(island.classes, GuideClass::Rock) > 0, "rock layer is empty");
+        // Each default island has a sea frame relative to its own region, even where an adjacent region begins.
+        const auto wide = buildExemplarGuide(sample, {region.x, region.y, region.z, side * 2, side}, seed);
+        const auto middle = size_t(side / 2) * side;
+        require(island.classes[middle + side - 1] == GuideClass::Water, "island reaches the region edge");
+        require(wide.classes[2 * middle + side - 1] != GuideClass::Water, "wide region has a sea seam down its center");
+
+        const auto tiled = buildExemplarGuide(sample, {region.x, region.y, region.z, side * 2, side}, seed, {}, true);
         for (uint32_t half = 0; half < 2; ++half) {
-            const auto part = buildExemplarGuide(sample, {region.x + int32_t(half * side), region.y, region.z, side, side}, seed);
+            const auto part = buildExemplarGuide(sample, {region.x + int32_t(half * side), region.y, region.z, side, side}, seed, {}, true);
             require(part.classes.size() == side * side && part.depth.size() == part.classes.size(), "guide dimensions changed");
             for (size_t y = 0; y < side; ++y) {
                 const auto left = (2 * y + half) * side;
                 require(
-                    std::ranges::equal(std::span(full.classes).subspan(left, side), std::span(part.classes).subspan(y * side, side))
-                        && std::ranges::equal(std::span(full.depth).subspan(left, side), std::span(part.depth).subspan(y * side, side)),
-                    "guide differs across adjacent regions"
+                    std::ranges::equal(std::span(tiled.classes).subspan(left, side), std::span(part.classes).subspan(y * side, side))
+                        && std::ranges::equal(std::span(tiled.depth).subspan(left, side), std::span(part.depth).subspan(y * side, side)),
+                    "archipelago guide differs across adjacent regions"
                 );
             }
         }
+        // Ground, label and footprint hash from 7a45422 for this exact fixture.
+        require(
+            gridHash(synthesizeExample(sample, region, seed, {}, {}, {}, true).value()) == 0x46d93d9b29f16ea3ULL,
+            "archipelago synthesis changed"
+        );
         const auto grid = synthesizeExample(sample, region, seed).value();
         require(grid == synthesizeExample(sample, region, seed).value(), "guided synthesis is nondeterministic");
+        require(grid != synthesizeExample(sample, region, seed + 1).value(), "island synthesis ignores the seed");
+
+        constexpr size_t ring = 4;
+        for (size_t y = 0; y < side; ++y) {
+            for (size_t x = 0; x < side; ++x) {
+                if (std::min({x, y, side - 1 - x, side - 1 - y}) < ring) {
+                    require(grid.grounds[y * side + x] == 2, "island sea ring contains land");
+                }
+            }
+        }
 
         std::vector<uint8_t> seen(grid.grounds.size());
         std::vector<size_t> component;
-        size_t islands = 0, pools = 0, largestIsland = 0;
+        size_t land = 0, pools = 0, largestIsland = 0;
         for (size_t i = 0; i < seen.size(); ++i) {
             if (seen[i] || !grid.grounds[i]) {
                 continue;
@@ -162,11 +193,13 @@ namespace {
             if (wet) {
                 pools += !touchesFrame;
             } else {
-                ++islands;
+                land += component.size();
                 largestIsland = std::max(largestIsland, component.size());
             }
         }
-        require(islands >= 2 && islands <= 30 && largestIsland >= 4000, "island count or size drifted");
+        const double sampleLandShare = 1 - double(std::ranges::count(sample.cells, 2)) / sample.cells.size();
+        require(std::abs(double(land) / grid.grounds.size() - sampleLandShare) < 0.04, "island land fraction drifted");
+        require(largestIsland >= land * 0.98, "land is split into multiple islands");
         require(pools <= 10, "synthetic island accumulated enclosed pools");
 
         for (const uint64_t smallSeed : {1, 2, 1729}) {

@@ -7,8 +7,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <optional>
 #include <span>
 
 namespace rme::procedural {
@@ -22,6 +24,7 @@ namespace rme::procedural {
         constexpr uint64_t rockStream = 0x726f636bULL;
         constexpr uint32_t probeSide = 96;
         constexpr uint32_t probeCells = probeSide * probeSide;
+        constexpr uint32_t maxCoastProbeSide = 160;
         using Histogram = std::array<int32_t, depthBins>;
 
         constexpr size_t depthBin(uint32_t depth)
@@ -113,19 +116,21 @@ namespace rme::procedural {
 
         struct SampleShape {
             Histogram landDepth, waterDepth, rockDepth, rockByDepth;
-            uint32_t landArea = 0, rockArea = 0;
+            uint32_t landArea = 0, rockArea = 0, occupiedArea = 0, seaMargin = 0;
             int32_t landShare = 0, rockShare = 0;
             bool islands = false, water = false, rock = false;
         };
 
-        Histogram
-        histogram(std::span<const GuideClass> classes, const DepthField& field, GuideClass target, uint32_t stride, bool combineLand)
+        Histogram histogram(
+            std::span<const GuideClass> classes, const DepthField& field, GuideClass target, uint32_t stride, bool combineLand,
+            uint32_t scale = 1
+        )
         {
             Histogram bins {};
             uint32_t total = 0;
             for (size_t i = 0; i < classes.size(); ++i) {
                 if ((combineLand ? medium(classes[i]) : classes[i]) == target) {
-                    ++bins[depthBin(field.depth[i] * stride)];
+                    ++bins[depthBin((field.depth[i] * stride + scale - 1) / scale)];
                     ++total;
                 }
             }
@@ -154,6 +159,7 @@ namespace rme::procedural {
                 return shape;
             }
             shape.landShare = fraction(land, land + water);
+            shape.occupiedArea = land + water;
             shape.rockShare = fraction(rock, land);
             const uint32_t w = sample.width, h = sample.height;
             DepthField field;
@@ -169,6 +175,7 @@ namespace rme::procedural {
             }
             if (shape.water) {
                 uint32_t frame = 0, wetFrame = 0;
+                std::array<uint32_t, maxDepth + 1> frameDepths {};
                 for (uint32_t i = 0; i < classes.size(); ++i) {
                     if (classes[i] == GuideClass::None) {
                         continue;
@@ -176,12 +183,20 @@ namespace rme::procedural {
                     const auto adjacent = neighbours(i, w, h);
                     if (std::ranges::any_of(adjacent, [&](uint32_t next) { return next == i || classes[next] == GuideClass::None; })) {
                         ++frame;
-                        wetFrame += classes[i] == GuideClass::Water;
+                        if (classes[i] == GuideClass::Water) {
+                            ++wetFrame;
+                            ++frameDepths[field.depth[i]];
+                        }
                     }
                 }
                 shape.islands = 5 * wetFrame >= 3 * frame;
                 if (shape.islands) {
                     shape.landArea = weightedPatchArea(classes, w, h, GuideClass::Land, true, field.queue);
+                    // Use the shallow quartile of the sea frame so deep corners do not set the margin.
+                    uint32_t tally = 0;
+                    while (tally * 4 < wetFrame) {
+                        tally += frameDepths[++shape.seaMargin];
+                    }
                 }
             }
             if (shape.rockShare >= 200 && rock < land) {
@@ -277,6 +292,107 @@ namespace rme::procedural {
             return values[k];
         }
 
+        struct IslandCoast {
+            static constexpr uint32_t noiseSpan = 1536;
+            double marginShare;
+            double rounding;
+            double warp;
+            uint32_t noiseStep;
+
+            uint32_t marginFor(uint32_t side, int32_t landShare) const
+            {
+                if (side < 3) {
+                    return 0;
+                }
+                const auto minimum = std::clamp(side / 32, 1u, 4u);
+                const auto affordable = uint32_t((1 - std::sqrt(double(landShare) / one)) * side / 2);
+                return std::clamp(std::max(minimum, uint32_t(marginShare * side)), 1u, std::clamp(affordable, 1u, (side - 1) / 2));
+            }
+
+            void fill(std::span<GuideClass> classes, uint32_t w, uint32_t h, uint64_t seed, int32_t landShare, std::stop_token stop) const
+            {
+                const uint32_t mx = marginFor(w, landShare), my = marginFor(h, landShare);
+                const uint32_t innerW = w - 2 * mx, innerH = h - 2 * my;
+                std::vector<uint16_t> values(size_t(innerW) * innerH);
+                for (uint32_t y = 0; y < innerH && !stop.stop_requested(); ++y) {
+                    const double v = (2.0 * y + 1) / innerH - 1;
+                    const auto ny = (2 * uint64_t(y) + 1) * noiseSpan / (2 * innerH);
+                    for (uint32_t x = 0; x < innerW; ++x) {
+                        const double u = (2.0 * x + 1) / innerW - 1;
+                        const auto nx = (2 * uint64_t(x) + 1) * noiseSpan / (2 * innerW);
+                        const auto displacement = [&](uint64_t stream) {
+                            return warp * (int32_t(noise(seed, stream, uint32_t(nx), uint32_t(ny), noiseStep)) - 32768) / 32768;
+                        };
+                        // Taper the domain warp at the sea margin so the coast bends smoothly there.
+                        const double a = u + (1 - u * u) * displacement(landStream + 11);
+                        const double b = v + (1 - v * v) * displacement(landStream + 13);
+                        const double radius = a * a + b * b - rounding * a * a * b * b;
+                        values[size_t(y) * innerW + x] = uint16_t(std::clamp(65535 * (1 - radius / 2), 0.0, 65535.0));
+                    }
+                }
+                if (stop.stop_requested()) {
+                    return;
+                }
+
+                // Fit the land share after domain warp and before giving the quilt a soft shoreline.
+                const size_t target = std::clamp<size_t>(classes.size() * landShare / one, 1, values.size());
+                auto sorted = values;
+                auto pivot = sorted.end() - target;
+                std::ranges::nth_element(sorted, pivot);
+                const auto cut = *pivot;
+                size_t ties = target - size_t(std::ranges::count_if(values, [cut](uint16_t value) { return value > cut; }));
+                std::ranges::fill(classes, GuideClass::Water);
+                for (uint32_t y = 0; y < innerH; ++y) {
+                    for (uint32_t x = 0; x < innerW; ++x) {
+                        const auto value = values[size_t(y) * innerW + x];
+                        const bool takeTie = value == cut && ties;
+                        ties -= takeTie;
+                        if (value > cut || takeTie) {
+                            classes[size_t(y + my) * w + x + mx] = GuideClass::Land;
+                        }
+                    }
+                }
+            }
+        };
+
+        IslandCoast calibrateIsland(const SampleShape& shape, uint64_t seed, std::stop_token stop)
+        {
+            const auto sampleSide = uint32_t(std::sqrt(shape.occupiedArea));
+            const auto side = std::min(sampleSide, maxCoastProbeSide);
+            std::vector<GuideClass> probe(size_t(side) * side);
+            DepthField field;
+            const double share = double(shape.landShare) / one;
+            // Leave room for a rounded island even when the sample has a narrow or incomplete sea ring.
+            const double margin = std::min(double(shape.seaMargin) / sampleSide, (1 - std::sqrt(share)) / 5);
+            const double interior = 1 - 2 * margin;
+            const double rounding = std::clamp((share / (interior * interior) - 0.63) * 2.5, 0.0, 1.0);
+            IslandCoast best {margin, rounding, 0.05, IslandCoast::noiseSpan / 4};
+            int32_t bestError = std::numeric_limits<int32_t>::max();
+            for (const uint32_t periods : {4u, 6u, 8u}) {
+                for (const double warp : {0.05, 0.16, 0.27, 0.38}) {
+                    if (stop.stop_requested()) {
+                        return best;
+                    }
+                    const IslandCoast candidate {margin, rounding, warp, IslandCoast::noiseSpan / periods};
+                    candidate.fill(probe, side, side, seed, shape.landShare, stop);
+                    field.compute(probe, side, side, true);
+                    // Compare at sample scale, treating all depth beyond the near-coast band alike.
+                    const auto error = [&](GuideClass kind, const Histogram& target) {
+                        auto depths = histogram(probe, field, kind, sampleSide, true, side);
+                        depths[4] += depths[5];
+                        depths[5] = 0;
+                        return histogramError(depths, {target[0], target[1], target[2], target[3], target[4] + target[5], 0});
+                    };
+                    const auto total = error(GuideClass::Land, shape.landDepth) + error(GuideClass::Water, shape.waterDepth);
+                    if (total < bestError) {
+                        bestError = total;
+                        best = candidate;
+                    }
+                }
+            }
+            return best;
+        }
+
         struct CalibratedLayer {
             uint32_t step = 0;
             uint16_t cut = 0;
@@ -322,7 +438,8 @@ namespace rme::procedural {
         }
     }
 
-    ExemplarGuide buildExemplarGuide(const Exemplar& sample, const GenerationRegion& region, uint64_t seed, std::stop_token stop)
+    ExemplarGuide
+    buildExemplarGuide(const Exemplar& sample, const GenerationRegion& region, uint64_t seed, std::stop_token stop, bool archipelago)
     {
         const auto shape = analyze(sample);
         if ((!shape.water && !shape.rock) || stop.stop_requested()) {
@@ -331,12 +448,17 @@ namespace rme::procedural {
 
         std::vector<GuideClass> probe(probeCells);
         DepthField field;
+        // A single island is framed by its own region. Only the tiled fields can agree across adjacent crops.
+        const bool singleIsland = shape.islands && !archipelago;
+        std::optional<IslandCoast> coast;
         const auto land = [&](uint32_t x, uint32_t y, uint32_t step) {
             return shape.islands ? islands(seed, x, y, step) : noise(seed, landStream, x, y, step);
         };
         const auto rock = [&](uint32_t x, uint32_t y, uint32_t step) { return noise(seed, rockStream, x, y, step); };
         CalibratedLayer landLayer, rockLayer;
-        if (shape.water) {
+        if (singleIsland) {
+            coast = calibrateIsland(shape, seed, stop);
+        } else if (shape.water) {
             landLayer = calibrate(
                 shape.landShare, land,
                 [&](std::span<const uint16_t> values, uint16_t cut, uint32_t stride) {
@@ -375,11 +497,18 @@ namespace rme::procedural {
                 return {};
             }
             const auto stride = std::max(landLayer.step, rockLayer.step) / 12;
-            for (uint32_t y = 0; y < probeSide; ++y) {
-                for (uint32_t x = 0; x < probeSide; ++x) {
-                    probe[y * probeSide + x] = !shape.water || land(x * stride, y * stride, landLayer.step) >= landLayer.cut
-                        ? GuideClass::Land
-                        : GuideClass::Water;
+            if (coast) {
+                // Scale the massifs with this island so a large landmass can still hold coherent rock regions.
+                const auto scale = std::sqrt(double(region.width) * region.height / shape.occupiedArea);
+                rockLayer.step = std::max(12u, uint32_t(rockLayer.step * scale));
+                coast->fill(probe, probeSide, probeSide, seed, shape.landShare, stop);
+            } else {
+                for (uint32_t y = 0; y < probeSide; ++y) {
+                    for (uint32_t x = 0; x < probeSide; ++x) {
+                        probe[y * probeSide + x] = !shape.water || land(x * stride, y * stride, landLayer.step) >= landLayer.cut
+                            ? GuideClass::Land
+                            : GuideClass::Water;
+                    }
                 }
             }
             field.compute(probe, probeSide, probeSide, true);
@@ -392,9 +521,10 @@ namespace rme::procedural {
             scores.reserve(probeCells);
             for (uint32_t i = 0; i < probe.size(); ++i) {
                 if (probe[i] == GuideClass::Land) {
-                    scores.push_back(
-                        rock(i % probeSide * stride, i / probeSide * stride, rockLayer.step) + rockBias[depthBin(field.depth[i] * stride)]
-                    );
+                    const auto x = coast ? uint32_t(region.x) + i % probeSide * region.width / probeSide : i % probeSide * stride;
+                    const auto y = coast ? uint32_t(region.y) + i / probeSide * region.height / probeSide : i / probeSide * stride;
+                    const auto depth = coast ? field.depth[i] * std::min(region.width, region.height) / probeSide : field.depth[i] * stride;
+                    scores.push_back(rock(x, y, rockLayer.step) + rockBias[depthBin(depth)]);
                 }
             }
             rockCut = scores.empty() ? rockLayer.cut : threshold(scores, shape.rockShare);
@@ -407,13 +537,18 @@ namespace rme::procedural {
         // threshold when they would otherwise be nearly uniform. Larger canvases use a halo so
         // depth bands, including the rock bias, agree across independently generated crops.
         const bool small = 2 * std::min(region.width, region.height) < 3 * std::max(landLayer.step, rockLayer.step);
-        const uint32_t halo = small ? 0 : depthHalo;
+        const uint32_t halo = singleIsland || small ? 0 : depthHalo;
         const uint32_t xPad = std::min(uint32_t(region.x), halo), yPad = std::min(uint32_t(region.y), halo);
         const uint32_t x0 = uint32_t(region.x) - xPad, y0 = uint32_t(region.y) - yPad;
         const uint32_t w = region.width + xPad + halo, h = region.height + yPad + halo;
         const size_t size = size_t(w) * h;
         std::vector<GuideClass> classes(size, GuideClass::Land);
-        if (shape.water) {
+        if (coast) {
+            coast->fill(classes, w, h, seed, shape.landShare, stop);
+            if (stop.stop_requested()) {
+                return {};
+            }
+        } else if (shape.water) {
             std::vector<uint16_t> local;
             if (small) {
                 local.resize(size);
@@ -467,6 +602,10 @@ namespace rme::procedural {
         ExemplarGuide guide;
         guide.guidesWater = shape.water;
         guide.guidesRock = shape.rock;
+        if (coast) {
+            guide.seaMarginX = coast->marginFor(w, shape.landShare);
+            guide.seaMarginY = coast->marginFor(h, shape.landShare);
+        }
         guide.classes.resize(size_t(region.width) * region.height);
         guide.depth.resize(guide.classes.size());
         for (uint32_t y = 0; y < region.height; ++y) {
@@ -489,6 +628,10 @@ namespace rme::procedural {
         const uint64_t summedAreas = 3 * sizeof(uint32_t) * (uint64_t(sample.width) + 1) * (uint64_t(sample.height) + 1);
         const uint64_t analysis = 8 * sample.cells.size() + sample.labels.size() + 1;
         const uint64_t calibration = 16 * probeCells;
-        return std::max({analysis, calibration + 7 * padded + 2 * cells, summedAreas + 7 * cells + sample.grounds.size() + 1});
+        // The coast probe keeps its field between trials, alongside the two threshold buffers and rock probe classes.
+        const uint64_t coastCalibration = 11 * std::min<size_t>(sample.cells.size(), maxCoastProbeSide * maxCoastProbeSide) + probeCells;
+        return std::max(
+            {analysis, coastCalibration, calibration + 7 * padded + 2 * cells, summedAreas + 7 * cells + sample.grounds.size() + 1}
+        );
     }
 } // namespace rme::procedural

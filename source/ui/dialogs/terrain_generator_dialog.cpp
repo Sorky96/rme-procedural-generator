@@ -832,10 +832,16 @@ TerrainGeneratorDialog::TerrainGeneratorDialog(wxWindow* parent) :
 	profile_choice_->Append("Built-in (manual settings)");
 	profile_choice_->SetSelection(0);
 	form->Add(profile_choice_, 1, wxEXPAND);
-	form->Add(label("Profile references:"), 0, wxALIGN_TOP);
-	profile_details_ = newd wxListCtrl(host, wxID_ANY, wxDefaultPosition, wxSize(-1, Theme::Grid(24)), wxLC_REPORT | wxLC_SINGLE_SEL);
-	profile_details_->SetName("terrain-profile-details");
-	profile_details_->SetBackgroundColour(fieldBackground);
+    archipelago_check_ = newd wxCheckBox(host, wxID_ANY, "Archipelago (repeat sample-sized islands)");
+    archipelago_check_->SetName("terrain-archipelago");
+    archipelago_check_->SetForegroundColour(Theme::Get(Theme::Role::Text));
+    archipelago_check_->SetToolTip("Applies to samples surrounded by sea. Leave clear for one island per generation region.");
+    form->AddSpacer(0);
+    form->Add(archipelago_check_, 1, wxEXPAND);
+    form->Add(label("Profile references:"), 0, wxALIGN_TOP);
+    profile_details_ = newd wxListCtrl(host, wxID_ANY, wxDefaultPosition, wxSize(-1, Theme::Grid(24)), wxLC_REPORT | wxLC_SINGLE_SEL);
+    profile_details_->SetName("terrain-profile-details");
+    profile_details_->SetBackgroundColour(fieldBackground);
 	profile_details_->SetForegroundColour(fieldText);
 	profile_details_->InsertColumn(0, "Item", wxLIST_FORMAT_LEFT, Theme::Grid(20));
 	profile_details_->InsertColumn(1, "Value", wxLIST_FORMAT_LEFT, Theme::Grid(60));
@@ -849,6 +855,7 @@ TerrainGeneratorDialog::TerrainGeneratorDialog(wxWindow* parent) :
         StyleLearningDialog dialog(this);
         if (dialog.ShowModal() == wxID_OK) {
             LoadStyleProfiles(); LoadCopyIndices(); RefreshHistoryChoices();
+            UpdateControlStates();
             SetStatus("Profile saved locally. Choose it in Style profile to generate a preview.", false);
         }
     });
@@ -1171,10 +1178,11 @@ TerrainGeneratorDialog::TerrainGeneratorDialog(wxWindow* parent) :
 	rock_passes_check_->Bind(wxEVT_CHECKBOX, &TerrainGeneratorDialog::OnInputChanged, this);
 	smooth_beaches_check_->Bind(wxEVT_CHECKBOX, &TerrainGeneratorDialog::OnInputChanged, this);
 	repair_check_->Bind(wxEVT_CHECKBOX, &TerrainGeneratorDialog::OnInputChanged, this);
-	door_type_choice_->Bind(wxEVT_CHOICE, &TerrainGeneratorDialog::OnInputChanged, this);
-	preview_button_->Bind(wxEVT_BUTTON, &TerrainGeneratorDialog::OnPreview, this);
-	validate_button_->Bind(wxEVT_BUTTON, &TerrainGeneratorDialog::OnValidate, this);
-	place_button_->Bind(wxEVT_BUTTON, &TerrainGeneratorDialog::OnPlace, this);
+    archipelago_check_->Bind(wxEVT_CHECKBOX, &TerrainGeneratorDialog::OnInputChanged, this);
+    door_type_choice_->Bind(wxEVT_CHOICE, &TerrainGeneratorDialog::OnInputChanged, this);
+    preview_button_->Bind(wxEVT_BUTTON, &TerrainGeneratorDialog::OnPreview, this);
+    validate_button_->Bind(wxEVT_BUTTON, &TerrainGeneratorDialog::OnValidate, this);
+    place_button_->Bind(wxEVT_BUTTON, &TerrainGeneratorDialog::OnPlace, this);
 
 	Bind(wxEVT_TIMER, &TerrainGeneratorDialog::OnPreviewTick, this, preview_timer_.GetId());
     Bind(wxEVT_TIMER, &TerrainGeneratorDialog::OnReleaseTick, this, release_timer_.GetId());
@@ -1604,6 +1612,13 @@ void TerrainGeneratorDialog::ReleasePreview() {
 
 void TerrainGeneratorDialog::UpdateControlStates() {
 	const bool natural = NaturalSurface();
+    const int selectedProfile = profile_choice_->GetSelection();
+    const bool exemplar = natural && selectedProfile > 0 && size_t(selectedProfile) <= profiles_.size()
+        && profiles_[size_t(selectedProfile) - 1].profile.exemplar.has_value();
+    archipelago_check_->Enable(exemplar);
+    if (archipelago_check_->Show(exemplar)) {
+        archipelago_check_->GetParent()->Layout();
+    }
     preview_floor_choice_->Show(prepared_ && (prepared_->cave || prepared_->plateau));
     preview_floor_label_->Show(prepared_ && (prepared_->cave || prepared_->plateau));
     const auto selectedFloor = preview_floor_choice_->GetStringSelection();
@@ -1765,6 +1780,7 @@ std::optional<TerrainGeneratorDialog::Request> TerrainGeneratorDialog::ReadReque
             config.vegetation = vegetation_check_->GetValue();
             config.protectionMargin = uint32_t(margin_spin_->GetValue());
             config.surface.repairReach = repair_check_->GetValue();
+            config.exemplarArchipelago = archipelago_check_->GetValue();
             request.profile.count = 0;
             request.profile.exemplar = exemplar;
             // Mountain ground leaves its own tile bare: the outline of rocks on the land beside it covers it.

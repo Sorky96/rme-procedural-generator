@@ -86,7 +86,7 @@ namespace rme::procedural {
     enum class ExampleError { InvalidInput, Cancelled, AllocationFailed };
     [[nodiscard]] std::expected<ExampleGrid, ExampleError> synthesizeExample(
         const Exemplar& sample, const GenerationRegion& region, uint64_t seed, std::span<const uint8_t> mask = {},
-        std::span<const uint8_t> protection = {}, std::stop_token stop = {}
+        std::span<const uint8_t> protection = {}, std::stop_token stop = {}, bool archipelago = false
     );
     [[nodiscard]] std::vector<uint8_t> exampleClasses(const Exemplar& sample, std::span<const uint16_t> grounds);
     [[nodiscard]] uint64_t exampleWorkingBytes(const Exemplar& sample, const GenerationRegion& region);
