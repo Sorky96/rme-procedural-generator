@@ -10,7 +10,9 @@
 #include <cmath>
 #include <iostream>
 #include <set>
+#include <span>
 #include <stdexcept>
+#include <tuple>
 
 using namespace rme::procedural;
 namespace {
@@ -291,6 +293,100 @@ namespace {
         }
     }
 
+    // Count straight runs of at least six cells along which ground a meets ground b.
+    size_t straightSeams(std::span<const uint16_t> grounds, uint32_t width, uint32_t height, uint16_t a, uint16_t b)
+    {
+        size_t seams = 0;
+        for (const bool vertical : {false, true}) {
+            const uint32_t lines = vertical ? width - 1 : height - 1, length = vertical ? height : width;
+            for (uint32_t line = 0; line < lines; ++line) {
+                uint32_t run = 0;
+                std::pair<uint16_t, uint16_t> previous {};
+                for (uint32_t along = 0; along <= length; ++along) {
+                    std::pair<uint16_t, uint16_t> pair {};
+                    if (along < length) {
+                        const auto first = vertical ? size_t(along) * width + line : size_t(line) * width + along;
+                        const auto second = vertical ? first + 1 : first + width;
+                        if ((grounds[first] == a && grounds[second] == b) || (grounds[first] == b && grounds[second] == a)) {
+                            pair = {grounds[first], grounds[second]};
+                        }
+                    }
+                    if (pair.first && pair == previous) {
+                        ++run;
+                        continue;
+                    }
+                    seams += run >= 6;
+                    run = pair.first ? 1 : 0;
+                    previous = pair;
+                }
+            }
+        }
+        return seams;
+    }
+
+    // Round patches whose every edge carries a learned stack, as hand-bordered sand does. Patch
+    // boundaries must follow the terrain rather than the quilting window, and a generated edge
+    // the sample never shows exactly still takes the stack an auto-border would pick for it.
+    void edgedPatches()
+    {
+        constexpr uint32_t side = 96;
+        Exemplar sample {
+            side,
+            side,
+            {{"grass", 100, true, uint8_t(StyleKind::Grass)}, {"sand", 101, true, uint8_t(StyleKind::Shore)}},
+            {{1}, {2}, {2, {300}, false, true}},
+            std::vector<uint16_t>(side * side, 1)
+        };
+        for (const auto [cx, cy, r] :
+             {std::tuple {14, 15, 7},
+              {44, 12, 5},
+              {75, 18, 9},
+              {20, 48, 6},
+              {52, 45, 10},
+              {84, 52, 4},
+              {15, 80, 9},
+              {47, 79, 6},
+              {78, 82, 8}}) {
+            for (int y = cy - r; y <= cy + r; ++y) {
+                for (int x = cx - r; x <= cx + r; ++x) {
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r + r) {
+                        sample.cells[size_t(y) * side + x] = 2;
+                    }
+                }
+            }
+        }
+        const auto sand = [&](size_t i) { return sample.cells[i] != 1; };
+        for (size_t i = 0; i < sample.cells.size(); ++i) {
+            if (sand(i) && (!sand(i - 1) || !sand(i + 1) || !sand(i - side) || !sand(i + side))) {
+                sample.cells[i] = 3;
+            }
+        }
+        std::vector<uint16_t> sourceGrounds(sample.cells.size());
+        std::ranges::transform(sample.cells, sourceGrounds.begin(), [&](uint16_t label) { return sample.labels[label - 1].ground; });
+        const double sourceSeams = double(straightSeams(sourceGrounds, side, side, 1, 2)) / sourceGrounds.size();
+
+        const GenerationRegion region {300, 200, 7, 160, 160};
+        size_t edges = 0, bare = 0, seams = 0;
+        for (const auto seed : {5, 77, 2048}) {
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            const auto w = region.width;
+            for (uint32_t y = 1; y + 1 < region.height; ++y) {
+                for (uint32_t x = 1; x + 1 < w; ++x) {
+                    const auto i = size_t(y) * w + x;
+                    if (grid.grounds[i] == 2
+                        && (grid.grounds[i - 1] == 1 || grid.grounds[i + 1] == 1 || grid.grounds[i - w] == 1 || grid.grounds[i + w] == 1)) {
+                        ++edges;
+                        bare += grid.labels[i] != 3;
+                    }
+                }
+            }
+            seams += straightSeams(grid.grounds, w, region.height, 1, 2);
+        }
+        require(edges > 0, "no generated sand edges");
+        require(50 * bare <= edges, "generated sand edges lost their learned stack");
+        require(double(seams) / (3.0 * region.width * region.height) <= 2 * sourceSeams + 1e-3, "patch seams left straight terrain edges");
+    }
+
     void lakeFragments()
     {
         const GenerationRegion region {1000, 1000, 7, 48, 40};
@@ -404,6 +500,7 @@ try {
     geometry();
     seamStacks();
     massifs();
+    edgedPatches();
     lakeFragments();
     groundBorders();
     repair();
