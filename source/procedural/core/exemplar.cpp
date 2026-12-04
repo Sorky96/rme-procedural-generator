@@ -360,6 +360,10 @@ namespace rme::procedural {
         std::vector<uint8_t> pairs(stride <= 1024 ? 2 * stride * stride : 0);
         std::unordered_set<uint64_t> sparsePairs;
         std::vector<uint32_t> transitions(stride), retainedTransitions(stride);
+        // A ground edge is open in a direction when the sample shows it there next to
+        // another ground that the hole fill can place on its own.
+        std::vector<uint8_t> openEdges(stride * offsets.size());
+        const auto fillable = [&](size_t i) { return uint8_t(baseLabel[source[i]] && !sample.grounds[source[i] - 1].walkway); };
         for (const auto i : occupied) {
             for (const auto [next, axis] :
                  {std::pair {i % sw + 1 < sw ? i + 1 : i, 0u}, std::pair {i + sw < source.size() ? i + sw : i, 1u}}) {
@@ -369,6 +373,8 @@ namespace rme::procedural {
                             ++transitions[source[cell]];
                             retainedTransitions[source[cell]] += manualBorder(sample.cells[cell]);
                         }
+                        openEdges[source[i] * offsets.size() + axis] |= fillable(next);
+                        openEdges[source[next] * offsets.size() + axis + 2] |= fillable(i);
                     }
                     if (pairs.empty()) {
                         sparsePairs.insert(pairKey(source[i], source[next], axis));
@@ -563,8 +569,8 @@ namespace rme::procedural {
         constexpr int overlap = 5;
         constexpr int windowSide = patchSide + 2 * overlap;
         constexpr int trials = 24;
-        // Start with a valid canvas. Each overlapping proposal is cut back wherever its
-        // boundary disagrees with the canvas. A forced removal can move the cut inland.
+        // Cut proposals back where they disagree with the existing quilt. The initial
+        // fill is mostly provisional: the hole fill below replaces it where it no longer fits.
         using Selection = std::array<uint8_t, windowSide * windowSide>;
         const auto windowOrigin
             = [](int anchor, int length, int extent) { return std::clamp(anchor - extent / 2, 0, std::max(0, length - extent)); };
@@ -636,6 +642,12 @@ namespace rme::procedural {
                                         continue;
                                     }
                                     const auto outside = dest(nx, ny);
+                                    const auto from = provenance[outside];
+                                    // The hole fill can only adapt the initial fill to a loose cell
+                                    // whose edge it can continue. Footprints and closed edges stay strict.
+                                    if (!from && !groupOf(i) && openEdges[source[i] * offsets.size() + direction]) {
+                                        continue;
+                                    }
                                     const auto previous = result.grounds[outside];
                                     if (!allowed(source[i], previous, direction)) {
                                         cell = 0;
@@ -644,7 +656,6 @@ namespace rme::procedural {
                                     }
                                     if (previous && previous != source[i] && (preserveContext[source[i]] || preserveContext[previous])) {
                                         // A ground pair observed elsewhere does not make this stack a transition.
-                                        const auto from = provenance[outside];
                                         if ((preserveContext[source[i]] && !fitsTransition(source[i], groundAt(sx + nx, sy + ny), previous))
                                             || (preserveContext[previous] && from
                                                 && !fitsTransition(
@@ -665,7 +676,7 @@ namespace rme::procedural {
                                                 continue;
                                             }
                                             const auto outside = dest(nx, ny);
-                                            if (!result.grounds[outside]) {
+                                            if (!result.grounds[outside] || (!provenance[outside] && !groupOf(i))) {
                                                 continue;
                                             }
                                             if (manualBorder(result.labels[outside]) && source[i] != result.grounds[dest(x, y)]) {
@@ -710,7 +721,8 @@ namespace rme::procedural {
                         if (left + x < 0 || left + x >= int(width) || top + y < 0 || top + y >= int(height)) {
                             return 0;
                         }
-                        return inside(x, y) && selected[y * windowSide + x] ? source[src(x, y)] : result.grounds[dest(x, y)];
+                        const auto i = dest(x, y);
+                        return inside(x, y) && selected[y * windowSide + x] ? source[src(x, y)] : provenance[i] ? result.grounds[i] : 0;
                     };
                     const auto proposedAtIndex = [&](size_t i) { return proposedGround(int(i % width) - left, int(i / width) - top); };
                     Fragment clipped {};
@@ -734,7 +746,12 @@ namespace rme::procedural {
                                     || left + nx >= int(width) || top + ny >= int(height)) {
                                     continue;
                                 }
-                                const auto previous = result.grounds[dest(nx, ny)];
+                                const auto outside = dest(nx, ny);
+                                const auto from = provenance[outside];
+                                if (!from) {
+                                    continue;
+                                }
+                                const auto previous = result.grounds[outside];
                                 const auto expected = sx + nx >= 0 && sx + nx < int(sw) && sy + ny >= 0 && sy + ny < int(sh)
                                     ? source[size_t(sy + ny) * sw + sx + nx]
                                     : 0;
@@ -760,10 +777,7 @@ namespace rme::procedural {
                                     }
                                     // Check both the incoming patch and the existing quilt. Once a
                                     // cut strands a footprint on a scrap of water it cannot be cleaned up.
-                                    const auto outside = dest(nx, ny);
-                                    const auto from = provenance[outside];
-                                    const auto priorNeighbour
-                                        = from ? groundAt(int((from - 1) % sw) - dx, int((from - 1) / sw) - dy) : previous;
+                                    const auto priorNeighbour = groundAt(int((from - 1) % sw) - dx, int((from - 1) / sw) - dy);
                                     if ((water(ground) && (!expected || expected == ground)
                                          && enclosedFragment(proposedAtIndex, dest(x, y), ground, width, height, clipped))
                                         || (water(previous) && priorNeighbour == previous
@@ -822,8 +836,40 @@ namespace rme::procedural {
             }
         }
 
+        // Count the edges a ground would break next to the current neighbours of a cell.
+        const auto conflicts = [&](size_t i, uint16_t ground) {
+            int count = 0;
+            for (unsigned direction = 0; direction < offsets.size(); ++direction) {
+                const auto [dx, dy] = offsets[direction];
+                if (const auto next = neighbour(i, dx, dy, width, height)) {
+                    count += !allowed(ground, result.grounds[*next], direction);
+                }
+            }
+            return count;
+        };
+        // Switch a cell to the plain ground that breaks the fewest edges, if that is fewer than now.
+        const auto settle = [&](size_t i, uint64_t random) {
+            auto fewest = conflicts(i, result.grounds[i]);
+            uint16_t best = 0;
+            for (size_t n = 1; n < stride && fewest; ++n) {
+                const auto ground = uint16_t((random + n) % (stride - 1) + 1);
+                if (!baseLabel[ground] || sample.grounds[ground - 1].walkway) {
+                    continue;
+                }
+                if (const auto count = conflicts(i, ground); count < fewest) {
+                    fewest = count;
+                    best = ground;
+                }
+            }
+            if (best) {
+                result.grounds[i] = best;
+                result.labels[i] = baseLabel[best];
+            }
+            return best != 0;
+        };
+
         // Continue the sampled neighbourhood into holes left by rejected cuts.
-        // With learned borders, keep the canvas grounds fixed and resolve their stacks below.
+        // With learned borders, only replace initial fill that no longer fits and resolve stacks below.
         std::vector<uint32_t> pending;
         constexpr uint32_t queued = std::numeric_limits<uint32_t>::max();
         const auto enqueue = [&](size_t i) {
@@ -832,7 +878,7 @@ namespace rme::procedural {
                 pending.push_back(uint32_t(i));
             }
         };
-        for (size_t i = 0; !hasManualBorders && i < provenance.size(); ++i) {
+        for (size_t i = 0; i < provenance.size(); ++i) {
             if (i % 4096 == 0 && stop.stop_requested()) {
                 return std::unexpected(ExampleError::Cancelled);
             }
@@ -876,6 +922,10 @@ namespace rme::procedural {
                     enqueue(*next);
                 }
             }
+            const bool misfit = conflicts(i, result.grounds[i]) != 0;
+            if (hasManualBorders && !misfit) {
+                continue;
+            }
 
             int bestScore = 0;
             uint32_t best = 0;
@@ -888,7 +938,7 @@ namespace rme::procedural {
                 if (!ground || groupOf(from) || walkway(from)) {
                     return;
                 }
-                if (ground != result.grounds[i]
+                if (ground != result.grounds[i] && !misfit
                     && (preserveContext[ground] || preserveContext[result.grounds[i]]
                         || std::ranges::any_of(adjacent, [&](auto next) { return preserveContext[next]; }))) {
                     return;
@@ -921,6 +971,26 @@ namespace rme::procedural {
                 provenance[i] = best;
                 result.grounds[i] = source[best - 1];
                 result.labels[i] = baseLabel[result.grounds[i]];
+            } else if (misfit) {
+                settle(i, random);
+            }
+        }
+        std::ranges::replace(provenance, queued, 0u);
+        // A cell filled early can still clash with a later neighbour.
+        constexpr int settlePasses = 4;
+        for (int pass = 0; pass < settlePasses; ++pass) {
+            bool changed = false;
+            for (size_t i = 0; i < result.grounds.size(); ++i) {
+                if (i % 4096 == 0 && stop.stop_requested()) {
+                    return std::unexpected(ExampleError::Cancelled);
+                }
+                if (result.grounds[i] && !result.atomic[i] && settle(i, at(seed, x0 + uint32_t(i % width), y0 + uint32_t(i / width), z))) {
+                    provenance[i] = 0;
+                    changed = true;
+                }
+            }
+            if (!changed) {
+                break;
             }
         }
         // Compare each water brush separately: bog and open water can have very
