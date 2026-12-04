@@ -287,7 +287,9 @@ namespace {
                             besideMountain |= nx >= 0 && ny >= 0 && nx < width && ny < height && grid.grounds[ny * width + nx] == 2;
                         }
                     }
-                    require(besideMountain || x == 0 || y == 0 || x + 1 == width || y + 1 == height, "mountain rim stack left its mountain");
+                    require(
+                        besideMountain || x == 0 || y == 0 || x + 1 == width || y + 1 == height, "mountain rim stack left its mountain"
+                    );
                 }
             }
         }
