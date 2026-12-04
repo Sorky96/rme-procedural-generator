@@ -1446,7 +1446,11 @@ TerrainPreparationSteps runPreparation(
                             }
                             const bool example = !floorPlan.exampleLabels.empty() && floorPlan.exampleLabels[i] && !item->isWall();
                             const bool decor = example || (!floorPlan.decor.empty() && floorPlan.decor[i] == item->getID());
-                            blocks = std::max<uint8_t>(blocks, !exemplarCell && (item->isBorder() || decor) ? 1 : 2);
+                            // Exemplar shorelines are part of the terrain. Do not cut
+                            // holes in them to connect land separated by blocking borders.
+                            const bool border = item->isBorder();
+                            const bool permanent = exemplarCell || (profile.exemplar && border);
+                            blocks = std::max<uint8_t>(blocks, !permanent && (border || decor) ? 1 : 2);
                         }
                     }
                     levels->blockingMask[f * cellCount + i] = blocks != 0;
