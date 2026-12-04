@@ -545,18 +545,22 @@ namespace rme::procedural {
         const auto inSeaFrame = [&](uint32_t x, uint32_t y) {
             return x < guide.seaMarginX || width - 1 - x < guide.seaMarginX || y < guide.seaMarginY || height - 1 - y < guide.seaMarginY;
         };
-        constexpr size_t landClass = size_t(GuideClass::Land), waterClass = size_t(GuideClass::Water), rockClass = size_t(GuideClass::Rock);
+        constexpr size_t landClass = size_t(GuideClass::Land), waterClass = size_t(GuideClass::Water);
+        constexpr size_t zoneCount = size_t(GuideClass::Count);
         std::vector<GuideClass> groundClass;
-        std::array<uint16_t, 4> classFill {};
-        std::array<std::vector<uint32_t>, 3> classAreas;
+        std::array<uint16_t, zoneCount> classFill {};
+        std::array<uint32_t, zoneCount> sourceClassCounts {}, examinedClassCounts {};
+        std::vector<std::vector<uint32_t>> classAreas;
         if (guided) {
             groundClass.resize(stride);
             for (size_t ground = 1; ground < stride; ++ground) {
-                auto kind = exemplarGuideClass(sample.grounds[ground - 1].naturalClass);
-                if (kind == GuideClass::Rock && !guide.guidesRock) {
+                const auto naturalClass = sample.grounds[ground - 1].naturalClass;
+                auto kind = guide.zonesLand ? exemplarZoneClass(naturalClass) : exemplarGuideClass(naturalClass);
+                if (kind == GuideClass::Rock && !guide.guidesRock && !guide.zonesLand) {
                     kind = GuideClass::Land;
                 }
                 groundClass[ground] = kind;
+                sourceClassCounts[classIndex(kind)] += sourceCounts[ground];
             }
             for (const auto i : occupied) {
                 const auto ground = source[i];
@@ -582,6 +586,7 @@ namespace rme::procedural {
             }
             // Summed-area tables give the exemplar window composition in constant time.
             const size_t pitch = sw + 1;
+            classAreas.resize(guide.zonesLand ? zoneCount - 1 : 3);
             for (auto& table : classAreas) {
                 table.resize(pitch * (sh + 1));
             }
@@ -726,13 +731,16 @@ namespace rme::procedural {
                         if (result.grounds[i] && !std::exchange(examined[i], 1)) {
                             ++placedCounts[result.grounds[i]];
                             ++examinedCells;
+                            if (guide.zonesLand) {
+                                ++examinedClassCounts[classIndex(guide.classes[i])];
+                            }
                         }
                     }
                 }
                 Selection best {};
                 int bestSx = 0, bestSy = 0;
                 int64_t bestScore = 0;
-                std::array<int, 4> want {};
+                std::array<int, zoneCount> want {};
                 if (guided) {
                     for (int y = 0; y < ph; ++y) {
                         for (int x = 0; x < pw; ++x) {
@@ -978,10 +986,13 @@ namespace rme::procedural {
                             }
                         }
                     }
-                    // Use the exemplar's ground frequencies as a soft tie-breaker.
+                    // Balance reached ground frequencies against the guide, or the whole sample on the legacy path.
                     for (const auto ground : touched) {
                         if (const auto change = std::exchange(delta[ground], 0)) {
-                            const auto target = int64_t(sourceCounts[ground]) * examinedCells / int64_t(occupied.size());
+                            const auto kind = guided ? classIndex(groundClass[ground]) : 0;
+                            const auto target = guide.zonesLand
+                                ? int64_t(sourceCounts[ground]) * examinedClassCounts[kind] / std::max(1u, sourceClassCounts[kind])
+                                : int64_t(sourceCounts[ground]) * examinedCells / int64_t(occupied.size());
                             const auto old = int64_t(placedCounts[ground]) - target;
                             score += 3 * (std::abs(old) - std::abs(old + change));
                         }
@@ -1025,7 +1036,15 @@ namespace rme::procedural {
 
         // Reset small pieces in the opposite medium to provisional fill. The neighbourhood
         // fill below can adapt these cells to any adjacent quilted terrain.
-        if (guide.guidesWater && classFill[landClass] && classFill[waterClass]) {
+        uint16_t landFill = classFill[landClass];
+        if (guide.zonesLand) {
+            for (size_t k = 1; k < classFill.size(); ++k) {
+                if (k != waterClass && sourceCounts[classFill[k]] > sourceCounts[landFill]) {
+                    landFill = classFill[k];
+                }
+            }
+        }
+        if (guide.guidesWater && landFill && classFill[waterClass]) {
             constexpr size_t speckSize = 64;
             std::vector<uint8_t> seen(size_t(count), 0);
             std::vector<uint32_t> members;
@@ -1058,9 +1077,8 @@ namespace rme::procedural {
                     continue;
                 }
                 for (const auto cell : members) {
-                    const auto ground = wet
-                        ? classFill[guide.classes[cell] == GuideClass::Rock && classFill[rockClass] ? rockClass : landClass]
-                        : classFill[waterClass];
+                    const auto target = guide.classes[cell] == GuideClass::Water ? 0 : classFill[classIndex(guide.classes[cell])];
+                    const auto ground = wet ? (target ? target : landFill) : classFill[waterClass];
                     result.grounds[cell] = ground;
                     result.labels[cell] = baseLabel[ground];
                     provenance[cell] = 0;

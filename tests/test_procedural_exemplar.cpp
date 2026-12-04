@@ -216,6 +216,58 @@ namespace {
         }
     }
 
+    void islandZoning()
+    {
+        constexpr int sampleSide = 128;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"sand", 100, true, uint8_t(StyleKind::Shore)},
+             {"water", 101, true, uint8_t(StyleKind::Water)},
+             {"grass", 102, true, uint8_t(StyleKind::Grass)}},
+            {{1}, {2}, {3}},
+            std::vector<uint16_t>(sampleSide * sampleSide, 2)
+        };
+        for (int y = 0; y < sampleSide; ++y) {
+            for (int x = 0; x < sampleSide; ++x) {
+                const int dx = x - sampleSide / 2, dy = y - sampleSide / 2;
+                const int distanceSquared = dx * dx + dy * dy;
+                if (distanceSquared < 47 * 47) {
+                    sample.cells[y * sampleSide + x] = distanceSquared < 26 * 26 ? 3 : 1;
+                }
+            }
+        }
+        constexpr uint32_t side = 256;
+        constexpr uint64_t seed = 1729;
+        const GenerationRegion region {1000, 1000, 7, side, side};
+        const auto guide = buildExemplarGuide(sample, region, seed);
+        require(guide.zonesLand, "a sand ring and grass core did not enable zoning");
+        require(!buildExemplarGuide(sample, region, seed, {}, true).zonesLand, "archipelago enabled single-island zoning");
+        const auto grid = synthesizeExample(sample, region, seed).value();
+        require(grid == synthesizeExample(sample, region, seed).value(), "zoned synthesis is nondeterministic");
+
+        size_t core = 0, grass = 0, coast = 0, sand = 0;
+        for (uint32_t y = 1; y + 1 < side; ++y) {
+            for (uint32_t x = 1; x + 1 < side; ++x) {
+                const auto i = size_t(y) * side + x;
+                if (guide.classes[i] == GuideClass::Grass && guide.depth[i] >= 8) {
+                    ++core;
+                    grass += grid.grounds[i] == 3;
+                }
+                // The quilt may shift the coastline by a tile, so follow its own coast rather than the guide's.
+                const auto touchesSea = std::ranges::any_of(std::array {i - 1, i + 1, i - side, i + side}, [&](size_t next) {
+                    return grid.grounds[next] == 2;
+                });
+                if (grid.grounds[i] != 2 && touchesSea) {
+                    ++coast;
+                    sand += grid.grounds[i] == 1;
+                }
+            }
+        }
+        require(core > 1000 && grass * 10 >= core * 9, "quilt lost the grass core");
+        require(coast > 300 && sand * 10 >= coast * 9, "quilt lost the sand ring");
+    }
+
     void synthesis(const Exemplar& sample)
     {
         const GenerationRegion region {104, 312, 7, 512, 512};
@@ -640,6 +692,7 @@ try {
     format(sample);
     guideGating(sample);
     macroGuide();
+    islandZoning();
     synthesis(sample);
     geometry();
     seamStacks();

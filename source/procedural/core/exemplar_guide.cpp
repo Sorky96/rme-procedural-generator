@@ -34,7 +34,7 @@ namespace rme::procedural {
 
         constexpr GuideClass medium(GuideClass kind)
         {
-            return kind == GuideClass::Rock ? GuideClass::Land : kind;
+            return kind == GuideClass::Water || kind == GuideClass::None ? kind : GuideClass::Land;
         }
 
         constexpr int32_t fraction(uint64_t part, uint64_t total)
@@ -52,10 +52,10 @@ namespace rme::procedural {
             std::vector<uint16_t> depth;
             std::vector<uint32_t> queue;
 
-            void compute(std::span<const GuideClass> classes, uint32_t w, uint32_t h, bool coastOnly)
+            void compute(std::span<const GuideClass> classes, uint32_t w, uint32_t h, bool coastOnly, uint16_t limit = maxDepth)
             {
                 const auto kind = [&](uint32_t i) { return coastOnly ? medium(classes[i]) : classes[i]; };
-                depth.assign(classes.size(), maxDepth);
+                depth.assign(classes.size(), limit);
                 queue.clear();
                 queue.reserve(classes.size());
                 for (uint32_t i = 0; i < classes.size(); ++i) {
@@ -72,12 +72,12 @@ namespace rme::procedural {
                 }
                 for (size_t head = 0; head < queue.size(); ++head) {
                     const auto i = queue[head];
-                    if (depth[i] + 1 == maxDepth) {
+                    if (depth[i] + 1 == limit) {
                         break;
                     }
                     for (const auto next : neighbours(i, w, h)) {
                         // Across-class neighbours already have depth 1.
-                        if (classes[next] != GuideClass::None && depth[next] == maxDepth) {
+                        if (classes[next] != GuideClass::None && depth[next] == limit) {
                             depth[next] = uint16_t(depth[i] + 1);
                             queue.push_back(next);
                         }
@@ -229,6 +229,169 @@ namespace rme::procedural {
                 ++octaves;
             }
             return fractalNoise(seed, stream, x, y, step, octaves);
+        }
+
+        constexpr uint32_t zoneBins = 8;
+        // Share of the island's land above which a class's typical component counts as an island feature.
+        constexpr int32_t islandScaleShare = 400;
+        constexpr std::array landZones {GuideClass::Land, GuideClass::Rock, GuideClass::Grass, GuideClass::Dirt, GuideClass::Shore};
+
+        uint32_t integerRoot(uint64_t value)
+        {
+            uint64_t low = 0, high = uint64_t(1) << 32;
+            while (high - low > 1) {
+                const auto mid = (low + high) / 2;
+                (mid * mid <= value ? low : high) = mid;
+            }
+            return uint32_t(low);
+        }
+
+        uint32_t islandRadius(std::span<const GuideClass> classes, const DepthField& field)
+        {
+            uint32_t radius = 0;
+            for (const auto i : field.queue) {
+                if (medium(classes[i]) == GuideClass::Land) {
+                    radius = std::max(radius, uint32_t(field.depth[i]));
+                }
+            }
+            return radius;
+        }
+
+        bool zoneIsland(
+            const Exemplar& sample, std::span<GuideClass> classes, uint32_t w, uint32_t h, uint64_t seed, DepthField& field,
+            std::stop_token stop
+        )
+        {
+            // Keep the full four-way distance to water for the radius, even on large maps.
+            constexpr auto unlimited = std::numeric_limits<uint16_t>::max();
+            const auto band = [](uint32_t depth, uint32_t radius) { return std::min(zoneBins - 1, (depth - 1) * zoneBins / radius); };
+            const auto zoneIndex = [](GuideClass kind) { return size_t(std::ranges::find(landZones, kind) - landZones.begin()); };
+            std::vector<GuideClass> source(sample.cells.size()), labels(sample.labels.size() + 1);
+            for (size_t i = 0; i < sample.labels.size(); ++i) {
+                labels[i + 1] = exemplarZoneClass(sample.grounds[sample.labels[i].ground - 1].naturalClass);
+            }
+            std::ranges::transform(sample.cells, source.begin(), [&](uint16_t cell) { return labels[cell]; });
+            field.compute(source, sample.width, sample.height, true, unlimited);
+            const auto sampleRadius = islandRadius(source, field);
+            if (!sampleRadius || stop.stop_requested()) {
+                return false;
+            }
+            struct Zone {
+                GuideClass kind;
+                std::array<uint32_t, zoneBins> counts {};
+                uint32_t total = 0, step = 0;
+                int32_t biasX = 0, biasY = 0;
+            };
+            std::array<Zone, landZones.size()> zones {};
+            std::array<uint32_t, zoneBins> bandCounts {};
+            std::array<int64_t, landZones.size()> xSum {}, ySum {};
+            int64_t landX = 0, landY = 0;
+            uint32_t sourceLand = 0;
+            for (size_t k = 0; k < zones.size(); ++k) {
+                zones[k].kind = landZones[k];
+            }
+            for (const auto i : field.queue) {
+                if (medium(source[i]) != GuideClass::Land) {
+                    continue;
+                }
+                const auto k = zoneIndex(source[i]);
+                const auto b = band(field.depth[i], sampleRadius);
+                ++zones[k].counts[b];
+                ++zones[k].total;
+                ++bandCounts[b];
+                ++sourceLand;
+                landX += i % sample.width;
+                landY += i / sample.width;
+                xSum[k] += i % sample.width;
+                ySum[k] += i / sample.width;
+            }
+            if (std::ranges::count_if(zones, [](const Zone& zone) { return zone.total > 0; }) < 2) {
+                return false;
+            }
+            field.compute(classes, w, h, true, unlimited);
+            const auto radius = islandRadius(classes, field);
+            if (!radius || stop.stop_requested()) {
+                return false;
+            }
+            std::array<size_t, zoneBins + 1> bandOffsets {};
+            for (const auto i : field.queue) {
+                if (classes[i] == GuideClass::Land) {
+                    ++bandOffsets[band(field.depth[i], radius) + 1];
+                }
+            }
+            for (size_t b = 1; b < bandOffsets.size(); ++b) {
+                bandOffsets[b] += bandOffsets[b - 1];
+            }
+            const auto land = bandOffsets.back();
+            std::vector<std::pair<int32_t, uint32_t>> ranked(land);
+            auto write = bandOffsets;
+            for (const auto i : field.queue) {
+                if (classes[i] == GuideClass::Land) {
+                    ranked[write[band(field.depth[i], radius)]++].second = i;
+                }
+            }
+            for (size_t k = 0; k < zones.size(); ++k) {
+                auto& zone = zones[k];
+                if (!zone.total) {
+                    continue;
+                }
+                const auto area = weightedPatchArea(source, sample.width, sample.height, zone.kind, false, field.queue);
+                // Cell-weighted component area estimates the scale experienced by a typical tile. Components
+                // that span a sizeable part of the island grow with it; smaller clumps keep their tile scale.
+                const bool islandScale = fraction(area, sourceLand) >= islandScaleShare;
+                const auto scaled = islandScale || land < sourceLand ? uint64_t(area) * land / sourceLand : uint64_t(area);
+                zone.step = std::max(8u, integerRoot(scaled) * 2);
+                if (zone.kind == GuideClass::Rock) {
+                    // Offset from the land centroid, in units of sample extent. A central
+                    // massif or several evenly distributed massifs add little or no bias.
+                    const auto bias = [&](int64_t sum, int64_t center, uint32_t extent) {
+                        return int32_t(2 * 65536 * (sum * sourceLand - center * zone.total) / (int64_t(sourceLand) * zone.total * extent));
+                    };
+                    zone.biasX = bias(xSum[k], landX, sample.width);
+                    zone.biasY = bias(ySum[k], landY, sample.height);
+                }
+            }
+            // Allocate smaller zones before the dominant one so they can follow their own field.
+            std::ranges::sort(zones, [](const Zone& a, const Zone& b) { return std::pair(a.total, a.kind) < std::pair(b.total, b.kind); });
+            for (size_t b = 0; b < zoneBins; ++b) {
+                auto remaining = std::span(ranked).subspan(bandOffsets[b], bandOffsets[b + 1] - bandOffsets[b]);
+                if (remaining.empty()) {
+                    continue;
+                }
+                // Narrow samples can skip normalized bands entirely. Borrow the nearest measured band.
+                size_t measured = b;
+                for (size_t offset = 1; !bandCounts[measured]; ++offset) {
+                    measured = b >= offset && bandCounts[b - offset] ? b - offset : std::min(b + offset, size_t(zoneBins - 1));
+                }
+                const size_t total = remaining.size();
+                size_t cumulative = 0, assigned = 0;
+                for (const auto& zone : zones) {
+                    if (stop.stop_requested()) {
+                        return false;
+                    }
+                    cumulative += zone.counts[measured];
+                    const auto target = (cumulative * total + bandCounts[measured] / 2) / bandCounts[measured];
+                    const auto take = target - assigned;
+                    if (!take) {
+                        continue;
+                    }
+                    assigned = target;
+                    if (take != remaining.size()) {
+                        for (auto& [score, i] : remaining) {
+                            const auto x = i % w, y = i / w;
+                            const auto directional = int64_t(zone.biasX) * x / w + int64_t(zone.biasY) * y / h;
+                            const auto value = fractalNoise(seed, 0x7a6f6e65ULL + uint8_t(zone.kind), x, y, zone.step, 3);
+                            score = -int32_t(value + directional);
+                        }
+                        std::ranges::nth_element(remaining, remaining.begin() + take);
+                    }
+                    for (const auto& [score, i] : remaining.first(take)) {
+                        classes[i] = zone.kind;
+                    }
+                    remaining = remaining.subspan(take);
+                }
+            }
+            return true;
         }
 
         // Jittered Voronoi centres. Use the difference of the two squared distances divided
@@ -438,6 +601,20 @@ namespace rme::procedural {
         }
     }
 
+    GuideClass exemplarZoneClass(uint8_t naturalClass)
+    {
+        switch (StyleKind(naturalClass)) {
+            case StyleKind::Grass:
+                return GuideClass::Grass;
+            case StyleKind::Dirt:
+                return GuideClass::Dirt;
+            case StyleKind::Shore:
+                return GuideClass::Shore;
+            default:
+                return exemplarGuideClass(naturalClass);
+        }
+    }
+
     ExemplarGuide
     buildExemplarGuide(const Exemplar& sample, const GenerationRegion& region, uint64_t seed, std::stop_token stop, bool archipelago)
     {
@@ -583,7 +760,11 @@ namespace rme::procedural {
                 }
             }
         }
-        if (shape.rock) {
+        const bool zoned = coast && zoneIsland(sample, classes, w, h, seed, field, stop);
+        if (stop.stop_requested()) {
+            return {};
+        }
+        if (shape.rock && !zoned) {
             field.compute(classes, w, h, true);
             for (uint32_t y = 0; y < h; ++y) {
                 if (stop.stop_requested()) {
@@ -600,6 +781,7 @@ namespace rme::procedural {
         }
         field.compute(classes, w, h, false);
         ExemplarGuide guide;
+        guide.zonesLand = zoned;
         guide.guidesWater = shape.water;
         guide.guidesRock = shape.rock;
         if (coast) {
@@ -625,13 +807,15 @@ namespace rme::procedural {
         const uint64_t padded = std::min(region.width, region.height) < 18
             ? cells
             : (uint64_t(region.width) + 2 * depthHalo) * (uint64_t(region.height) + 2 * depthHalo);
-        const uint64_t summedAreas = 3 * sizeof(uint32_t) * (uint64_t(sample.width) + 1) * (uint64_t(sample.height) + 1);
+        const uint64_t summedAreas
+            = (uint8_t(GuideClass::Count) - 1) * sizeof(uint32_t) * (uint64_t(sample.width) + 1) * (uint64_t(sample.height) + 1);
         const uint64_t analysis = 8 * sample.cells.size() + sample.labels.size() + 1;
         const uint64_t calibration = 16 * probeCells;
         // The coast probe keeps its field between trials, alongside the two threshold buffers and rock probe classes.
         const uint64_t coastCalibration = 11 * std::min<size_t>(sample.cells.size(), maxCoastProbeSide * maxCoastProbeSide) + probeCells;
         return std::max(
-            {analysis, coastCalibration, calibration + 7 * padded + 2 * cells, summedAreas + 7 * cells + sample.grounds.size() + 1}
+            {analysis, coastCalibration, calibration + 7 * padded + 2 * cells, 15 * cells + 8 * sample.cells.size() + sample.labels.size(),
+             summedAreas + 7 * cells + sample.grounds.size() + 1}
         );
     }
 } // namespace rme::procedural
