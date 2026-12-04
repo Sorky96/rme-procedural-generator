@@ -9,6 +9,7 @@
 #include "game/item.h"
 #include "map/map.h"
 #include "map/tile.h"
+#include "rendering/core/game_sprite.h"
 #include <wx/thread.h>
 #include <algorithm>
 #include <array>
@@ -216,6 +217,10 @@ bool learnFootprints(Exemplar& sample)
         }
         return i;
     };
+    const auto joinStructure = [&](uint32_t a, uint32_t b) {
+        const auto first = structureRoot(a), second = structureRoot(b);
+        structure[std::max(first, second)] = std::min(first, second);
+    };
     std::vector<uint8_t> isBuilt(sample.cells.size());
     for (uint32_t i = 0; i < sample.cells.size(); ++i) {
         isBuilt[i] = built(i);
@@ -229,8 +234,7 @@ bool learnFootprints(Exemplar& sample)
             if (nx < 0 || nx >= int(width) || ny >= int(height) || !isBuilt[uint32_t(ny) * width + nx]) {
                 continue;
             }
-            const auto first = structureRoot(i), second = structureRoot(uint32_t(ny) * width + nx);
-            structure[std::max(first, second)] = std::min(first, second);
+            joinStructure(i, uint32_t(ny) * width + nx);
         }
     }
     std::vector<uint32_t> structureSize(sample.cells.size());
@@ -240,6 +244,107 @@ bool learnFootprints(Exemplar& sample)
     for (uint32_t i = 0; i < sample.cells.size(); ++i) {
         const auto top = structureRoot(i);
         if (isBuilt[i] && top != i && structureSize[top] <= maxStructureCells) {
+            join(i, top);
+        }
+    }
+
+    // A multi-tile sprite is anchored at its southeast tile. Learn companion
+    // items at fixed offsets within its visual footprint when they recur together.
+    // This also covers raw objects whose pieces have different names or brushes.
+    std::iota(structure.begin(), structure.end(), 0);
+    std::ranges::fill(structureSize, 0);
+    struct SpriteFootprint {
+        int width = 0, height = 0;
+        std::vector<uint32_t> anchors;
+    };
+    std::map<uint16_t, SpriteFootprint> footprints;
+    for (uint32_t i = 0; i < sample.cells.size(); ++i) {
+        if (!sample.cells[i] || groundOf(i).walkway) {
+            continue;
+        }
+        for (size_t slot = 0; slot < exemplarStackSize && labelOf(i).items[slot]; ++slot) {
+            if (clippedParts[i] & (1u << slot)) {
+                continue;
+            }
+            const auto id = labelOf(i).items[slot];
+            const auto [entry, added] = footprints.try_emplace(id);
+            auto& shape = entry->second;
+            if (added) {
+                const auto item = Item::Create(id);
+                if (!item->isMoveable() && !item->isBorder()) {
+                    if (const auto* sprite = item->getSprite()) {
+                        shape.width = sprite->width;
+                        shape.height = sprite->height;
+                    }
+                }
+            }
+            if (shape.width > 0 && shape.height > 0 && (shape.width > 1 || shape.height > 1) && int(i % width) >= shape.width - 1
+                && int(i / width) >= shape.height - 1) {
+                shape.anchors.push_back(i);
+            }
+        }
+    }
+    for (const auto& [id, shape] : footprints) {
+        if (shape.anchors.empty()) {
+            continue;
+        }
+        const auto definition = g_item_definitions.get(id);
+        for (int dy = 1 - shape.height; dy <= 0; ++dy) {
+            for (int dx = 1 - shape.width; dx <= 0; ++dx) {
+                if (!dx && !dy) {
+                    continue;
+                }
+                const auto companion = [&](uint32_t anchor) { return uint32_t(int(anchor) + dy * int(width) + dx); };
+                const auto first = companion(shape.anchors.front());
+                if (!sample.cells[first] || groundOf(first).walkway) {
+                    continue;
+                }
+                const auto hasPiece = [&](uint32_t anchor, uint16_t piece) {
+                    const auto i = companion(anchor);
+                    if (!sample.cells[i] || groundOf(i).walkway) {
+                        return false;
+                    }
+                    for (size_t slot = 0; slot < exemplarStackSize && labelOf(i).items[slot]; ++slot) {
+                        if (labelOf(i).items[slot] == piece && !(clippedParts[i] & (1u << slot))) {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                for (const auto piece : labelOf(first).items) {
+                    if (!piece) {
+                        break;
+                    }
+                    if (piece == id) {
+                        continue;
+                    }
+                    if (shape.anchors.size() == 1) {
+                        // A single instance needs stronger evidence: two adjacent,
+                        // fixed blocking pieces within the visible shape of the anchor.
+                        const auto part = g_item_definitions.get(piece);
+                        if (dx < -1 || dy < -1 || !definition.hasFlag(ItemFlag::Unpassable) || !part.hasFlag(ItemFlag::Unpassable)
+                            || part.hasFlag(ItemFlag::Moveable)) {
+                            continue;
+                        }
+                    }
+                    if (std::ranges::all_of(shape.anchors, [&](uint32_t anchor) { return hasPiece(anchor, piece); })) {
+                        for (const auto anchor : shape.anchors) {
+                            joinStructure(anchor, companion(anchor));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    // Repeated scenery across a whole area can also have stable offsets. Keep
+    // only bounded components so those patterns can still be quilted as terrain.
+    for (uint32_t i = 0; i < sample.cells.size(); ++i) {
+        ++structureSize[structureRoot(i)];
+    }
+    for (uint32_t i = 0; i < sample.cells.size(); ++i) {
+        const auto top = structureRoot(i);
+        if (top != i && structureSize[top] <= maxStructureCells) {
             join(i, top);
         }
     }
