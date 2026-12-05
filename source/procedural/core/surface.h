@@ -115,6 +115,8 @@ struct SandIslandReport {
 // at the border of the generated rectangle, never inside the land.
 // Shared integer noise for generators that must agree with the surface fields.
 uint32_t surfaceValueNoise(uint64_t seed, uint64_t stream, uint32_t x, uint32_t y, uint32_t step);
+// Weighted value-noise octaves. Callers use 1 to 8 octaves.
+uint16_t fractalNoise(uint64_t seed, uint64_t stream, uint32_t x, uint32_t y, uint32_t step, uint32_t octaves = 3);
 uint16_t surfaceLattice(uint64_t seed, uint64_t stream, uint32_t x, uint32_t y);
 
 // Shore smoothing (G4 iteration 18/20), exposed for tests: `passes` rounds of a (2r+1) x (2r+1) majority filter (r = `radius`, 0 means 3)

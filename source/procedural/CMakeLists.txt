@@ -5,7 +5,7 @@ find_package(nlohmann_json CONFIG REQUIRED)
 target_sources(rme_procedural_core PRIVATE core/style_history.cpp)
 target_sources(rme_procedural_core PRIVATE core/style_learning.cpp)
 target_sources(rme_procedural_core PRIVATE core/atomic_save_lock.cpp)
-target_sources(rme_procedural_core PRIVATE core/exemplar.cpp)
+target_sources(rme_procedural_core PRIVATE core/exemplar.cpp core/exemplar_guide.cpp)
 target_sources(rme PRIVATE adapter/open_map_learning.cpp adapter/decor_source.cpp
     ${PROJECT_SOURCE_DIR}/source/ui/dialogs/style_learning_dialog.cpp)
 add_executable(test_procedural_style_learning ${PROJECT_SOURCE_DIR}/tests/test_procedural_style_learning.cpp)

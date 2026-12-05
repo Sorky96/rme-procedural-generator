@@ -117,7 +117,9 @@ struct GenerationConfig {
 	// Surface: cells within this Chebyshev distance of a protected (existing) cell of the area stay unchanged too
 	// (I63); 0..maxProtectionMargin, 0 = none.
 	uint32_t protectionMargin = 0;
-	bool operator==(const GenerationConfig&) const = default;
+    // Exemplar island topology only: repeat sample-sized islands across the region.
+    bool exemplarArchipelago = false;
+    bool operator==(const GenerationConfig&) const = default;
 };
 
 // Exclusive bounds supplied by the adapter from the actual map/client limits.

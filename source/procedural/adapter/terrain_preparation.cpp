@@ -258,7 +258,7 @@ std::expected<PreparationPreflight, PreparationError> preflight(
         const uint64_t exemplarBytes = exemplar.cells.size() * sizeof(uint16_t) + exemplar.labels.size() * sizeof(ExemplarLabel)
             + exemplar.grounds.size() * (sizeof(ExemplarGround) + 320) + exemplar.groups.size() * sizeof(uint32_t);
         const uint64_t planBytes = sizeof(GroundPlan) + cells * 5 + exemplarBytes;
-        const uint64_t semanticBytes = exampleWorkingBytes(exemplar, cells) + copyWorkingBytes(exemplar.cells.size())
+        const uint64_t semanticBytes = exampleWorkingBytes(exemplar, region) + copyWorkingBytes(exemplar.cells.size())
             + copyWorkingBytes(cells) + exemplarBytes + cells * (config.surface.repairReach ? 100 : 12);
         if (!reserve(planBytes) || !reserve(semanticBytes)) {
             return fail(PreparationInputError::MemoryLimit);
@@ -567,10 +567,12 @@ TerrainPreparationSteps runPreparation(
                 };
                 using Result = std::expected<ExampleStage, ExampleError>;
                 auto work = [exemplar = *profile.exemplar, region = config.region, seed = config.seed, mask = input.mask,
-                             protection = std::move(keepClear), index = budget.copyIndex,
+                             archipelago = config.exemplarArchipelago, protection = std::move(keepClear), index = budget.copyIndex,
                              measure = budget.measureCandidate](std::stop_token token) -> Result {
                     for (uint64_t attempt = 0; attempt < 3; ++attempt) {
-                        auto grid = synthesizeExample(exemplar, region, seed + attempt * 0x9e3779b97f4a7c15ULL, mask, protection, token);
+                        auto grid = synthesizeExample(
+                            exemplar, region, seed + attempt * 0x9e3779b97f4a7c15ULL, mask, protection, token, archipelago
+                        );
                         if (!grid) {
                             return std::unexpected(grid.error());
                         }

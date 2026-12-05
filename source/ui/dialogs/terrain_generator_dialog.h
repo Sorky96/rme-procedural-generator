@@ -289,6 +289,7 @@ private:
 	wxCheckBox* rock_passes_check_ = nullptr;
 	wxCheckBox* smooth_beaches_check_ = nullptr;
 	wxCheckBox* repair_check_ = nullptr;
+    wxCheckBox* archipelago_check_ = nullptr;
     wxComboBox* bridge_brush_choice_ = nullptr;
 	wxChoice* door_type_choice_ = nullptr;
 	wxSpinCtrl* path_length_spin_ = nullptr;

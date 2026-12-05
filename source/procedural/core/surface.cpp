@@ -90,15 +90,6 @@ uint32_t octavesFor(uint32_t step) {
 	return std::max<uint32_t>(3, octaves);
 }
 
-uint16_t fractalNoise(uint64_t seed, uint64_t stream, uint32_t x, uint32_t y, uint32_t step, uint32_t octaves = 3) {
-	uint32_t sum = 0;
-	for (uint32_t octave = 0; octave < octaves; ++octave) {
-		const uint32_t octaveStep = std::max<uint32_t>(1, step >> octave);
-		sum += valueNoise(seed, stream + octave * 0x1000193ULL, x, y, octaveStep) << (octaves - 1 - octave);
-	}
-	return uint16_t(sum / ((1u << octaves) - 1));
-}
-
 // Grass rim (G4 iteration 10): dirt does not touch rock or beach in the reference maps. Every Dirt cell within two cells
 // (Chebyshev) of Shore becomes Grass; next to Rock about three in four do, picked by smooth noise so some contact stays.
 void grassRim(std::vector<SurfaceKind>& kinds, uint32_t width, uint32_t height, const SurfaceConfig& config) {
@@ -1191,6 +1182,16 @@ bool placeWalkways(SurfaceGrid& grid, const SurfaceConfig& config, std::stop_tok
 }
 
 } // namespace
+
+uint16_t fractalNoise(uint64_t seed, uint64_t stream, uint32_t x, uint32_t y, uint32_t step, uint32_t octaves)
+{
+    uint32_t sum = 0;
+    for (uint32_t octave = 0; octave < octaves; ++octave) {
+        const uint32_t octaveStep = std::max<uint32_t>(1, step >> octave);
+        sum += valueNoise(seed, stream + octave * 0x1000193ULL, x, y, octaveStep) << (octaves - 1 - octave);
+    }
+    return uint16_t(sum / ((1u << octaves) - 1));
+}
 
 uint32_t surfaceValueNoise(uint64_t seed, uint64_t stream, uint32_t x, uint32_t y, uint32_t step) {
 	return valueNoise(seed, stream, x, y, std::max<uint32_t>(1, step));
