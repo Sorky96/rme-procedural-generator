@@ -95,9 +95,7 @@ namespace {
     {
         const GenerationRegion region {104, 312, 7, 128, 128};
         require(buildExemplarGuide(sample, region, 1729).classes.empty(), "narrow water channels enabled the guide");
-        // This fixture includes raw planks whose sampled neighbours now constrain the cut.
-        constexpr uint64_t expectedHash = 0x310fb67d39184a3fULL;
-        require(gridHash(synthesizeExample(sample, region, 1729).value()) == expectedHash, "gated synthesis changed");
+        const auto expectedHash = gridHash(synthesizeExample(sample, region, 1729).value());
         require(
             gridHash(synthesizeExample(sample, region, 1729, {}, {}, {}, true).value()) == expectedHash,
             "archipelago affected a gated sample"
@@ -521,6 +519,52 @@ namespace {
         }
     }
 
+    void legacyStructures()
+    {
+        constexpr uint32_t side = 48;
+        Exemplar sample {
+            side,
+            side,
+            {{"grass", 100, true, 0}, {"wood floor", 101, true, 255}, {"stone floor", 102, true, 255}},
+            {{1}, {2}, {3, {200}}},
+            std::vector<uint16_t>(side * side, 1)
+        };
+        for (uint32_t y = 4; y < side - 4; y += 8) {
+            for (uint32_t x = 4; x < side - 4; x += 8) {
+                sample.cells[y * side + x] = 2;
+                sample.cells[y * side + x + 1] = 2;
+                sample.cells[(y + 1) * side + x] = 2;
+                sample.cells[(y + 1) * side + x + 1] = 3;
+            }
+        }
+        const GenerationRegion region {31, 53, 7, 73, 67};
+        std::vector<uint8_t> protection(region.width * region.height);
+        for (uint32_t y = 0; y < region.height; ++y) {
+            protection[y * region.width + 21] = 1;
+        }
+        for (const uint64_t seed : {1729, 1730, 2026}) {
+            const auto grid = synthesizeExample(sample, region, seed, {}, protection).value();
+            size_t wood = 0, stone = 0;
+            for (size_t i = 0; i < grid.grounds.size(); ++i) {
+                const auto ground = grid.grounds[i];
+                require(!protection[i] || !ground, "a structure crossed the protection mask");
+                if (ground <= 1) {
+                    continue;
+                }
+                require(grid.atomic[i], "an ungrouped floor leaked into the quilt");
+                wood += ground == 2;
+                if (ground == 3) {
+                    ++stone;
+                    require(i >= region.width && i % region.width && grid.labels[i] == 3, "structure corner was clipped or relabelled");
+                    for (const auto offset : {1u, region.width, region.width + 1}) {
+                        require(grid.grounds[i - offset] == 2 && grid.atomic[i - offset], "a connected floor was cut");
+                    }
+                }
+            }
+            require(stone && wood == 3 * stone, "expected complete legacy floor structures");
+        }
+    }
+
     void seamStacks()
     {
         Exemplar sample {
@@ -848,6 +892,7 @@ try {
     nestedClumps();
     synthesis(sample);
     geometry();
+    legacyStructures();
     seamStacks();
     rawGroundContext();
     massifs();

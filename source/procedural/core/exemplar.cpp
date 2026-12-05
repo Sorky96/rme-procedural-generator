@@ -351,9 +351,57 @@ namespace rme::procedural {
                 source[i] = sample.labels[label - 1].ground;
                 occupied.push_back(uint32_t(i));
                 ++sourceCounts[source[i]];
-                if (!baseLabel[source[i]] && (sample.groups.empty() || !sample.groups[i]) && !sample.labels[label - 1].items.front()) {
-                    baseLabel[source[i]] = label;
+            }
+        }
+        const auto learnedGroup = [&](size_t i) { return sample.groups.empty() ? 0u : sample.groups[i]; };
+        const auto builtGround = [&](size_t i) {
+            const auto& ground = sample.grounds[source[i] - 1];
+            return ground.naturalClass == 255 && !ground.walkway && !ground.name.ends_with("mountain");
+        };
+        std::vector<uint32_t> groups;
+        // Legacy profiles have no footprint table. Reconstruct connected floors
+        // before choosing fill, so a patch can only place them as a unit.
+        if (sample.groups.empty() && std::ranges::any_of(occupied, builtGround)
+            && std::ranges::any_of(occupied, [&](auto i) { return sample.grounds[source[i] - 1].naturalClass != 255; })) {
+            groups.resize(source.size());
+            const auto root = [&](uint32_t i) {
+                while (groups[i - 1] != i) {
+                    i = groups[i - 1] = groups[groups[i - 1] - 1];
                 }
+                return i;
+            };
+            for (const auto i : occupied) {
+                if (builtGround(i)) {
+                    groups[i] = i + 1;
+                }
+            }
+            for (const auto i : occupied) {
+                if (!builtGround(i)) {
+                    continue;
+                }
+                for (const auto [dx, dy] : {std::pair {1, 0}, std::pair {-1, 1}, std::pair {0, 1}, std::pair {1, 1}}) {
+                    const int x = int(i % sw) + dx, y = int(i / sw) + dy;
+                    if (x < 0 || x >= int(sw) || y >= int(sh)) {
+                        continue;
+                    }
+                    const auto next = uint32_t(y) * sw + x;
+                    if (source[next] && builtGround(next)) {
+                        const auto a = root(i + 1), b = root(next + 1);
+                        groups[std::max(a, b) - 1] = std::min(a, b);
+                    }
+                }
+            }
+            for (const auto i : occupied) {
+                if (groups[i]) {
+                    groups[i] = root(i + 1);
+                }
+            }
+        }
+        const auto groupOf = [&](size_t i) { return groups.empty() ? learnedGroup(i) : groups[i]; };
+        for (const auto i : occupied) {
+            const auto label = sample.cells[i];
+            if (!baseLabel[source[i]] && !groupOf(i) && !sample.labels[label - 1].items.front()) {
+                baseLabel[source[i]] = label;
             }
         }
         // Dense lookup for ordinary profiles, sparse lookup for large untrusted dictionaries.
@@ -418,17 +466,19 @@ namespace rme::procedural {
             return pairs.empty() ? sparsePairs.contains(pairKey(first, second, axis))
                                  : pairs[(axis * stride + first) * stride + second] != 0;
         };
-        const auto groupOf = [&](size_t i) { return sample.groups.empty() ? 0u : sample.groups[i]; };
         const auto walkway = [&](size_t i) { return sample.grounds[source[i] - 1].walkway; };
         const auto passable = [&](size_t i) {
             return source[i] && !sample.grounds[source[i] - 1].blocking && !sample.labels[sample.cells[i] - 1].blocking;
         };
         // Build an allocation-free member list for each footprint.
-        std::vector<uint32_t> nextMember(source.size());
+        std::vector<uint32_t> nextMember(source.size()), groupSizes(source.size());
         for (size_t i = source.size(); i-- > 0;) {
             const auto root = groupOf(i);
-            if (root && root != i + 1) {
-                nextMember[i] = std::exchange(nextMember[root - 1], uint32_t(i + 1));
+            if (root) {
+                ++groupSizes[root - 1];
+                if (root != i + 1) {
+                    nextMember[i] = std::exchange(nextMember[root - 1], uint32_t(i + 1));
+                }
             }
         }
         std::map<uint32_t, std::vector<uint32_t>> landings;
@@ -543,6 +593,8 @@ namespace rme::procedural {
             return std::unexpected(ExampleError::Cancelled);
         }
         const bool guided = !guide.classes.empty();
+        // On downscaled islands, preserve the guide's already compressed inland bands.
+        const bool staggerPerimeter = !guide.zonesLand || count >= sample.cells.size();
         const auto classIndex = [](GuideClass kind) { return size_t(kind); };
         const bool hasSeaFrame = guide.seaMarginX || guide.seaMarginY;
         const auto inSeaFrame = [&](uint32_t x, uint32_t y) {
@@ -729,6 +781,25 @@ namespace rme::procedural {
                 const int ph = std::min(int(height), by + patchSide + overlap + jitterY) - top;
                 const auto dest = [&](int x, int y) { return size_t(top + y) * width + left + x; };
                 const bool crossesFrame = sealSeaFrame && (inSeaFrame(left, top) || inSeaFrame(left + pw - 1, top + ph - 1));
+                // Stagger the proposal perimeter as well as cutting the overlap. In
+                // particular, the unquilted side has no overlap cost to bend its edge.
+                const auto inset = [&](int along, unsigned side) {
+                    if (!staggerPerimeter) {
+                        return 0;
+                    }
+                    constexpr int segment = 3;
+                    const auto depth = [&](int point) { return int(mix(random + 4 * point + side) % 3); };
+                    const int point = along / segment, phase = along % segment;
+                    return ((segment - phase) * depth(point) + phase * depth(point + 1) + segment / 2) / segment;
+                };
+                Selection perimeter {};
+                for (int y = 0; y < ph; ++y) {
+                    const int first = left ? inset(y, 0) : 0;
+                    const int end = left + pw < int(width) ? pw - inset(y, 1) : pw;
+                    for (int x = first; x < end; ++x) {
+                        perimeter[y * windowSide + x] = (!top || y >= inset(x, 2)) && (top + ph == int(height) || y < ph - inset(x, 3));
+                    }
+                }
                 // Only balance the part of the canvas reached so far. The untouched
                 // background would otherwise make early patches overproduce rare grounds.
                 for (int y = 0; y < ph; ++y) {
@@ -794,8 +865,10 @@ namespace rme::procedural {
                     for (int y = 0; y < ph && sy + y < int(sh); ++y) {
                         for (int x = 0; x < pw && sx + x < int(sw); ++x) {
                             const auto i = src(x, y), j = dest(x, y);
+                            const auto group = groupOf(i);
                             selected[y * windowSide + x] = source[i] && result.grounds[j] && !result.atomic[j]
-                                && (!walkway(i) || groupOf(i)) && (!crossesFrame || !inSeaFrame(left + x, top + y) || water(source[i]))
+                                && (group ? groupSizes[group - 1] <= uint32_t(pw * ph) : perimeter[y * windowSide + x] && !walkway(i))
+                                && (!crossesFrame || !inSeaFrame(left + x, top + y) || water(source[i]))
                                 && (!sealSeaChannels || !inSeaChannel(j) || water(source[i]));
                         }
                     }
@@ -888,24 +961,28 @@ namespace rme::procedural {
                                         }
                                     }
                                 }
-                                if (!cell || !groupOf(i)) {
+                                const auto group = groupOf(i);
+                                if (!cell || !group) {
                                     continue;
                                 }
-                                // A footprint can cross the nominal seam only if every member fits in the cut.
-                                for (auto member = groupOf(i); member; member = nextMember[member - 1]) {
-                                    if (!includes(member - 1)) {
-                                        cell = 0;
-                                        changed = true;
-                                        break;
-                                    }
+                                bool whole = true;
+                                for (auto member = group; member && whole; member = nextMember[member - 1]) {
+                                    whole = includes(member - 1);
                                 }
-                                if (cell && walkway(i)) {
-                                    const auto landing = landings.find(groupOf(i));
-                                    if (landing == landings.end() || landing->second.empty()
-                                        || !std::ranges::all_of(landing->second, includes)) {
-                                        cell = 0;
-                                        changed = true;
+                                if (whole && walkway(i)) {
+                                    const auto landing = landings.find(group);
+                                    whole = landing != landings.end() && !landing->second.empty()
+                                        && std::ranges::all_of(landing->second, includes);
+                                }
+                                if (!whole) {
+                                    // Reject the entire footprint when either cut removes a part or landing.
+                                    for (auto member = group; member; member = nextMember[member - 1]) {
+                                        const int mx = int((member - 1) % sw) - sx, my = int((member - 1) / sw) - sy;
+                                        if (inside(mx, my)) {
+                                            selected[my * windowSide + mx] = 0;
+                                        }
                                     }
+                                    changed = true;
                                 }
                             }
                         }
@@ -1843,7 +1920,7 @@ namespace rme::procedural {
                 }
             }
         }
-        if (sample.groups.empty() && !hasManualBorders) {
+        if (groups.empty() && sample.groups.empty() && !hasManualBorders) {
             const auto from = decorOrder(source, sw, sh, {}, seed ^ 0x86bd128cULL, stop);
             const auto to = decorOrder(result.grounds, region.width, region.height, region, seed ^ 0xa608f155ULL, stop);
             size_t first = 0, target = 0;
