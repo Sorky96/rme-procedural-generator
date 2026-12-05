@@ -396,7 +396,7 @@ bool learnFootprints(Exemplar& sample)
 }
 } // namespace
 std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap& destination, SampleCounts& counts, int row) try {
-    auto& [doodads, items, overlays, walls, placed, carpets, grounds, groundDecor, decoratedCells, decorNames, walkwayKeys, walkwayItems, exemplar, exemplarGrounds, exemplarLabels, autoBorders]
+    auto& [doodads, items, overlays, walls, placed, carpets, grounds, groundDecor, decoratedCells, decorNames, walkwayKeys, walkwayItems, exemplar, exemplarGrounds, exemplarLabels, autoBorders, shownBorders]
         = counts;
     if (!wxIsMainThread() || destination.floors().size() != 1) return std::unexpected("Invalid map read context.");
     const auto b = destination.floors().front().bounds;
@@ -487,6 +487,7 @@ std::expected<void, std::string> readLearningRow(const Map& source, SemanticMap&
                             const auto regenerated = std::ranges::find(automatic->items, item->getID(), &Item::getID);
                             if (regenerated != automatic->items.end()) {
                                 automatic->items.erase(regenerated);
+                                shownBorders.push_back({cell, uint8_t(n), uint16_t(item->getID()), item->isBlocking()});
                                 continue;
                             }
                         }
@@ -616,12 +617,43 @@ std::optional<Exemplar> learningExemplar(const SampleCounts& counts, const Seman
             exemplar.grounds[index - 1].naturalClass = uint8_t(mapped->kind);
         }
     }
-    // An auto-border the sample leaves out at most boundaries (ground laid without its brush, e.g. bog water) is not
-    // drawn in the output either.
+    // An auto-border the sample leaves out at most boundaries (ground laid without its brush, e.g. bog water, or a
+    // mountain wall drawn only towards a plateau) is not drawn in the output either.
     for (const auto& [id, seen] : counts.autoBorders) {
-        if (seen.second >= 4 && seen.second > 3 * seen.first) {
+        if (seen.second >= 4 && seen.second > seen.first) {
             exemplar.bareBorders.push_back(id);
         }
+    }
+    // Where the sample does show such a piece, its stack keeps it, so the synthesis places it only in the
+    // neighbourhoods the sample shows it in. Pieces of one cell are listed together, in stack order.
+    auto labels = counts.exemplarLabels;
+    uint32_t previous = 0;
+    size_t restored = 0;
+    for (const auto& shown : counts.shownBorders) {
+        if (!std::ranges::binary_search(exemplar.bareBorders, shown.id)) {
+            continue;
+        }
+        restored = shown.cell == previous ? restored : 0;
+        previous = shown.cell;
+        auto& cell = exemplar.cells[shown.cell];
+        auto label = exemplar.labels[cell - 1];
+        const size_t slot = shown.slot + restored;
+        if (label.items.back() || slot >= label.items.size()) {
+            continue;
+        }
+        std::shift_right(label.items.begin() + slot, label.items.end(), 1);
+        label.items[slot] = shown.id;
+        label.blocking = label.blocking || shown.blocking;
+        label.manualBorder = true;
+        const auto [entry, added] = labels.try_emplace({label.ground, label.items}, uint16_t(exemplar.labels.size() + 1));
+        if (added) {
+            if (exemplar.labels.size() == maxExemplarEntries) {
+                return std::nullopt;
+            }
+            exemplar.labels.push_back(label);
+        }
+        cell = entry->second;
+        ++restored;
     }
     return learnFootprints(exemplar) && validExemplar(exemplar) ? std::optional(std::move(exemplar)) : std::nullopt;
 }
