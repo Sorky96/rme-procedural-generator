@@ -137,23 +137,40 @@ namespace {
         require(wide.classes[2 * middle + side - 1] != GuideClass::Water, "wide region has a sea seam down its center");
 
         const auto tiled = buildExemplarGuide(sample, {region.x, region.y, region.z, side * 2, side}, seed, {}, true);
+        require(tiled.seaChannels.size() == 2 * side * side, "archipelago did not provide a channel mask");
         for (uint32_t half = 0; half < 2; ++half) {
             const auto part = buildExemplarGuide(sample, {region.x + int32_t(half * side), region.y, region.z, side, side}, seed, {}, true);
-            require(part.classes.size() == side * side && part.depth.size() == part.classes.size(), "guide dimensions changed");
+            require(
+                part.classes.size() == side * side && part.depth.size() == part.classes.size()
+                    && part.seaChannels.size() == part.classes.size(),
+                "guide dimensions changed"
+            );
             for (size_t y = 0; y < side; ++y) {
                 const auto left = (2 * y + half) * side;
                 require(
                     std::ranges::equal(std::span(tiled.classes).subspan(left, side), std::span(part.classes).subspan(y * side, side))
-                        && std::ranges::equal(std::span(tiled.depth).subspan(left, side), std::span(part.depth).subspan(y * side, side)),
+                        && std::ranges::equal(std::span(tiled.depth).subspan(left, side), std::span(part.depth).subspan(y * side, side))
+                        && std::ranges::equal(
+                            std::span(tiled.seaChannels).subspan(left, side), std::span(part.seaChannels).subspan(y * side, side)
+                        ),
                     "archipelago guide differs across adjacent regions"
                 );
             }
         }
-        // Ground, label and footprint hash from 7a45422 for this exact fixture.
+        const auto archipelago = synthesizeExample(sample, region, seed, {}, {}, {}, true).value();
         require(
-            gridHash(synthesizeExample(sample, region, seed, {}, {}, {}, true).value()) == 0x46d93d9b29f16ea3ULL,
-            "archipelago synthesis changed"
+            archipelago == synthesizeExample(sample, region, seed, {}, {}, {}, true).value(), "archipelago synthesis is nondeterministic"
         );
+        size_t channelCells = 0;
+        for (size_t y = 0; y < side; ++y) {
+            for (size_t x = 0; x < side; ++x) {
+                if (tiled.seaChannels[y * 2 * side + x]) {
+                    ++channelCells;
+                    require(archipelago.grounds[y * side + x] == 2, "quilt closed a channel between islands");
+                }
+            }
+        }
+        require(channelCells > 0, "archipelago did not reserve water between sites");
         const auto grid = synthesizeExample(sample, region, seed).value();
         require(grid == synthesizeExample(sample, region, seed).value(), "guided synthesis is nondeterministic");
         require(grid != synthesizeExample(sample, region, seed + 1).value(), "island synthesis ignores the seed");
@@ -266,6 +283,104 @@ namespace {
         }
         require(core > 1000 && grass * 10 >= core * 9, "quilt lost the grass core");
         require(coast > 300 && sand * 10 >= coast * 9, "quilt lost the sand ring");
+    }
+
+    void nestedClumps()
+    {
+        constexpr int size = 128;
+        Exemplar sample {
+            size,
+            size,
+            {{"sand", 100, true, uint8_t(StyleKind::Shore)},
+             {"water", 101, true, uint8_t(StyleKind::Water)},
+             {"grass", 102, true, uint8_t(StyleKind::Grass)},
+             {"dirt", 103, true, uint8_t(StyleKind::Dirt)}},
+            {{1}, {2}, {3}, {4}},
+            std::vector<uint16_t>(size * size, 2)
+        };
+        auto separated = sample;
+        const auto inside = [](int x, int y, int cx, int cy, int r) { return (x - cx) * (x - cx) + (y - cy) * (y - cy) < r * r; };
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                if (!inside(x, y, 64, 64, 48)) {
+                    continue;
+                }
+                const auto i = size_t(y) * size + x;
+                const auto grass = inside(x, y, 64, 31, 8) || inside(x, y, 34, 58, 11) || inside(x, y, 87, 71, 10)
+                    || inside(x, y, 58, 83, 9) || inside(x, y, 63, 61, 6);
+                sample.cells[i] = grass ? 3 : 1;
+                separated.cells[i] = sample.cells[i];
+                for (const int dy : {-2, 0, 2}) {
+                    if (y == 31 + dy && x >= 61 && x <= 67) {
+                        sample.cells[i] = 4;
+                    }
+                    if (y == 97 + dy && x >= 61 && x <= 67) {
+                        separated.cells[i] = 4;
+                    }
+                }
+            }
+        }
+        constexpr uint64_t seed = 1729;
+        const auto adjacent = [](size_t i, uint32_t side) {
+            return std::array {
+                i % side ? i - 1 : i, i % side + 1 < side ? i + 1 : i, i >= side ? i - side : i,
+                i + side < size_t(side) * side ? i + side : i
+            };
+        };
+        const auto grassContact = [&](const ExemplarGuide& guide, uint32_t side) {
+            size_t dirt = 0, besideGrass = 0;
+            for (size_t i = 0; i < guide.classes.size(); ++i) {
+                if (guide.classes[i] == GuideClass::Dirt) {
+                    ++dirt;
+                    besideGrass += std::ranges::any_of(adjacent(i, side), [&](size_t n) { return guide.classes[n] == GuideClass::Grass; });
+                }
+            }
+            require(dirt > 0, "zoning lost the dirt class");
+            return 100 * besideGrass / dirt;
+        };
+        const auto grassShares = [&](const ExemplarGuide& guide, uint32_t side) {
+            std::vector<uint8_t> seen(guide.classes.size());
+            std::vector<size_t> queue;
+            size_t total = 0, largest = 0;
+            uint64_t squares = 0;
+            for (size_t i = 0; i < guide.classes.size(); ++i) {
+                if (seen[i] || guide.classes[i] != GuideClass::Grass) {
+                    continue;
+                }
+                seen[i] = 1;
+                queue.assign(1, i);
+                for (size_t head = 0; head < queue.size(); ++head) {
+                    for (const auto next : adjacent(queue[head], side)) {
+                        if (!seen[next] && guide.classes[next] == GuideClass::Grass) {
+                            seen[next] = 1;
+                            queue.push_back(next);
+                        }
+                    }
+                }
+                total += queue.size();
+                largest = std::max(largest, queue.size());
+                squares += uint64_t(queue.size()) * queue.size();
+            }
+            require(total > 0, "zoning lost the grass class");
+            const auto land = guide.classes.size() - size_t(std::ranges::count(guide.classes, GuideClass::Water));
+            return std::pair {100 * largest / total, 10000 * squares / (uint64_t(total) * land)};
+        };
+        size_t smallerShare = 0;
+        for (const uint32_t side : {128u, 512u}) {
+            const GenerationRegion region {1000, 1000, 7, side, side};
+            const auto nested = buildExemplarGuide(sample, region, seed);
+            require(nested.zonesLand, "sample did not enable clump zoning");
+            const auto [largest, typical] = grassShares(nested, side);
+            require(largest >= 20 && largest <= 65, "sample clumps split too far or merged into a single grass zone");
+            require(typical >= 150 && typical <= 650, "cell-weighted grass clump share drifted");
+            if (smallerShare) {
+                require(std::max(largest, smallerShare) - std::min(largest, smallerShare) <= 25, "grass share drifted with canvas size");
+            }
+            smallerShare = largest;
+            const auto nestedContact = grassContact(nested, side);
+            const auto separatedContact = grassContact(buildExemplarGuide(separated, region, seed), side);
+            require(nestedContact >= 60 && nestedContact >= separatedContact + 30, "dirt and grass contact did not respond to the sample");
+        }
     }
 
     void synthesis(const Exemplar& sample)
@@ -693,6 +808,7 @@ try {
     guideGating(sample);
     macroGuide();
     islandZoning();
+    nestedClumps();
     synthesis(sample);
     geometry();
     seamStacks();

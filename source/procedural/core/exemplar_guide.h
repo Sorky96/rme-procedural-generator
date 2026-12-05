@@ -14,6 +14,7 @@ namespace rme::procedural {
     struct ExemplarGuide {
         std::vector<GuideClass> classes;
         std::vector<uint8_t> depth;
+        std::vector<uint8_t> seaChannels; // Fixed water between archipelago islands. Empty for other guides.
         bool zonesLand = false;
         bool guidesWater = false;
         bool guidesRock = false;

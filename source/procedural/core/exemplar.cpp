@@ -545,6 +545,7 @@ namespace rme::procedural {
         const auto inSeaFrame = [&](uint32_t x, uint32_t y) {
             return x < guide.seaMarginX || width - 1 - x < guide.seaMarginX || y < guide.seaMarginY || height - 1 - y < guide.seaMarginY;
         };
+        const auto inSeaChannel = [&](size_t i) { return !guide.seaChannels.empty() && guide.seaChannels[i]; };
         constexpr size_t landClass = size_t(GuideClass::Land), waterClass = size_t(GuideClass::Water);
         constexpr size_t zoneCount = size_t(GuideClass::Count);
         std::vector<GuideClass> groundClass;
@@ -578,7 +579,8 @@ namespace rme::procedural {
                 }
                 const auto kind = guide.classes[i];
                 const auto ground = classFill[classIndex(kind)];
-                if (ground && (guide.depth[i] >= 2 || (hasSeaFrame && inSeaFrame(uint32_t(i % width), uint32_t(i / width))))
+                if (ground
+                    && (guide.depth[i] >= 2 || inSeaChannel(i) || (hasSeaFrame && inSeaFrame(uint32_t(i % width), uint32_t(i / width))))
                     && !(leaveWaterFree && kind == GuideClass::Land)) {
                     result.grounds[i] = ground;
                     result.labels[i] = baseLabel[ground];
@@ -605,6 +607,7 @@ namespace rme::procedural {
             }
         }
         const bool sealSeaFrame = classFill[waterClass] && hasSeaFrame;
+        const bool sealSeaChannels = classFill[waterClass] && !guide.seaChannels.empty();
         constexpr size_t fragmentLimit = 4;
         const auto neighbour = [](size_t i, int dx, int dy, uint32_t w, uint32_t h) -> std::optional<size_t> {
             const int x = int(i % w) + dx, y = int(i / w) + dy;
@@ -789,7 +792,8 @@ namespace rme::procedural {
                         for (int x = 0; x < pw && sx + x < int(sw); ++x) {
                             const auto i = src(x, y), j = dest(x, y);
                             selected[y * windowSide + x] = source[i] && result.grounds[j] && !result.atomic[j]
-                                && (!walkway(i) || groupOf(i)) && (!crossesFrame || !inSeaFrame(left + x, top + y) || water(source[i]));
+                                && (!walkway(i) || groupOf(i)) && (!crossesFrame || !inSeaFrame(left + x, top + y) || water(source[i]))
+                                && (!sealSeaChannels || !inSeaChannel(j) || water(source[i]));
                         }
                     }
                     // Prefer the proposal that continues the quilt it overlaps. Learned stacks edge some
@@ -1068,7 +1072,7 @@ namespace rme::procedural {
                 size_t against = 0;
                 for (size_t head = 0; head < members.size(); ++head) {
                     const auto cell = members[head];
-                    atomic |= result.atomic[cell] != 0;
+                    atomic |= result.atomic[cell] != 0 || (sealSeaChannels && inSeaChannel(cell));
                     against += (guide.classes[cell] == GuideClass::Water) != wet;
                     for (const auto [dx, dy] : offsets) {
                         const auto next = neighbour(cell, dx, dy, width, height);
@@ -1107,7 +1111,7 @@ namespace rme::procedural {
             uint16_t best = 0;
             for (size_t n = 1; n < stride && fewest; ++n) {
                 const auto ground = uint16_t((random + n) % (stride - 1) + 1);
-                if (!baseLabel[ground] || sample.grounds[ground - 1].walkway) {
+                if (!baseLabel[ground] || sample.grounds[ground - 1].walkway || (sealSeaChannels && inSeaChannel(i) && !water(ground))) {
                     continue;
                 }
                 if (const auto count = conflicts(i, ground); count < fewest) {
@@ -1189,7 +1193,7 @@ namespace rme::procedural {
                 }
                 const auto from = candidate - 1;
                 const auto ground = source[from];
-                if (!ground || groupOf(from) || walkway(from)) {
+                if (!ground || groupOf(from) || walkway(from) || (sealSeaChannels && inSeaChannel(i) && !water(ground))) {
                     return;
                 }
                 if (ground != result.grounds[i] && !misfit
@@ -1354,7 +1358,7 @@ namespace rme::procedural {
                 for (size_t i = 0; i < before.size() && !stop.stop_requested(); ++i) {
                     const auto current = before[i];
                     if (!current || preserveContext[current] || sample.grounds[current - 1].walkway || !canReplaceStack(i)
-                        || (water(current) && output[current].area <= minimumArea[current])) {
+                        || (water(current) && output[current].area <= minimumArea[current]) || (sealSeaChannels && inSeaChannel(i))) {
                         continue;
                     }
                     std::array<uint16_t, offsets.size()> adjacent {};
@@ -1615,7 +1619,8 @@ namespace rme::procedural {
                     const auto cells = std::span(members).first(feature.size);
                     if (!remaining || std::ranges::any_of(cells, [&](auto cell) {
                             const auto ground = result.grounds[cell];
-                            return result.atomic[cell] || preserveContext[ground] || sample.grounds[ground - 1].walkway;
+                            return result.atomic[cell] || preserveContext[ground] || sample.grounds[ground - 1].walkway
+                                || (sealSeaChannels && inSeaChannel(cell));
                         })) {
                         continue;
                     }
@@ -1666,12 +1671,13 @@ namespace rme::procedural {
                 }
             }
         }
-        // The quilt can soften the coast. Its final terrain refinements must leave the outer sea ring open.
-        if (sealSeaFrame) {
+        // The quilt can soften the coast. Leave the outer sea ring and inter-island channels open.
+        if (sealSeaFrame || sealSeaChannels) {
             for (uint32_t y = 0; y < height; ++y) {
                 for (uint32_t x = 0; x < width; ++x) {
                     const auto i = size_t(y) * width + x;
-                    if (inSeaFrame(x, y) && result.grounds[i] && !water(result.grounds[i]) && !result.atomic[i]) {
+                    if (((sealSeaFrame && inSeaFrame(x, y)) || (sealSeaChannels && inSeaChannel(i))) && result.grounds[i]
+                        && !water(result.grounds[i]) && !result.atomic[i]) {
                         result.grounds[i] = classFill[waterClass];
                         resetStack(i);
                     }
@@ -1746,7 +1752,8 @@ namespace rme::procedural {
                     for (uint32_t x = 1; x + 1 < width; ++x) {
                         const auto i = size_t(y) * width + x;
                         const auto ground = result.grounds[i];
-                        if (!ground || result.atomic[i] || sample.grounds[ground - 1].walkway || (sealSeaFrame && inSeaFrame(x, y))) {
+                        if (!ground || result.atomic[i] || sample.grounds[ground - 1].walkway || (sealSeaFrame && inSeaFrame(x, y))
+                            || (sealSeaChannels && inSeaChannel(i))) {
                             continue;
                         }
                         const auto stencil = neighbourhood(result.grounds, i, width);
