@@ -1926,19 +1926,90 @@ namespace rme::procedural {
                 }
             }
             // Quilted cells only take a stack from the matches to repair a bare edge; filled cells take any.
-            const auto pick = [&](const auto& matches, size_t i, uint32_t x, uint32_t y) {
+            // A stack borrowed from another neighbourhood must stay passable: a wall there belonged to a structure.
+            const auto pick = [&](const auto& matches, size_t i, uint32_t x, uint32_t y, bool borrowed = false) {
                 const auto end = provenance[i]
                     ? std::ranges::partition_point(matches, [](const auto& entry) { return !std::get<1>(entry); })
                     : matches.end();
                 const auto candidates = std::ranges::subrange(matches.begin(), end);
-                if (candidates.empty()) {
+                const auto usable = [&](const auto& entry) { return !borrowed || !sample.labels[std::get<2>(entry) - 1].blocking; };
+                const auto count = std::ranges::count_if(candidates, usable);
+                if (!count) {
                     return false;
                 }
-                if (!manualBorder(result.labels[i])
-                    || !std::ranges::contains(candidates, result.labels[i], [](const auto& entry) { return std::get<2>(entry); })) {
-                    result.labels[i] = std::get<2>(candidates.begin()[at(seed, x0 + x, y0 + y, z) % candidates.size()]);
+                if (!manualBorder(result.labels[i]) || std::ranges::none_of(candidates, [&](const auto& entry) {
+                        return usable(entry) && std::get<2>(entry) == result.labels[i];
+                    })) {
+                    auto chosen = at(seed, x0 + x, y0 + y, z) % uint64_t(count);
+                    for (const auto& entry : candidates) {
+                        if (usable(entry) && !chosen--) {
+                            result.labels[i] = std::get<2>(entry);
+                            break;
+                        }
+                    }
                 }
                 return true;
+            };
+            // Whether the sample usually edges a ground against one other ground with a manual stack.
+            std::map<std::pair<uint16_t, uint16_t>, std::pair<uint32_t, uint32_t>> edgeStacks;
+            for (const auto& edge : edges) {
+                const auto& [ground, differs, other] = patternKey(edge);
+                auto& [manual, all] = edgeStacks[{ground, other}];
+                manual += !std::get<1>(edge);
+                ++all;
+            }
+            const auto edged = [&](uint16_t ground, uint16_t other) {
+                const auto found = edgeStacks.find({ground, other});
+                return found != edgeStacks.end() && 2 * found->second.first > found->second.second;
+            };
+            // The quilt joins grounds in neighbourhoods the sample never shows. An auto-border edges each neighbour
+            // ground on its own, so reduce several neighbour grounds to the one the stacks edge, and take a side
+            // stack when the sample never shows the corner that comes with it. Built floors only take the stacks
+            // their own edge shows: theirs hold structure parts, not borders.
+            const auto pickEdge = [&](Stencil stencil, size_t i, uint32_t x, uint32_t y) {
+                const auto ground = stencil[4];
+                const bool natural = sample.grounds[ground - 1].naturalClass != 255;
+                auto pattern = patternOf(stencil);
+                const bool borrowed = !pattern;
+                if (borrowed && natural) {
+                    uint16_t dominant = 0;
+                    std::ranges::replace_if(stencil, [&](auto next) { return next != ground && !edged(ground, next); }, ground);
+                    for (const auto next : stencil) {
+                        if (next != ground && (!dominant || std::ranges::count(stencil, next) > std::ranges::count(stencil, dominant))) {
+                            dominant = next;
+                        }
+                    }
+                    if (!dominant) {
+                        return false;
+                    }
+                    std::ranges::replace_if(stencil, [&](auto next) { return next != ground; }, dominant);
+                    pattern = patternOf(stencil);
+                }
+                if (!pattern) {
+                    return false;
+                }
+                if (pick(std::ranges::equal_range(edges, *pattern, {}, patternKey), i, x, y, borrowed)) {
+                    return true;
+                }
+                if (!natural) {
+                    return false;
+                }
+                // Then the sides without their corners, and for a one-wide strip or tip the sample never
+                // shows, the sides it does show, most first.
+                constexpr uint8_t sides = 0b0101'1010;
+                auto& differs = std::get<1>(*pattern);
+                const uint8_t shown = differs & sides;
+                const int most = std::popcount(shown) - (differs == shown);
+                for (int count = most; count > 0; --count) {
+                    for (uint8_t subset = shown; subset; subset = (subset - 1) & shown) {
+                        differs = subset;
+                        if (std::popcount(subset) == count
+                            && pick(std::ranges::equal_range(edges, *pattern, {}, patternKey), i, x, y, true)) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
             };
             for (uint32_t y = 1; y + 1 < height && !stacks.empty(); ++y) {
                 if (stop.stop_requested()) {
@@ -1967,11 +2038,8 @@ namespace rme::procedural {
                         || std::ranges::find(stencil, 0) != stencil.end()) {
                         continue;
                     }
-                    const auto pattern = patternOf(stencil);
-                    if (!pattern || !pick(std::ranges::equal_range(edges, *pattern, {}, patternKey), i, x, y)) {
-                        if (retainedBorder || strandedEdge) {
-                            resetStack(i);
-                        }
+                    if (!pickEdge(stencil, i, x, y) && (retainedBorder || strandedEdge)) {
+                        resetStack(i);
                     }
                 }
             }

@@ -913,6 +913,75 @@ namespace {
         require(double(seams) / (3.0 * region.width * region.height) <= 2 * sourceSeams + 1e-3, "patch seams left straight terrain edges");
     }
 
+    // A sea-framed island, as sand_jungle: a sand ring edged by a manual stack towards the grass core,
+    // and dirt clumps in the core kept a grass strip away from the sand. The zoned quilt joins them in
+    // neighbourhoods the sample never shows (dirt diagonal to sand, a sand corner beside a side, a
+    // one-wide strip). Every sand edge against grass must keep a stack.
+    void mixedEdges()
+    {
+        constexpr int side = 128;
+        Exemplar sample {
+            side,
+            side,
+            {{"grass", 100, true, uint8_t(StyleKind::Grass)},
+             {"sand", 101, true, uint8_t(StyleKind::Shore)},
+             {"dirt", 102, true, uint8_t(StyleKind::Dirt)},
+             {"water", 103, true, uint8_t(StyleKind::Water)}},
+            {{1}, {2}, {3}, {4}, {2, {300}, false, true}},
+            std::vector<uint16_t>(side * side, 4)
+        };
+        for (int y = 0; y < side; ++y) {
+            for (int x = 0; x < side; ++x) {
+                const double dx = x - side / 2, dy = y - side / 2, angle = std::atan2(dy, dx), distance = std::hypot(dx, dy);
+                if (distance < 48 + 4 * std::sin(3 * angle) + 3 * std::cos(5 * angle)) {
+                    sample.cells[size_t(y) * side + x] = distance < 28 + 5 * std::sin(4 * angle + 1) ? 1 : 2;
+                }
+            }
+        }
+        const auto at = [&](int x, int y) -> uint16_t& { return sample.cells[size_t(y) * side + x]; };
+        for (const auto [cx, cy] : {std::pair {48, 52}, {70, 44}, {80, 66}, {58, 80}, {44, 70}, {64, 62}}) {
+            bool clear = true;
+            for (int y = cy - 5; y <= cy + 5; ++y) {
+                for (int x = cx - 5; x <= cx + 5; ++x) {
+                    clear = clear && at(x, y) == 1;
+                }
+            }
+            for (int y = cy - 3; clear && y <= cy + 3; ++y) {
+                for (int x = cx - 3; x <= cx + 3; ++x) {
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= 10) {
+                        at(x, y) = 3;
+                    }
+                }
+            }
+        }
+        for (int y = 1; y + 1 < side; ++y) {
+            for (int x = 1; x + 1 < side; ++x) {
+                if (at(x, y) == 2 && (at(x - 1, y) == 1 || at(x + 1, y) == 1 || at(x, y - 1) == 1 || at(x, y + 1) == 1)) {
+                    at(x, y) = 5;
+                }
+            }
+        }
+        size_t edges = 0, bare = 0;
+        for (const auto seed : {17, 1729, 1730, 2026}) {
+            const GenerationRegion region {1000, 1000, 7, 256, 256};
+            require(buildExemplarGuide(sample, region, seed).zonesLand, "the island fixture is not zoned");
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            const auto w = region.width;
+            for (uint32_t y = 1; y + 1 < region.height; ++y) {
+                for (uint32_t x = 1; x + 1 < w; ++x) {
+                    const auto i = size_t(y) * w + x;
+                    if (grid.grounds[i] == 2
+                        && (grid.grounds[i - 1] == 1 || grid.grounds[i + 1] == 1 || grid.grounds[i - w] == 1 || grid.grounds[i + w] == 1)) {
+                        ++edges;
+                        bare += grid.labels[i] != 5;
+                    }
+                }
+            }
+        }
+        require(edges > 0, "no generated sand edges");
+        require(bare == 0, "sand left bare beside grass in an unseen neighbourhood");
+    }
+
     void lakeFragments()
     {
         const GenerationRegion region {1000, 1000, 7, 48, 40};
@@ -1035,6 +1104,7 @@ try {
     strandedRims();
     longChannels();
     edgedPatches();
+    mixedEdges();
     lakeFragments();
     groundBorders();
     repair();
