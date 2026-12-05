@@ -1841,6 +1841,27 @@ namespace rme::procedural {
             }
             std::ranges::sort(stacks);
             std::ranges::sort(edges);
+            // A stack the sample repeatedly shows at edges and never inside one ground (a mountain's rim
+            // rock) is no decor to keep where the quilt left its cell surrounded by that ground.
+            std::vector<uint8_t> edgeOnly(sample.labels.size() + 1);
+            {
+                std::vector<uint32_t> edgeCells(edgeOnly.size());
+                std::vector<uint8_t> inside(edgeOnly.size());
+                for (const auto i : occupied) {
+                    if (i % sw && i % sw + 1 < sw && i >= sw && i + sw < source.size()) {
+                        const auto stencil = neighbourhood(source, i, sw);
+                        if (std::ranges::all_of(stencil, [&](auto next) { return next == stencil[4]; })) {
+                            inside[sample.cells[i]] = 1;
+                        } else if (std::ranges::find(stencil, 0) == stencil.end()) {
+                            ++edgeCells[sample.cells[i]];
+                        }
+                    }
+                }
+                constexpr uint32_t repeated = 2;
+                for (size_t label = 1; label < edgeOnly.size(); ++label) {
+                    edgeOnly[label] = !inside[label] && edgeCells[label] >= repeated && sample.labels[label - 1].items.front();
+                }
+            }
             const auto stencilOf = [](const Stack& stack) -> const Stencil& { return std::get<0>(stack); };
             const auto patternKey = [](const Edge& edge) -> const Pattern& { return std::get<0>(edge); };
             // A tip the sample never shows and no stack can edge joins the ground around it.
@@ -1933,9 +1954,11 @@ namespace rme::procedural {
                     }
                     // A quilted stack, decor included, stays wherever its edge is unchanged.
                     const auto stencil = neighbourhood(result.grounds, i, width);
+                    const bool enclosed = std::ranges::all_of(stencil, [&](auto next) { return next == ground; });
+                    const bool strandedEdge = enclosed && edgeOnly[label];
                     const auto from = provenance[i] - 1;
                     if (provenance[i]
-                        && ((!retainedBorder && std::ranges::all_of(stencil, [&](auto next) { return next == ground; }))
+                        && ((!retainedBorder && enclosed && !strandedEdge)
                             || (from % sw && from % sw + 1 < sw && from >= sw && from + sw < source.size()
                                 && neighbourhood(source, from, sw) == stencil))) {
                         continue;
@@ -1946,7 +1969,7 @@ namespace rme::procedural {
                     }
                     const auto pattern = patternOf(stencil);
                     if (!pattern || !pick(std::ranges::equal_range(edges, *pattern, {}, patternKey), i, x, y)) {
-                        if (retainedBorder) {
+                        if (retainedBorder || strandedEdge) {
                             resetStack(i);
                         }
                     }

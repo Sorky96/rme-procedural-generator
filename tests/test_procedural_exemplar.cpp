@@ -687,6 +687,61 @@ namespace {
         }
     }
 
+    // A rim rock the sample stands only where a mountain meets a small plateau, as sand_jungle does.
+    // Where the plateau does not survive the quilt, the rock must not stay inside solid mountain.
+    void strandedRims()
+    {
+        constexpr uint32_t side = 96;
+        Exemplar sample {
+            side,
+            side,
+            {{"grass", 100, true, uint8_t(StyleKind::Grass)},
+             {"mountain", 101, true, uint8_t(StyleKind::Rock), false, true},
+             {"mountain top", 102, true, uint8_t(StyleKind::Rock)}},
+            {{1}, {2}, {3}, {1, {300}, false, true}, {2, {301}, true, false}},
+            std::vector<uint16_t>(side * side, 1)
+        };
+        for (uint32_t y = 20; y < 76; ++y) {
+            for (uint32_t x = 20; x < 76; ++x) {
+                const bool rim = x == 20 || y == 20 || x == 75 || y == 75;
+                sample.cells[y * side + x] = rim ? 4 : 2;
+            }
+        }
+        // Plateau pockets with the rim rock on the mountain cell east of each pocket row.
+        for (const auto [px, py] : {std::pair {30, 30}, {50, 34}, {36, 56}, {60, 60}}) {
+            for (uint32_t y = py; y < uint32_t(py) + 3; ++y) {
+                for (uint32_t x = px; x < uint32_t(px) + 4; ++x) {
+                    sample.cells[y * side + x] = 3;
+                }
+                sample.cells[y * side + px + 4] = 5;
+            }
+        }
+        const GenerationRegion region {1000, 1000, 7, 160, 160};
+        size_t stranded = 0, placed = 0;
+        for (const auto seed : {17, 77, 1729, 1730, 2026}) {
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            const auto width = region.width;
+            for (uint32_t y = 1; y + 1 < region.height; ++y) {
+                for (uint32_t x = 1; x + 1 < width; ++x) {
+                    const auto i = size_t(y) * width + x;
+                    if (grid.labels[i] != 5) {
+                        continue;
+                    }
+                    ++placed;
+                    bool enclosed = true;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            enclosed = enclosed && grid.grounds[size_t(int(y) + dy) * width + x + dx] == 2;
+                        }
+                    }
+                    stranded += enclosed;
+                }
+            }
+        }
+        require(placed > 0, "the rim rock was never placed");
+        require(stranded == 0, "a rim rock was left inside solid mountain");
+    }
+
     // Count straight runs of at least six cells along which ground a meets ground b.
     size_t straightSeams(std::span<const uint16_t> grounds, uint32_t width, uint32_t height, uint16_t a, uint16_t b)
     {
@@ -977,6 +1032,7 @@ try {
     seamStacks();
     rawGroundContext();
     massifs();
+    strandedRims();
     longChannels();
     edgedPatches();
     lakeFragments();
