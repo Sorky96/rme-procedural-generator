@@ -34,10 +34,11 @@ class Rect:
 
 
 class Assets:
-    def __init__(self, otb, items_xml=None, brushes_xml=None):
+    def __init__(self, otb, items_xml=None, brushes_xml=None, borders_xml=None):
         self.items = {item.server_id: item for item in OtbFile(otb).parse() if item.server_id}
         self.names = {}
         self.brushes = {}
+        self.borders = set()
         self.things = {}
         if items_xml:
             for item in ET.parse(items_xml).getroot().findall("item"):
@@ -52,6 +53,8 @@ class Assets:
                 if brush.get("type") == "ground" and brush.get("name"):
                     for item in brush.findall("item"):
                         self.brushes[int(item.attrib["id"])] = brush.attrib["name"]
+        if borders_xml:
+            self.borders = {int(item.attrib["item"]) for item in ET.parse(borders_xml).getroot().iter("borderitem")}
 
     def group(self, item_id):
         item = self.items.get(item_id)
@@ -95,6 +98,10 @@ class Assets:
 
     def ground_name(self, item_id):
         return self.brushes.get(item_id) or self.item_name(item_id)
+
+    def is_border(self, item_id):
+        thing = self.things.get(item_id)
+        return item_id in self.borders or bool(thing and thing.flags["isGroundBorder"])
 
 
 def floor_bounds(tiles):
@@ -280,6 +287,11 @@ def _footprints(tiles, grounds, region, assets, anchor_ids=None):
             yield item_id, (x, y), companions
 
 
+def _object_part(assets, anchor_id, companion_id):
+    """A piece of the anchor's object shares its name; borders and other objects are only neighbours."""
+    return not assets.is_border(companion_id) and assets.item_name(companion_id) == assets.item_name(anchor_id)
+
+
 def learn_footprints(tiles, grounds, region, assets, min_examples):
     common = {}
     support = Counter()
@@ -289,10 +301,14 @@ def learn_footprints(tiles, grounds, region, assets, min_examples):
             common[item_id].intersection_update(companions)
         else:
             common[item_id] = companions
+    parts = {
+        item_id: sorted(companion for companion in companions if _object_part(assets, item_id, companion[2]))
+        for item_id, companions in common.items()
+    }
     return {
-        item_id: {"source_examples": support[item_id], "required": sorted(companions)}
-        for item_id, companions in sorted(common.items())
-        if companions and support[item_id] >= min_examples
+        item_id: {"source_examples": support[item_id], "required": required}
+        for item_id, required in sorted(parts.items())
+        if required and support[item_id] >= min_examples
     }
 
 
@@ -508,6 +524,7 @@ def build_parser():
     parser.add_argument("--otb", type=Path, default=REPO / "data/1098/items.otb")
     parser.add_argument("--items-xml", type=Path, help="Defaults to items/items.xml next to the OTB if present")
     parser.add_argument("--brushes-xml", type=Path, help="Defaults to brushes/brushes.xml next to the OTB if present")
+    parser.add_argument("--borders-xml", type=Path, help="Defaults to borders/borders.xml next to the OTB if present")
     parser.add_argument("--force-version", help="Override DAT/SPR version detection, e.g. 10.98")
     parser.add_argument("--floor", type=int, choices=range(16), default=7)
     parser.add_argument("--generated-floor", type=int, choices=range(16), help="Defaults to --floor")
@@ -532,15 +549,17 @@ def build_parser():
 def compare(args):
     items_xml = args.items_xml or args.otb.parent / "items/items.xml"
     brushes_xml = args.brushes_xml or args.otb.parent / "brushes/brushes.xml"
+    borders_xml = args.borders_xml or args.otb.parent / "borders/borders.xml"
     paths = (args.source, args.generated)
     outputs = [args.out_dir / name for name in ("sheet.png", "metrics.json", "metrics.txt")]
-    inputs = [*paths, args.dat, args.spr, args.otb, items_xml, brushes_xml]
+    inputs = [*paths, args.dat, args.spr, args.otb, items_xml, brushes_xml, borders_xml]
     for path in outputs:
         if any(path.resolve() == source.resolve() or
                (path.exists() and source.exists() and path.samefile(source)) for source in inputs):
             raise ValueError("an output path would overwrite an input file")
     assets = Assets(args.otb, items_xml if args.items_xml or items_xml.is_file() else None,
-                    brushes_xml if args.brushes_xml or brushes_xml.is_file() else None)
+                    brushes_xml if args.brushes_xml or brushes_xml.is_file() else None,
+                    borders_xml if args.borders_xml or borders_xml.is_file() else None)
     floors = (args.floor, args.floor if args.generated_floor is None else args.generated_floor)
     maps = [read_floor(path, floor, assets.has_subtype) for path, floor in zip(paths, floors)]
     regions = [
