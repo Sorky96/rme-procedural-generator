@@ -516,6 +516,10 @@ namespace {
                 }
             }
             require(objects && bridges && borders, "geometry test emitted no objects, walkways or borders");
+            // The one valid sampled bridge can be reused at its source density, rounded up.
+            const auto occupied = std::ranges::count_if(sample.cells, [](uint16_t cell) { return cell != 0; });
+            const auto bridgeLimit = (grid.grounds.size() + occupied - 1) / occupied;
+            require(bridges <= bridgeLimit, "repeated walkway dominated the quilt");
         }
     }
 

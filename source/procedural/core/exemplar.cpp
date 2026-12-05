@@ -481,7 +481,11 @@ namespace rme::procedural {
                 }
             }
         }
-        std::map<uint32_t, std::vector<uint32_t>> landings;
+        struct WalkwayPlacement {
+            std::vector<uint32_t> landings;
+            uint32_t copies = 0;
+        };
+        std::map<uint32_t, WalkwayPlacement> walkways;
         std::vector<uint8_t> visited(source.size());
         std::vector<uint32_t> deck;
         for (const auto i : occupied) {
@@ -491,7 +495,7 @@ namespace rme::procedural {
             if (!walkway(i) || groupOf(i) != i + 1) {
                 continue;
             }
-            auto& shore = landings[i + 1];
+            auto& shore = walkways[i + 1].landings;
             uint32_t walkable = 0, start = i;
             for (auto member = i + 1; member; member = nextMember[member - 1]) {
                 if (passable(member - 1)) {
@@ -663,6 +667,8 @@ namespace rme::procedural {
         }
         const bool sealSeaFrame = classFill[waterClass] && hasSeaFrame;
         const bool sealSeaChannels = classFill[waterClass] && !guide.seaChannels.empty();
+        // Keep the guide's established patch selection for inland zones and reserved channels.
+        const bool refineQuilt = !guide.zonesLand && !sealSeaChannels;
         constexpr size_t fragmentLimit = 4;
         const auto neighbour = [](size_t i, int dx, int dy, uint32_t w, uint32_t h) -> std::optional<size_t> {
             const int x = int(i % w) + dx, y = int(i / w) + dy;
@@ -970,9 +976,13 @@ namespace rme::procedural {
                                     whole = includes(member - 1);
                                 }
                                 if (whole && walkway(i)) {
-                                    const auto landing = landings.find(group);
-                                    whole = landing != landings.end() && !landing->second.empty()
-                                        && std::ranges::all_of(landing->second, includes);
+                                    const auto deck = walkways.find(group);
+                                    whole = deck != walkways.end() && !deck->second.landings.empty()
+                                        && std::ranges::all_of(deck->second.landings, includes);
+                                    if (whole && refineQuilt && group == i + 1) {
+                                        // Keep an easy-to-fit deck from crowding out the other sampled shapes.
+                                        whole = uint64_t(deck->second.copies) * occupied.size() < examinedCells;
+                                    }
                                 }
                                 if (!whole) {
                                     // Reject the entire footprint when either cut removes a part or landing.
@@ -1040,28 +1050,32 @@ namespace rme::procedural {
                                     ? source[size_t(sy + ny) * sw + sx + nx]
                                     : 0;
                                 if (previous && previous != ground) {
-                                    // Look along both sides of the seam. A new edge can extend a
-                                    // straight run into the existing quilt, beyond this proposal.
+                                    const auto priorNeighbour = groundAt(int((from - 1) % sw) - dx, int((from - 1) / sw) - dy);
+                                    // An edge borrowed from either source can be straight or stepped.
+                                    // If both sources were interior here, the cut itself drew the edge.
                                     if (old != ground && !groupOf(src(x, y))) {
-                                        constexpr int straightRunLimit = 6;
-                                        int run = 1;
-                                        for (const int step : {-1, 1}) {
-                                            for (int k = step; run < straightRunLimit; k += step) {
-                                                const int tx = dx == 0 ? k : 0, ty = dy == 0 ? k : 0;
-                                                if (proposedGround(x + tx, y + ty) != ground
-                                                    || proposedGround(nx + tx, ny + ty) != previous) {
-                                                    break;
+                                        if (refineQuilt && water(ground) == water(previous)) {
+                                            score -= 18 * (expected == ground) + 18 * (priorNeighbour == previous);
+                                        } else {
+                                            constexpr int straightRunLimit = 6;
+                                            int run = 1;
+                                            for (const int step : {-1, 1}) {
+                                                for (int k = step; run < straightRunLimit; k += step) {
+                                                    const int tx = dx == 0 ? k : 0, ty = dy == 0 ? k : 0;
+                                                    if (proposedGround(x + tx, y + ty) != ground
+                                                        || proposedGround(nx + tx, ny + ty) != previous) {
+                                                        break;
+                                                    }
+                                                    ++run;
                                                 }
-                                                ++run;
                                             }
-                                        }
-                                        if (run == straightRunLimit) {
-                                            score -= 36;
+                                            if (run == straightRunLimit) {
+                                                score -= 36;
+                                            }
                                         }
                                     }
                                     // Check both the incoming patch and the existing quilt. Once a
                                     // cut strands a footprint on a scrap of water it cannot be cleaned up.
-                                    const auto priorNeighbour = groundAt(int((from - 1) % sw) - dx, int((from - 1) / sw) - dy);
                                     if ((water(ground) && (!expected || expected == ground)
                                          && enclosedFragment(proposedAtIndex, dest(x, y), ground, width, height, clipped))
                                         || (water(previous) && priorNeighbour == previous
@@ -1115,7 +1129,9 @@ namespace rme::procedural {
                         if (!best[y * windowSide + x] || groupOf(i) != i + 1 || !walkway(i)) {
                             continue;
                         }
-                        for (const auto shore : landings.at(uint32_t(i + 1))) {
+                        auto& deck = walkways.at(uint32_t(i + 1));
+                        ++deck.copies;
+                        for (const auto shore : deck.landings) {
                             result.atomic[dest(int(shore % sw) - bestSx, int(shore / sw) - bestSy)] = 1;
                         }
                     }
@@ -1854,6 +1870,17 @@ namespace rme::procedural {
                         if (const auto pattern = patternOf(stencil);
                             pattern && !std::ranges::equal_range(edges, *pattern, {}, patternKey).empty()) {
                             continue;
+                        }
+                        if (staggerPerimeter && !sealSeaChannels && !preserveContext[ground] && !preserveContext[around]) {
+                            // An unsupported tip is only evidence for replacing its ground
+                            // when the resulting natural edge occurs in the sample.
+                            auto replacement = stencil;
+                            replacement[4] = around;
+                            const auto pattern = patternOf(replacement);
+                            if (!std::ranges::binary_search(stacks, replacement, {}, stencilOf)
+                                && (!pattern || std::ranges::equal_range(edges, *pattern, {}, patternKey).empty())) {
+                                continue;
+                            }
                         }
                         bool fits = true;
                         for (unsigned direction = 0; direction < offsets.size() && fits; ++direction) {
