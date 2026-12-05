@@ -361,8 +361,8 @@ namespace rme::procedural {
         std::vector<uint8_t> pairs(stride <= 1024 ? 2 * stride * stride : 0);
         std::unordered_set<uint64_t> sparsePairs;
         std::vector<uint32_t> transitions(stride), retainedTransitions(stride);
-        // A ground edge is open in a direction when the sample shows it there next to
-        // another ground that the hole fill can place on its own.
+        // A ground edge can meet provisional fill when the sample shows it there next to
+        // a fillable ground and it does not depend on its sampled context.
         std::vector<uint8_t> openEdges(stride * offsets.size());
         const auto fillable = [&](size_t i) { return uint8_t(baseLabel[source[i]] && !sample.grounds[source[i] - 1].walkway); };
         for (const auto i : occupied) {
@@ -391,6 +391,9 @@ namespace rme::procedural {
             // defer to auto-borders unless the sample usually carries a manual stack.
             preserveContext[ground]
                 = !sample.grounds[ground - 1].brush || (transitions[ground] && 4 * retainedTransitions[ground] >= 3 * transitions[ground]);
+            if (preserveContext[ground]) {
+                std::ranges::fill(std::span(openEdges).subspan(ground * offsets.size(), offsets.size()), 0);
+            }
         }
         const auto groundAt = [&](int px, int py) {
             return px >= 0 && px < int(sw) && py >= 0 && py < int(sh) ? source[size_t(py) * sw + px] : uint16_t(0);
@@ -835,7 +838,7 @@ namespace rme::procedural {
                                     const auto outside = dest(nx, ny);
                                     const auto from = provenance[outside];
                                     // The hole fill can only adapt the initial fill to a loose cell
-                                    // whose edge it can continue. Footprints and closed edges stay strict.
+                                    // whose edge it can continue. Footprints and context-dependent edges stay strict.
                                     if (!from && !groupOf(i) && openEdges[source[i] * offsets.size() + direction]) {
                                         continue;
                                     }

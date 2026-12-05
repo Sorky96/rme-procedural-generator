@@ -95,10 +95,11 @@ namespace {
     {
         const GenerationRegion region {104, 312, 7, 128, 128};
         require(buildExemplarGuide(sample, region, 1729).classes.empty(), "narrow water channels enabled the guide");
-        // Captured from the parent branch for this fixture, region and seed.
-        require(gridHash(synthesizeExample(sample, region, 1729).value()) == 0xec8052ee0a794645ULL, "gated synthesis changed");
+        // This fixture includes raw planks whose sampled neighbours now constrain the cut.
+        constexpr uint64_t expectedHash = 0x310fb67d39184a3fULL;
+        require(gridHash(synthesizeExample(sample, region, 1729).value()) == expectedHash, "gated synthesis changed");
         require(
-            gridHash(synthesizeExample(sample, region, 1729, {}, {}, {}, true).value()) == 0xec8052ee0a794645ULL,
+            gridHash(synthesizeExample(sample, region, 1729, {}, {}, {}, true).value()) == expectedHash,
             "archipelago affected a gated sample"
         );
     }
@@ -557,6 +558,42 @@ namespace {
         }
     }
 
+    void rawGroundContext()
+    {
+        constexpr uint32_t side = 32;
+        Exemplar sample {
+            side,
+            side,
+            {{"plain", 100, true, 255}, {"item mountain", 102, false, 255}},
+            {{1}, {2}, {2, {300}}},
+            std::vector<uint16_t>(side * side, 1)
+        };
+        for (const auto [left, top] : {std::pair {2, 3}, {17, 5}, {10, 19}}) {
+            for (int dy = 0; dy < 10; ++dy) {
+                for (int dx = 0; dx < 10; ++dx) {
+                    const bool rim = dx == 0 || dy == 0 || dx == 9 || dy == 9;
+                    sample.cells[(top + dy) * side + left + dx] = rim ? 3 : 2;
+                }
+            }
+        }
+
+        const GenerationRegion region {1000, 1000, 7, 96, 96};
+        const auto grid = synthesizeExample(sample, region, 2026).value();
+        require(std::ranges::count(grid.labels, 2) > 0, "no bare mountain ground was placed");
+        for (uint32_t y = 1; y + 1 < region.height; ++y) {
+            for (uint32_t x = 1; x + 1 < region.width; ++x) {
+                const auto i = y * region.width + x;
+                if (grid.labels[i] == 2) {
+                    require(
+                        grid.grounds[i - 1] != 1 && grid.grounds[i + 1] != 1 && grid.grounds[i - region.width] != 1
+                            && grid.grounds[i + region.width] != 1,
+                        "bare mountain meets the provisional plain beyond its covered rim"
+                    );
+                }
+            }
+        }
+    }
+
     // A massif larger than the quilting window, as learning now records it: loose mountain cells
     // and a rim of manual border stacks, with no footprint group tying them together.
     void massifs()
@@ -812,6 +849,7 @@ try {
     synthesis(sample);
     geometry();
     seamStacks();
+    rawGroundContext();
     massifs();
     edgedPatches();
     lakeFragments();
