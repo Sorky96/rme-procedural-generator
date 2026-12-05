@@ -718,6 +718,83 @@ namespace {
         return seams;
     }
 
+    // Area-weighted bounding-box fill of the four-connected components of one ground.
+    double boxFill(std::span<const uint16_t> grounds, uint32_t width, uint32_t height, uint16_t ground)
+    {
+        std::vector<uint8_t> seen(grounds.size());
+        std::vector<size_t> members;
+        double area = 0, filled = 0;
+        for (size_t start = 0; start < grounds.size(); ++start) {
+            if (grounds[start] != ground || seen[start]) {
+                continue;
+            }
+            seen[start] = 1;
+            members.assign(1, start);
+            uint32_t left = width, top = height, right = 0, bottom = 0;
+            for (size_t head = 0; head < members.size(); ++head) {
+                const auto i = members[head];
+                const uint32_t x = uint32_t(i % width), y = uint32_t(i / width);
+                left = std::min(left, x), right = std::max(right, x), top = std::min(top, y), bottom = std::max(bottom, y);
+                for (const auto [next, inside] :
+                     {std::pair {i - 1, x > 0}, {i + 1, x + 1 < width}, {i - width, y > 0}, {i + width, y + 1 < height}}) {
+                    if (inside && !seen[next] && grounds[next] == ground) {
+                        seen[next] = 1;
+                        members.push_back(next);
+                    }
+                }
+            }
+            const double size = double(members.size());
+            area += size;
+            filled += size * size / (double(right - left + 1) * (bottom - top + 1));
+        }
+        return area ? filled / area : 0;
+    }
+
+    // Long, thin winding channels. Outside zoned islands the quilt must continue them across
+    // patch seams rather than truncating them into short, box-like pieces with flat ends.
+    void longChannels()
+    {
+        constexpr uint32_t side = 96;
+        Exemplar sample {
+            side,
+            side,
+            {{"grass", 100, true, uint8_t(StyleKind::Grass)}, {"mud", 101, true, uint8_t(StyleKind::Dirt)}},
+            {{1}, {2}},
+            std::vector<uint16_t>(side * side, 1)
+        };
+        // Nine channels drawn with a plus-shaped brush along seeded random walks.
+        uint32_t state = 12345;
+        const auto next = [&] { return state = state * 1103515245u + 12345u, (state >> 16) % 8; };
+        for (int channel = 0; channel < 9; ++channel) {
+            int x = 8 + int(next()) * 10, y = 4 + int(next()) * 4;
+            for (int step = 0; step < 34; ++step) {
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (x + dx >= 0 && y + dy >= 0 && x + dx < int(side) && y + dy < int(side) && std::abs(dx) + std::abs(dy) < 2) {
+                            sample.cells[size_t(y + dy) * side + x + dx] = 2;
+                        }
+                    }
+                }
+                const auto turn = next();
+                x += turn < 3 ? 1 : turn < 5 ? 0 : -1 + (channel & 1) * 2;
+                y += turn < 6 ? 1 : 0;
+            }
+        }
+        // The sample's channels fill 21% of their bounding boxes. Twelve-cell patches chopped
+        // them into pieces filling 34% on average over these seeds; twenty-cell patches give 30%.
+        const GenerationRegion region {1000, 1000, 7, 128, 128};
+        const auto sourceShare = double(std::ranges::count(sample.cells, 2)) / sample.cells.size();
+        constexpr std::array seeds {17, 77, 1729, 1730, 2026, 4242};
+        double fill = 0;
+        for (const auto seed : seeds) {
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            const auto share = double(std::ranges::count(grid.grounds, 2)) / grid.grounds.size();
+            require(share > sourceShare / 2, "the quilt dropped the channels");
+            fill += boxFill(grid.grounds, region.width, region.height, 2) / seeds.size();
+        }
+        require(fill < 0.32, "patch seams truncated long channels into box-like pieces");
+    }
+
     // Round patches whose every edge carries a learned stack, as hand-bordered sand does. Patch
     // boundaries must follow the terrain rather than the quilting window, and a generated edge
     // the sample never shows exactly still takes the stack an auto-border would pick for it.
@@ -900,6 +977,7 @@ try {
     seamStacks();
     rawGroundContext();
     massifs();
+    longChannels();
     edgedPatches();
     lakeFragments();
     groundBorders();

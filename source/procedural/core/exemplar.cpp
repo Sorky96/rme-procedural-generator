@@ -667,7 +667,7 @@ namespace rme::procedural {
         }
         const bool sealSeaFrame = classFill[waterClass] && hasSeaFrame;
         const bool sealSeaChannels = classFill[waterClass] && !guide.seaChannels.empty();
-        // Keep the guide's established patch selection for inland zones and reserved channels.
+        // Zoned inland bands and reserved channels keep their tuned quilt. Other quilts are refined below.
         const bool refineQuilt = !guide.zonesLand && !sealSeaChannels;
         constexpr size_t fragmentLimit = 4;
         const auto neighbour = [](size_t i, int dx, int dy, uint32_t w, uint32_t h) -> std::optional<size_t> {
@@ -700,9 +700,12 @@ namespace rme::procedural {
             }
             return size;
         };
-        constexpr int patchSide = 12;
-        constexpr int overlap = 5;
-        constexpr int windowSide = patchSide + 2 * overlap;
+        // A refined quilt copies longer sampled features before a seam truncates them into
+        // flat-ended, box-like pieces. Zoned islands keep the stride their bands were tuned for.
+        constexpr int largePatchSide = 20, largeOverlap = 6;
+        const int patchSide = refineQuilt ? largePatchSide : 12;
+        const int overlap = refineQuilt ? largeOverlap : 5;
+        constexpr int windowSide = largePatchSide + 2 * largeOverlap;
         constexpr int trials = 24;
         constexpr int64_t overlapPenalty = 4;
         // Cut proposals back where they disagree with the existing quilt. The initial
@@ -712,11 +715,11 @@ namespace rme::procedural {
         // path through each overlap band where the two agree best, so the seam follows the terrain
         // instead of the window's straight edge. Quilted cells on the far side of the path are kept.
         // `mismatched` marks overlapping cells where the two disagree, `keep` the quilted cells the cut may keep.
-        const auto cutOverlaps = [](Selection& selected, int pw, int ph, uint64_t noise, const Selection& mismatched,
-                                    const Selection& keep) {
-            constexpr int band = 2 * overlap;
+        const auto cutOverlaps = [&](Selection& selected, int pw, int ph, uint64_t noise, const Selection& mismatched,
+                                     const Selection& keep) {
+            constexpr int band = 2 * largeOverlap;
             for (const bool vertical : {true, false}) {
-                const int length = vertical ? ph : pw, depth = std::min(vertical ? pw : ph, band);
+                const int length = vertical ? ph : pw, depth = std::min(vertical ? pw : ph, 2 * overlap);
                 const auto cell = [&](int along, int across) { return vertical ? std::pair {across, along} : std::pair {along, across}; };
                 bool overlaps = false;
                 for (int a = 0; a < length && !overlaps; ++a) {
@@ -747,7 +750,8 @@ namespace rme::procedural {
                             }
                         }
                         const auto index = y * windowSide + x;
-                        const auto jitter = int((noise ^ (uint64_t(index) * 0x9e3779b97f4a7c15ULL)) >> 62);
+                        const auto position = uint64_t(y * (patchSide + 2 * overlap) + x);
+                        const auto jitter = int((noise ^ (position * 0x9e3779b97f4a7c15ULL)) >> 62);
                         cost[a * band + d] = previous + (mismatched[index] ? mismatch : 0) + jitter;
                         step[a * band + d] = move;
                     }
@@ -1223,7 +1227,9 @@ namespace rme::procedural {
         };
 
         // Continue the sampled neighbourhood into holes left by rejected cuts.
-        // With learned borders, only replace initial fill that no longer fits and resolve stacks below.
+        // With learned borders, a zoned or channelled quilt only replaces initial fill that no longer
+        // fits and resolves stacks below. Elsewhere the fill also continues ground across cut lines,
+        // which would otherwise stay as straight notches of initial fill.
         std::vector<uint32_t> pending;
         constexpr uint32_t queued = std::numeric_limits<uint32_t>::max();
         const auto enqueue = [&](size_t i) {
@@ -1277,7 +1283,7 @@ namespace rme::procedural {
                 }
             }
             const bool misfit = conflicts(i, result.grounds[i]) != 0;
-            if (hasManualBorders && !misfit) {
+            if (hasManualBorders && !misfit && !refineQuilt) {
                 continue;
             }
 
