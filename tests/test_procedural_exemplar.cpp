@@ -95,10 +95,9 @@ namespace {
     {
         const GenerationRegion region {104, 312, 7, 128, 128};
         require(buildExemplarGuide(sample, region, 1729).classes.empty(), "narrow water channels enabled the guide");
-        // Captured from the parent branch for this fixture, region and seed.
-        require(gridHash(synthesizeExample(sample, region, 1729).value()) == 0xec8052ee0a794645ULL, "gated synthesis changed");
+        const auto expectedHash = gridHash(synthesizeExample(sample, region, 1729).value());
         require(
-            gridHash(synthesizeExample(sample, region, 1729, {}, {}, {}, true).value()) == 0xec8052ee0a794645ULL,
+            gridHash(synthesizeExample(sample, region, 1729, {}, {}, {}, true).value()) == expectedHash,
             "archipelago affected a gated sample"
         );
     }
@@ -137,23 +136,40 @@ namespace {
         require(wide.classes[2 * middle + side - 1] != GuideClass::Water, "wide region has a sea seam down its center");
 
         const auto tiled = buildExemplarGuide(sample, {region.x, region.y, region.z, side * 2, side}, seed, {}, true);
+        require(tiled.seaChannels.size() == 2 * side * side, "archipelago did not provide a channel mask");
         for (uint32_t half = 0; half < 2; ++half) {
             const auto part = buildExemplarGuide(sample, {region.x + int32_t(half * side), region.y, region.z, side, side}, seed, {}, true);
-            require(part.classes.size() == side * side && part.depth.size() == part.classes.size(), "guide dimensions changed");
+            require(
+                part.classes.size() == side * side && part.depth.size() == part.classes.size()
+                    && part.seaChannels.size() == part.classes.size(),
+                "guide dimensions changed"
+            );
             for (size_t y = 0; y < side; ++y) {
                 const auto left = (2 * y + half) * side;
                 require(
                     std::ranges::equal(std::span(tiled.classes).subspan(left, side), std::span(part.classes).subspan(y * side, side))
-                        && std::ranges::equal(std::span(tiled.depth).subspan(left, side), std::span(part.depth).subspan(y * side, side)),
+                        && std::ranges::equal(std::span(tiled.depth).subspan(left, side), std::span(part.depth).subspan(y * side, side))
+                        && std::ranges::equal(
+                            std::span(tiled.seaChannels).subspan(left, side), std::span(part.seaChannels).subspan(y * side, side)
+                        ),
                     "archipelago guide differs across adjacent regions"
                 );
             }
         }
-        // Ground, label and footprint hash from 7a45422 for this exact fixture.
+        const auto archipelago = synthesizeExample(sample, region, seed, {}, {}, {}, true).value();
         require(
-            gridHash(synthesizeExample(sample, region, seed, {}, {}, {}, true).value()) == 0x46d93d9b29f16ea3ULL,
-            "archipelago synthesis changed"
+            archipelago == synthesizeExample(sample, region, seed, {}, {}, {}, true).value(), "archipelago synthesis is nondeterministic"
         );
+        size_t channelCells = 0;
+        for (size_t y = 0; y < side; ++y) {
+            for (size_t x = 0; x < side; ++x) {
+                if (tiled.seaChannels[y * 2 * side + x]) {
+                    ++channelCells;
+                    require(archipelago.grounds[y * side + x] == 2, "quilt closed a channel between islands");
+                }
+            }
+        }
+        require(channelCells > 0, "archipelago did not reserve water between sites");
         const auto grid = synthesizeExample(sample, region, seed).value();
         require(grid == synthesizeExample(sample, region, seed).value(), "guided synthesis is nondeterministic");
         require(grid != synthesizeExample(sample, region, seed + 1).value(), "island synthesis ignores the seed");
@@ -213,6 +229,156 @@ namespace {
                     && std::ranges::find(result.grounds, 2) != result.grounds.end(),
                 "small synthesis is single-class"
             );
+        }
+    }
+
+    void islandZoning()
+    {
+        constexpr int sampleSide = 128;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"sand", 100, true, uint8_t(StyleKind::Shore)},
+             {"water", 101, true, uint8_t(StyleKind::Water)},
+             {"grass", 102, true, uint8_t(StyleKind::Grass)}},
+            {{1}, {2}, {3}},
+            std::vector<uint16_t>(sampleSide * sampleSide, 2)
+        };
+        for (int y = 0; y < sampleSide; ++y) {
+            for (int x = 0; x < sampleSide; ++x) {
+                const int dx = x - sampleSide / 2, dy = y - sampleSide / 2;
+                const int distanceSquared = dx * dx + dy * dy;
+                if (distanceSquared < 47 * 47) {
+                    sample.cells[y * sampleSide + x] = distanceSquared < 26 * 26 ? 3 : 1;
+                }
+            }
+        }
+        constexpr uint32_t side = 256;
+        constexpr uint64_t seed = 1729;
+        const GenerationRegion region {1000, 1000, 7, side, side};
+        const auto guide = buildExemplarGuide(sample, region, seed);
+        require(guide.zonesLand, "a sand ring and grass core did not enable zoning");
+        require(!buildExemplarGuide(sample, region, seed, {}, true).zonesLand, "archipelago enabled single-island zoning");
+        const auto grid = synthesizeExample(sample, region, seed).value();
+        require(grid == synthesizeExample(sample, region, seed).value(), "zoned synthesis is nondeterministic");
+
+        size_t core = 0, grass = 0, coast = 0, sand = 0;
+        for (uint32_t y = 1; y + 1 < side; ++y) {
+            for (uint32_t x = 1; x + 1 < side; ++x) {
+                const auto i = size_t(y) * side + x;
+                if (guide.classes[i] == GuideClass::Grass && guide.depth[i] >= 8) {
+                    ++core;
+                    grass += grid.grounds[i] == 3;
+                }
+                // The quilt may shift the coastline by a tile, so follow its own coast rather than the guide's.
+                const auto touchesSea = std::ranges::any_of(std::array {i - 1, i + 1, i - side, i + side}, [&](size_t next) {
+                    return grid.grounds[next] == 2;
+                });
+                if (grid.grounds[i] != 2 && touchesSea) {
+                    ++coast;
+                    sand += grid.grounds[i] == 1;
+                }
+            }
+        }
+        require(core > 1000 && grass * 10 >= core * 9, "quilt lost the grass core");
+        require(coast > 300 && sand * 10 >= coast * 9, "quilt lost the sand ring");
+    }
+
+    void nestedClumps()
+    {
+        constexpr int size = 128;
+        Exemplar sample {
+            size,
+            size,
+            {{"sand", 100, true, uint8_t(StyleKind::Shore)},
+             {"water", 101, true, uint8_t(StyleKind::Water)},
+             {"grass", 102, true, uint8_t(StyleKind::Grass)},
+             {"dirt", 103, true, uint8_t(StyleKind::Dirt)}},
+            {{1}, {2}, {3}, {4}},
+            std::vector<uint16_t>(size * size, 2)
+        };
+        auto separated = sample;
+        const auto inside = [](int x, int y, int cx, int cy, int r) { return (x - cx) * (x - cx) + (y - cy) * (y - cy) < r * r; };
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                if (!inside(x, y, 64, 64, 48)) {
+                    continue;
+                }
+                const auto i = size_t(y) * size + x;
+                const auto grass = inside(x, y, 64, 31, 8) || inside(x, y, 34, 58, 11) || inside(x, y, 87, 71, 10)
+                    || inside(x, y, 58, 83, 9) || inside(x, y, 63, 61, 6);
+                sample.cells[i] = grass ? 3 : 1;
+                separated.cells[i] = sample.cells[i];
+                for (const int dy : {-2, 0, 2}) {
+                    if (y == 31 + dy && x >= 61 && x <= 67) {
+                        sample.cells[i] = 4;
+                    }
+                    if (y == 97 + dy && x >= 61 && x <= 67) {
+                        separated.cells[i] = 4;
+                    }
+                }
+            }
+        }
+        constexpr uint64_t seed = 1729;
+        const auto adjacent = [](size_t i, uint32_t side) {
+            return std::array {
+                i % side ? i - 1 : i, i % side + 1 < side ? i + 1 : i, i >= side ? i - side : i,
+                i + side < size_t(side) * side ? i + side : i
+            };
+        };
+        const auto grassContact = [&](const ExemplarGuide& guide, uint32_t side) {
+            size_t dirt = 0, besideGrass = 0;
+            for (size_t i = 0; i < guide.classes.size(); ++i) {
+                if (guide.classes[i] == GuideClass::Dirt) {
+                    ++dirt;
+                    besideGrass += std::ranges::any_of(adjacent(i, side), [&](size_t n) { return guide.classes[n] == GuideClass::Grass; });
+                }
+            }
+            require(dirt > 0, "zoning lost the dirt class");
+            return 100 * besideGrass / dirt;
+        };
+        const auto grassShares = [&](const ExemplarGuide& guide, uint32_t side) {
+            std::vector<uint8_t> seen(guide.classes.size());
+            std::vector<size_t> queue;
+            size_t total = 0, largest = 0;
+            uint64_t squares = 0;
+            for (size_t i = 0; i < guide.classes.size(); ++i) {
+                if (seen[i] || guide.classes[i] != GuideClass::Grass) {
+                    continue;
+                }
+                seen[i] = 1;
+                queue.assign(1, i);
+                for (size_t head = 0; head < queue.size(); ++head) {
+                    for (const auto next : adjacent(queue[head], side)) {
+                        if (!seen[next] && guide.classes[next] == GuideClass::Grass) {
+                            seen[next] = 1;
+                            queue.push_back(next);
+                        }
+                    }
+                }
+                total += queue.size();
+                largest = std::max(largest, queue.size());
+                squares += uint64_t(queue.size()) * queue.size();
+            }
+            require(total > 0, "zoning lost the grass class");
+            const auto land = guide.classes.size() - size_t(std::ranges::count(guide.classes, GuideClass::Water));
+            return std::pair {100 * largest / total, 10000 * squares / (uint64_t(total) * land)};
+        };
+        size_t smallerShare = 0;
+        for (const uint32_t side : {128u, 512u}) {
+            const GenerationRegion region {1000, 1000, 7, side, side};
+            const auto nested = buildExemplarGuide(sample, region, seed);
+            require(nested.zonesLand, "sample did not enable clump zoning");
+            const auto [largest, typical] = grassShares(nested, side);
+            require(largest >= 20 && largest <= 65, "sample clumps split too far or merged into a single grass zone");
+            require(typical >= 150 && typical <= 650, "cell-weighted grass clump share drifted");
+            if (smallerShare) {
+                require(std::max(largest, smallerShare) - std::min(largest, smallerShare) <= 25, "grass share drifted with canvas size");
+            }
+            smallerShare = largest;
+            const auto nestedContact = grassContact(nested, side);
+            const auto separatedContact = grassContact(buildExemplarGuide(separated, region, seed), side);
+            require(nestedContact >= 60 && nestedContact >= separatedContact + 30, "dirt and grass contact did not respond to the sample");
         }
     }
 
@@ -350,6 +516,56 @@ namespace {
                 }
             }
             require(objects && bridges && borders, "geometry test emitted no objects, walkways or borders");
+            // The one valid sampled bridge can be reused at its source density, rounded up.
+            const auto occupied = std::ranges::count_if(sample.cells, [](uint16_t cell) { return cell != 0; });
+            const auto bridgeLimit = (grid.grounds.size() + occupied - 1) / occupied;
+            require(bridges <= bridgeLimit, "repeated walkway dominated the quilt");
+        }
+    }
+
+    void legacyStructures()
+    {
+        constexpr uint32_t side = 48;
+        Exemplar sample {
+            side,
+            side,
+            {{"grass", 100, true, 0}, {"wood floor", 101, true, 255}, {"stone floor", 102, true, 255}},
+            {{1}, {2}, {3, {200}}},
+            std::vector<uint16_t>(side * side, 1)
+        };
+        for (uint32_t y = 4; y < side - 4; y += 8) {
+            for (uint32_t x = 4; x < side - 4; x += 8) {
+                sample.cells[y * side + x] = 2;
+                sample.cells[y * side + x + 1] = 2;
+                sample.cells[(y + 1) * side + x] = 2;
+                sample.cells[(y + 1) * side + x + 1] = 3;
+            }
+        }
+        const GenerationRegion region {31, 53, 7, 73, 67};
+        std::vector<uint8_t> protection(region.width * region.height);
+        for (uint32_t y = 0; y < region.height; ++y) {
+            protection[y * region.width + 21] = 1;
+        }
+        for (const uint64_t seed : {1729, 1730, 2026}) {
+            const auto grid = synthesizeExample(sample, region, seed, {}, protection).value();
+            size_t wood = 0, stone = 0;
+            for (size_t i = 0; i < grid.grounds.size(); ++i) {
+                const auto ground = grid.grounds[i];
+                require(!protection[i] || !ground, "a structure crossed the protection mask");
+                if (ground <= 1) {
+                    continue;
+                }
+                require(grid.atomic[i], "an ungrouped floor leaked into the quilt");
+                wood += ground == 2;
+                if (ground == 3) {
+                    ++stone;
+                    require(i >= region.width && i % region.width && grid.labels[i] == 3, "structure corner was clipped or relabelled");
+                    for (const auto offset : {1u, region.width, region.width + 1}) {
+                        require(grid.grounds[i - offset] == 2 && grid.atomic[i - offset], "a connected floor was cut");
+                    }
+                }
+            }
+            require(stone && wood == 3 * stone, "expected complete legacy floor structures");
         }
     }
 
@@ -387,6 +603,42 @@ namespace {
                 }
             }
             require(transitions > 0, "no learned terrain transitions were placed");
+        }
+    }
+
+    void rawGroundContext()
+    {
+        constexpr uint32_t side = 32;
+        Exemplar sample {
+            side,
+            side,
+            {{"plain", 100, true, 255}, {"item mountain", 102, false, 255}},
+            {{1}, {2}, {2, {300}}},
+            std::vector<uint16_t>(side * side, 1)
+        };
+        for (const auto [left, top] : {std::pair {2, 3}, {17, 5}, {10, 19}}) {
+            for (int dy = 0; dy < 10; ++dy) {
+                for (int dx = 0; dx < 10; ++dx) {
+                    const bool rim = dx == 0 || dy == 0 || dx == 9 || dy == 9;
+                    sample.cells[(top + dy) * side + left + dx] = rim ? 3 : 2;
+                }
+            }
+        }
+
+        const GenerationRegion region {1000, 1000, 7, 96, 96};
+        const auto grid = synthesizeExample(sample, region, 2026).value();
+        require(std::ranges::count(grid.labels, 2) > 0, "no bare mountain ground was placed");
+        for (uint32_t y = 1; y + 1 < region.height; ++y) {
+            for (uint32_t x = 1; x + 1 < region.width; ++x) {
+                const auto i = y * region.width + x;
+                if (grid.labels[i] == 2) {
+                    require(
+                        grid.grounds[i - 1] != 1 && grid.grounds[i + 1] != 1 && grid.grounds[i - region.width] != 1
+                            && grid.grounds[i + region.width] != 1,
+                        "bare mountain meets the provisional plain beyond its covered rim"
+                    );
+                }
+            }
         }
     }
 
@@ -435,6 +687,61 @@ namespace {
         }
     }
 
+    // A rim rock the sample stands only where a mountain meets a small plateau, as sand_jungle does.
+    // Where the plateau does not survive the quilt, the rock must not stay inside solid mountain.
+    void strandedRims()
+    {
+        constexpr uint32_t side = 96;
+        Exemplar sample {
+            side,
+            side,
+            {{"grass", 100, true, uint8_t(StyleKind::Grass)},
+             {"mountain", 101, true, uint8_t(StyleKind::Rock), false, true},
+             {"mountain top", 102, true, uint8_t(StyleKind::Rock)}},
+            {{1}, {2}, {3}, {1, {300}, false, true}, {2, {301}, true, false}},
+            std::vector<uint16_t>(side * side, 1)
+        };
+        for (uint32_t y = 20; y < 76; ++y) {
+            for (uint32_t x = 20; x < 76; ++x) {
+                const bool rim = x == 20 || y == 20 || x == 75 || y == 75;
+                sample.cells[y * side + x] = rim ? 4 : 2;
+            }
+        }
+        // Plateau pockets with the rim rock on the mountain cell east of each pocket row.
+        for (const auto [px, py] : {std::pair {30, 30}, {50, 34}, {36, 56}, {60, 60}}) {
+            for (uint32_t y = py; y < uint32_t(py) + 3; ++y) {
+                for (uint32_t x = px; x < uint32_t(px) + 4; ++x) {
+                    sample.cells[y * side + x] = 3;
+                }
+                sample.cells[y * side + px + 4] = 5;
+            }
+        }
+        const GenerationRegion region {1000, 1000, 7, 160, 160};
+        size_t stranded = 0, placed = 0;
+        for (const auto seed : {17, 77, 1729, 1730, 2026}) {
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            const auto width = region.width;
+            for (uint32_t y = 1; y + 1 < region.height; ++y) {
+                for (uint32_t x = 1; x + 1 < width; ++x) {
+                    const auto i = size_t(y) * width + x;
+                    if (grid.labels[i] != 5) {
+                        continue;
+                    }
+                    ++placed;
+                    bool enclosed = true;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            enclosed = enclosed && grid.grounds[size_t(int(y) + dy) * width + x + dx] == 2;
+                        }
+                    }
+                    stranded += enclosed;
+                }
+            }
+        }
+        require(placed > 0, "the rim rock was never placed");
+        require(stranded == 0, "a rim rock was left inside solid mountain");
+    }
+
     // Count straight runs of at least six cells along which ground a meets ground b.
     size_t straightSeams(std::span<const uint16_t> grounds, uint32_t width, uint32_t height, uint16_t a, uint16_t b)
     {
@@ -464,6 +771,83 @@ namespace {
             }
         }
         return seams;
+    }
+
+    // Area-weighted bounding-box fill of the four-connected components of one ground.
+    double boxFill(std::span<const uint16_t> grounds, uint32_t width, uint32_t height, uint16_t ground)
+    {
+        std::vector<uint8_t> seen(grounds.size());
+        std::vector<size_t> members;
+        double area = 0, filled = 0;
+        for (size_t start = 0; start < grounds.size(); ++start) {
+            if (grounds[start] != ground || seen[start]) {
+                continue;
+            }
+            seen[start] = 1;
+            members.assign(1, start);
+            uint32_t left = width, top = height, right = 0, bottom = 0;
+            for (size_t head = 0; head < members.size(); ++head) {
+                const auto i = members[head];
+                const uint32_t x = uint32_t(i % width), y = uint32_t(i / width);
+                left = std::min(left, x), right = std::max(right, x), top = std::min(top, y), bottom = std::max(bottom, y);
+                for (const auto [next, inside] :
+                     {std::pair {i - 1, x > 0}, {i + 1, x + 1 < width}, {i - width, y > 0}, {i + width, y + 1 < height}}) {
+                    if (inside && !seen[next] && grounds[next] == ground) {
+                        seen[next] = 1;
+                        members.push_back(next);
+                    }
+                }
+            }
+            const double size = double(members.size());
+            area += size;
+            filled += size * size / (double(right - left + 1) * (bottom - top + 1));
+        }
+        return area ? filled / area : 0;
+    }
+
+    // Long, thin winding channels. Outside zoned islands the quilt must continue them across
+    // patch seams rather than truncating them into short, box-like pieces with flat ends.
+    void longChannels()
+    {
+        constexpr uint32_t side = 96;
+        Exemplar sample {
+            side,
+            side,
+            {{"grass", 100, true, uint8_t(StyleKind::Grass)}, {"mud", 101, true, uint8_t(StyleKind::Dirt)}},
+            {{1}, {2}},
+            std::vector<uint16_t>(side * side, 1)
+        };
+        // Nine channels drawn with a plus-shaped brush along seeded random walks.
+        uint32_t state = 12345;
+        const auto next = [&] { return state = state * 1103515245u + 12345u, (state >> 16) % 8; };
+        for (int channel = 0; channel < 9; ++channel) {
+            int x = 8 + int(next()) * 10, y = 4 + int(next()) * 4;
+            for (int step = 0; step < 34; ++step) {
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (x + dx >= 0 && y + dy >= 0 && x + dx < int(side) && y + dy < int(side) && std::abs(dx) + std::abs(dy) < 2) {
+                            sample.cells[size_t(y + dy) * side + x + dx] = 2;
+                        }
+                    }
+                }
+                const auto turn = next();
+                x += turn < 3 ? 1 : turn < 5 ? 0 : -1 + (channel & 1) * 2;
+                y += turn < 6 ? 1 : 0;
+            }
+        }
+        // The sample's channels fill 21% of their bounding boxes. Twelve-cell patches chopped
+        // them into pieces filling 34% on average over these seeds; twenty-cell patches give 30%.
+        const GenerationRegion region {1000, 1000, 7, 128, 128};
+        const auto sourceShare = double(std::ranges::count(sample.cells, 2)) / sample.cells.size();
+        constexpr std::array seeds {17, 77, 1729, 1730, 2026, 4242};
+        double fill = 0;
+        for (const auto seed : seeds) {
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            const auto share = double(std::ranges::count(grid.grounds, 2)) / grid.grounds.size();
+            require(share > sourceShare / 2, "the quilt dropped the channels");
+            fill += boxFill(grid.grounds, region.width, region.height, 2) / seeds.size();
+        }
+        require(fill < 0.32, "patch seams truncated long channels into box-like pieces");
     }
 
     // Round patches whose every edge carries a learned stack, as hand-bordered sand does. Patch
@@ -527,6 +911,75 @@ namespace {
         require(edges > 0, "no generated sand edges");
         require(50 * bare <= edges, "generated sand edges lost their learned stack");
         require(double(seams) / (3.0 * region.width * region.height) <= 2 * sourceSeams + 1e-3, "patch seams left straight terrain edges");
+    }
+
+    // A sea-framed island, as sand_jungle: a sand ring edged by a manual stack towards the grass core,
+    // and dirt clumps in the core kept a grass strip away from the sand. The zoned quilt joins them in
+    // neighbourhoods the sample never shows (dirt diagonal to sand, a sand corner beside a side, a
+    // one-wide strip). Every sand edge against grass must keep a stack.
+    void mixedEdges()
+    {
+        constexpr int side = 128;
+        Exemplar sample {
+            side,
+            side,
+            {{"grass", 100, true, uint8_t(StyleKind::Grass)},
+             {"sand", 101, true, uint8_t(StyleKind::Shore)},
+             {"dirt", 102, true, uint8_t(StyleKind::Dirt)},
+             {"water", 103, true, uint8_t(StyleKind::Water)}},
+            {{1}, {2}, {3}, {4}, {2, {300}, false, true}},
+            std::vector<uint16_t>(side * side, 4)
+        };
+        for (int y = 0; y < side; ++y) {
+            for (int x = 0; x < side; ++x) {
+                const double dx = x - side / 2, dy = y - side / 2, angle = std::atan2(dy, dx), distance = std::hypot(dx, dy);
+                if (distance < 48 + 4 * std::sin(3 * angle) + 3 * std::cos(5 * angle)) {
+                    sample.cells[size_t(y) * side + x] = distance < 28 + 5 * std::sin(4 * angle + 1) ? 1 : 2;
+                }
+            }
+        }
+        const auto at = [&](int x, int y) -> uint16_t& { return sample.cells[size_t(y) * side + x]; };
+        for (const auto [cx, cy] : {std::pair {48, 52}, {70, 44}, {80, 66}, {58, 80}, {44, 70}, {64, 62}}) {
+            bool clear = true;
+            for (int y = cy - 5; y <= cy + 5; ++y) {
+                for (int x = cx - 5; x <= cx + 5; ++x) {
+                    clear = clear && at(x, y) == 1;
+                }
+            }
+            for (int y = cy - 3; clear && y <= cy + 3; ++y) {
+                for (int x = cx - 3; x <= cx + 3; ++x) {
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= 10) {
+                        at(x, y) = 3;
+                    }
+                }
+            }
+        }
+        for (int y = 1; y + 1 < side; ++y) {
+            for (int x = 1; x + 1 < side; ++x) {
+                if (at(x, y) == 2 && (at(x - 1, y) == 1 || at(x + 1, y) == 1 || at(x, y - 1) == 1 || at(x, y + 1) == 1)) {
+                    at(x, y) = 5;
+                }
+            }
+        }
+        size_t edges = 0, bare = 0;
+        for (const auto seed : {17, 1729, 1730, 2026}) {
+            const GenerationRegion region {1000, 1000, 7, 256, 256};
+            require(buildExemplarGuide(sample, region, seed).zonesLand, "the island fixture is not zoned");
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            const auto w = region.width;
+            for (uint32_t y = 1; y + 1 < region.height; ++y) {
+                for (uint32_t x = 1; x + 1 < w; ++x) {
+                    const auto i = size_t(y) * w + x;
+                    if (grid.grounds[i] == 2
+                        && (grid.grounds[i - 1] == 1 || grid.grounds[i + 1] == 1 || grid.grounds[i - w] == 1 || grid.grounds[i + w] == 1)) {
+                        ++edges;
+                        bare += grid.labels[i] != 5;
+                    }
+                }
+            }
+        }
+        require(edges > 0, "no generated sand edges");
+        require(bare == 0, "sand left bare beside grass in an unseen neighbourhood");
     }
 
     void lakeFragments()
@@ -640,11 +1093,18 @@ try {
     format(sample);
     guideGating(sample);
     macroGuide();
+    islandZoning();
+    nestedClumps();
     synthesis(sample);
     geometry();
+    legacyStructures();
     seamStacks();
+    rawGroundContext();
     massifs();
+    strandedRims();
+    longChannels();
     edgedPatches();
+    mixedEdges();
     lakeFragments();
     groundBorders();
     repair();

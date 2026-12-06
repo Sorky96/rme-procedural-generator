@@ -35,6 +35,8 @@ def fixture(version=3):
 class FixtureAssets:
     def __init__(self):
         self.things = {}
+        self.names = {}
+        self.borders = set()
         self.add_thing(253, [6, 6, 1, 2, 6, 6, 6, 6], pattern_x=2, pattern_y=2, frames=2)
         self.add_thing(510, [3, 4, 7, 8], width=2, height=2)
         self.add_thing(520, [5], offset=16)
@@ -51,7 +53,10 @@ class FixtureAssets:
         return "ground" if item_id == 253 else None
 
     def item_name(self, item_id):
-        return str(item_id)
+        return self.names.get(item_id, str(item_id))
+
+    def is_border(self, item_id):
+        return item_id in self.borders
 
     def ground_name(self, item_id):
         return "earth" if item_id == 253 else "sand"
@@ -122,6 +127,7 @@ class MapCompareTests(unittest.TestCase):
     def test_learns_missing_companion_and_counts_straight_boundary(self):
         assets = FixtureAssets()
         assets.add_thing(510, [3, 4], width=2)
+        assets.names.update({510: "ship", 520: "ship"})
         region = Rect(0, 0, 2, 3)
         grounds = {(x, y): (253 if x == 0 else 254) for y in range(3) for x in range(2)}
         source = {
@@ -141,6 +147,23 @@ class MapCompareTests(unittest.TestCase):
         self.assertEqual(report["straight_seams"]["long_edges"], 2)
         self.assertEqual(report["straight_seams"]["score"], 1)
         self.assertEqual(report["distinct_item_count"], 4)
+
+    def test_footprint_ignores_borders_and_other_objects_beside_a_large_sprite(self):
+        # A tall rim rock always stands below a border piece of the same name, and a wide
+        # heap always beside a stone: neither neighbour is a piece of the anchor's object.
+        assets = FixtureAssets()
+        assets.add_thing(510, [3, 4], height=2)
+        assets.add_thing(511, [3, 4, 7, 8], width=2, height=2)
+        assets.names.update({510: "mountain", 520: "mountain", 511: "heap of sand", 521: "stone"})
+        assets.borders.add(520)
+        grounds = {(x, y): 253 for y in range(4) for x in range(4)}
+        source = {point: (MapItem(253),) for point in grounds}
+        for x in (0, 2):
+            source[x, 0] += (MapItem(520),)
+            source[x, 1] += (MapItem(510),)
+            source[x, 2] += (MapItem(521),)
+            source[x + 1, 3] += (MapItem(511),)
+        self.assertEqual(learn_footprints(source, grounds, Rect(0, 0, 4, 4), assets, 2), {})
 
 
 if __name__ == "__main__":

@@ -38,6 +38,15 @@ struct SampleCounts {
     // Per auto-border item: boundary tiles where the sample shows it, and where the ground brushes would draw it but the
     // sample does not.
     std::map<uint16_t, std::pair<uint32_t, uint32_t>> autoBorders;
+    // Auto-border pieces the sample shows but leaves out of their exemplar stack, because the border pass draws them
+    // again: the cell, the stack slot they would take and the item. A piece the output leaves bare is put back.
+    struct ShownBorder {
+        uint32_t cell = 0;
+        uint8_t slot = 0;
+        uint16_t id = 0;
+        bool blocking = false;
+    };
+    std::vector<ShownBorder> shownBorders;
 };
 // GUI-thread read only. One row (at most 512 cells) per call; never holds tile/brush pointers.
 // A tile holding a tree, bush or stone doodad gets the matching decor trait (classifyDoodadBrush); a tile with a

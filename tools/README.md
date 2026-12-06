@@ -36,10 +36,14 @@ python tools/map_compare.py sample.otbm generated.otbm --dat C:/Users/Sorky/Down
   Edges beside void or outside the measurement bounds are excluded.
 - A footprint rule requires the same companion item at the same offset inside
   a large sprite's up-left rectangle at every observed source anchor of that
-  ID. Anchors clipped by the measurement bounds are excluded. The default
-  minimum is two source examples. The report lists rules, checked anchors and
-  missing-piece examples. These are source-based indicators, so consistent
-  neighboring decor can also trigger a rule.
+  ID. Only pieces of the same object count as companions: items with the
+  anchor's name that are not borders (the DAT ground-border flag or an item of
+  `borders/borders.xml` next to the OTB, or `--borders-xml`). A mountain rim
+  rock beside a rim border piece, or a sand heap beside a stone, is therefore
+  not a footprint. Anchors clipped by the measurement bounds are excluded. The
+  default minimum is two source examples. The report lists rules, checked
+  anchors and missing-piece examples. These are source-based indicators, so a
+  consistent same-named neighbour can still trigger a rule.
 
 The renderer uses DAT/SPR sprites, serialized tile stacks, position patterns,
 displacement, elevation, and frame zero. It approximates the editor's
