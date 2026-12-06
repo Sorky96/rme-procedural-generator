@@ -65,6 +65,7 @@ Open **Map → Generate terrain…**. The tables give the initial dialog values 
 | Control | Default | Range and effect |
 |---|---|---|
 | `terrain-profile`, `terrain-profile-details` | Built-in (manual settings), summary | Select a compatible local surface profile or built-in tuning. The read-only details show profile information and availability. Selecting a profile can reset related controls. |
+| `terrain-archipelago`, `exemplarArchipelago` | Off | Available in Natural surface with an exemplar selected. For samples surrounded by sea, the default is one island per generation region. Enable this to repeat sample-sized islands. |
 | `terrain-learn` | Ready when a compatible map is open | Opens **Learn from open map** to read surface samples and save a local profile or add reference data to a copy index. |
 | `terrain-copy-index-choice`, `terrain-copy-index` | None, empty | Pick a local index or **Other file...** and enter its path. Natural surface checks similarity only with a valid index. |
 | `terrain-candidate-count` | 4 | 1–16 Natural surface variants. Classic always generates one. |
