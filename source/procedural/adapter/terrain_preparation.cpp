@@ -259,7 +259,7 @@ std::expected<PreparationPreflight, PreparationError> preflight(
             + exemplar.grounds.size() * (sizeof(ExemplarGround) + 320) + exemplar.groups.size() * sizeof(uint32_t);
         const uint64_t planBytes = sizeof(GroundPlan) + cells * 5 + exemplarBytes;
         const uint64_t semanticBytes = exampleWorkingBytes(exemplar, region) + copyWorkingBytes(exemplar.cells.size())
-            + copyWorkingBytes(cells) + exemplarBytes + cells * (config.surface.repairReach ? 100 : 12);
+            + copyWorkingBytes(cells) + exemplarBytes + sizeof(ExemplarBorderShapes) + cells * (config.surface.repairReach ? 100 : 12);
         if (!reserve(planBytes) || !reserve(semanticBytes)) {
             return fail(PreparationInputError::MemoryLimit);
         }
@@ -566,12 +566,38 @@ TerrainPreparationSteps runPreparation(
                     std::optional<CandidateMetrics> metrics;
                 };
                 using Result = std::expected<ExampleStage, ExampleError>;
+                ExemplarBorderShapes borderShapes;
+                borderShapes.fill(ExemplarBorderShape::Item);
+                constexpr std::array alignments {ExemplarBorderShape::OtherBorder, ExemplarBorderShape::North,
+                                                 ExemplarBorderShape::East,        ExemplarBorderShape::South,
+                                                 ExemplarBorderShape::West,        ExemplarBorderShape::OtherBorder,
+                                                 ExemplarBorderShape::OtherBorder, ExemplarBorderShape::OtherBorder,
+                                                 ExemplarBorderShape::OtherBorder, ExemplarBorderShape::NorthWest,
+                                                 ExemplarBorderShape::NorthEast,   ExemplarBorderShape::SouthEast,
+                                                 ExemplarBorderShape::SouthWest};
+                static_assert(alignments.size() == SOUTHWEST_DIAGONAL + 1);
+                for (const auto& label : profile.exemplar->labels) {
+                    for (const auto id : label.items) {
+                        if (!id) {
+                            break;
+                        }
+                        const auto definition = g_item_definitions.get(id);
+                        if (!definition.hasFlag(ItemFlag::IsBorder)) {
+                            continue;
+                        }
+                        const auto alignment = size_t(definition.attribute(ItemAttributeKey::BorderAlignment));
+                        borderShapes[id] = alignment < alignments.size() && !definition.hasFlag(ItemFlag::Unpassable)
+                                && !definition.hasFlag(ItemFlag::IsOptionalBorder) && !definition.isGroundTile()
+                            ? alignments[alignment]
+                            : ExemplarBorderShape::OtherBorder;
+                    }
+                }
                 auto work = [exemplar = *profile.exemplar, region = config.region, seed = config.seed, mask = input.mask,
                              archipelago = config.exemplarArchipelago, protection = std::move(keepClear), index = budget.copyIndex,
-                             measure = budget.measureCandidate](std::stop_token token) -> Result {
+                             measure = budget.measureCandidate, borderShapes = std::move(borderShapes)](std::stop_token token) -> Result {
                     for (uint64_t attempt = 0; attempt < 3; ++attempt) {
                         auto grid = synthesizeExample(
-                            exemplar, region, seed + attempt * 0x9e3779b97f4a7c15ULL, mask, protection, token, archipelago
+                            exemplar, region, seed + attempt * 0x9e3779b97f4a7c15ULL, mask, protection, token, archipelago, &borderShapes
                         );
                         if (!grid) {
                             return std::unexpected(grid.error());

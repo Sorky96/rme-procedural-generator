@@ -322,7 +322,7 @@ namespace rme::procedural {
 
     std::expected<ExampleGrid, ExampleError> synthesizeExample(
         const Exemplar& sample, const GenerationRegion& region, uint64_t seed, std::span<const uint8_t> mask,
-        std::span<const uint8_t> protection, std::stop_token stop, bool archipelago
+        std::span<const uint8_t> protection, std::stop_token stop, bool archipelago, const ExemplarBorderShapes* borderShapes
     )
     try {
         const uint64_t count = uint64_t(region.width) * region.height;
@@ -2488,6 +2488,161 @@ namespace rme::procedural {
                     }
                 }
             }
+            if (borderShapes) {
+                constexpr std::array<uint8_t, 8> coverage {1, 2, 4, 8, 3, 6, 12, 9};
+                struct Piece {
+                    uint16_t id = 0;
+                    uint32_t votes = 0;
+                };
+                struct Contact {
+                    std::array<Piece, coverage.size()> pieces {};
+                    std::array<uint32_t, offsets.size()> shown {}, total {};
+                };
+                // Raw ground variants keep their own IDs for placement but share learned borders.
+                std::vector<uint16_t> borderGround(sample.grounds.size() + 1);
+                {
+                    std::map<std::tuple<std::string_view, uint8_t, bool, bool>, uint16_t> rawGrounds;
+                    for (size_t g = 1; g < borderGround.size(); ++g) {
+                        const auto& ground = sample.grounds[g - 1];
+                        borderGround[g] = uint16_t(g);
+                        if (!ground.brush && !ground.name.empty() && ground.name != "item ") {
+                            borderGround[g]
+                                = rawGrounds.try_emplace({ground.name, ground.naturalClass, ground.walkway, ground.blocking}, uint16_t(g))
+                                      .first->second;
+                        }
+                    }
+                }
+                std::map<std::pair<uint16_t, uint16_t>, Contact> contacts;
+                const auto eligible = [&](uint16_t ground) {
+                    const auto kind = sample.grounds[ground - 1].naturalClass;
+                    return kind != 255 && kind != uint8_t(StyleKind::Rock);
+                };
+                // Learn ownership from two-ground stencils so a sprite from a third ground cannot vote for this edge.
+                for (const auto i : occupied) {
+                    if (stop.stop_requested()) {
+                        return std::unexpected(ExampleError::Cancelled);
+                    }
+                    const auto ground = borderGround[source[i]];
+                    if (!eligible(ground) || i % sw == 0 || i % sw + 1 == sw || i < sw || i + sw >= source.size()) {
+                        continue;
+                    }
+                    auto stencil = neighbourhood(source, i, sw);
+                    std::ranges::transform(stencil, stencil.begin(), [&](auto id) { return borderGround[id]; });
+                    const auto pattern = patternOf(stencil);
+                    if (!pattern || std::ranges::find(stencil, 0) != stencil.end()) {
+                        continue;
+                    }
+                    const auto other = std::get<2>(*pattern);
+                    if (!eligible(other)) {
+                        continue;
+                    }
+                    constexpr std::array positions {5, 7, 3, 1};
+                    uint8_t sides = 0;
+                    for (size_t side = 0; side < offsets.size(); ++side) {
+                        sides |= (stencil[positions[side]] == other) << side;
+                    }
+                    if (!sides) {
+                        continue;
+                    }
+                    auto& contact = contacts[{ground, other}];
+                    uint8_t shown = 0;
+                    for (const auto id : sample.labels[sample.cells[i] - 1].items) {
+                        if (!id) {
+                            break;
+                        }
+                        const auto shape = size_t((*borderShapes)[id]);
+                        if (shape >= coverage.size() || (coverage[shape] & sides) != coverage[shape]) {
+                            continue;
+                        }
+                        shown |= coverage[shape];
+                        // Keep the dominant variant of each orientation without a histogram per ground pair.
+                        auto& piece = contact.pieces[shape];
+                        if (!piece.votes) {
+                            piece.id = id;
+                        }
+                        if (piece.id == id) {
+                            ++piece.votes;
+                        } else {
+                            --piece.votes;
+                        }
+                    }
+                    for (size_t side = 0; side < offsets.size(); ++side) {
+                        contact.total[side] += (sides >> side) & 1;
+                        contact.shown[side] += (shown >> side) & 1;
+                    }
+                }
+                for (uint32_t y = 0; y < height; ++y) {
+                    if (stop.stop_requested()) {
+                        return std::unexpected(ExampleError::Cancelled);
+                    }
+                    for (uint32_t x = 0; x < width; ++x) {
+                        const auto i = y * width + x;
+                        const auto ground = borderGround[result.grounds[i]];
+                        const auto label = result.labels[i];
+                        if (!ground || !label || !eligible(ground)) {
+                            continue;
+                        }
+                        const auto& items = sample.labels[label - 1].items;
+                        const auto itemsEnd = std::ranges::find(items, 0);
+                        if (std::ranges::none_of(items.begin(), itemsEnd, [&](auto id) {
+                                return (*borderShapes)[id] == ExemplarBorderShape::Item;
+                            })) {
+                            continue;
+                        }
+                        std::array<uint16_t, offsets.size()> neighbours {};
+                        for (size_t side = 0; side < offsets.size(); ++side) {
+                            const auto [dx, dy] = offsets[side];
+                            if (const auto next = neighbour(i, dx, dy, width, height)) {
+                                neighbours[side] = borderGround[result.grounds[*next]];
+                            }
+                        }
+                        for (size_t side = 0; side < offsets.size(); ++side) {
+                            const auto other = neighbours[side];
+                            if (!other || other == ground) {
+                                continue;
+                            }
+                            const auto found = contacts.find({ground, other});
+                            if (found == contacts.end()) {
+                                continue;
+                            }
+                            const auto& contact = found->second;
+                            // An occasional hand-placed border is not evidence that every edge needs one.
+                            if (contact.shown[side] < 3 || 5 * contact.shown[side] < 4 * contact.total[side]) {
+                                continue;
+                            }
+                            uint8_t sides = 0;
+                            for (size_t next = 0; next < offsets.size(); ++next) {
+                                sides |= (neighbours[next] == other) << next;
+                            }
+                            const auto extra = additions.find(i);
+                            uint16_t missing = 0;
+                            for (size_t shape = 0; shape < coverage.size(); ++shape) {
+                                const auto id = contact.pieces[shape].id;
+                                if (!id || !(coverage[shape] & (1u << side)) || (coverage[shape] & sides) != coverage[shape]) {
+                                    continue;
+                                }
+                                if (std::ranges::contains(items, id)
+                                    || (extra != additions.end() && std::ranges::contains(extra->second, id))) {
+                                    missing = 0;
+                                    break;
+                                }
+                                // Prefer the side piece when the sample also shows a diagonal covering this side.
+                                if (!missing) {
+                                    missing = id;
+                                }
+                            }
+                            if (missing) {
+                                auto pieces = extra == additions.end() ? ExemplarStack {} : extra->second;
+                                const auto end = std::ranges::find(pieces, 0);
+                                if (size_t(itemsEnd - items.begin()) + size_t(end - pieces.begin()) < exemplarStackSize) {
+                                    *end = missing;
+                                    additions[i] = pieces;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             result.borderAdditions.assign(additions.begin(), additions.end());
         } else {
             placeBuildings();
@@ -2542,7 +2697,8 @@ namespace rme::procedural {
         const auto adjacency = grounds <= 1024 ? 2 * grounds * grounds : 128 * sample.cells.size();
         const bool borders = std::ranges::any_of(sample.labels, &ExemplarLabel::manualBorder);
         // Include the sparse border map while its entries are copied into the output grid.
-        const auto borderBytes = borders ? 40 * sample.cells.size() + 112 * cells : 0;
+        const auto contacts = std::min(4 * uint64_t(sample.cells.size()), grounds * (grounds - 1));
+        const auto borderBytes = borders ? 40 * sample.cells.size() + 112 * cells + 144 * contacts + 96 * grounds : 0;
         return 72 * cells + 64 * sample.cells.size() + adjacency + borderBytes + 65536 + exemplarGuideWorkingBytes(sample, region);
     }
 } // namespace rme::procedural

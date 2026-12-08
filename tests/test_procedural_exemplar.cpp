@@ -1240,6 +1240,57 @@ namespace {
         require(hasSampledCombination || composedObjects > 0, "no border composed with an unbordered stone");
     }
 
+    void decoratedEdgeDirection()
+    {
+        constexpr int sampleSide = 128;
+        constexpr uint16_t sand = 1, grass = 2, water = 3, edged = 4, decoratedEdge = 5, east = 300, corner = 301, plant = 400;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"sand", 100, true, uint8_t(StyleKind::Shore)},
+             {"grass", 101, true, uint8_t(StyleKind::Grass)},
+             {"water", 102, true, uint8_t(StyleKind::Water)}},
+            {{sand}, {grass}, {water}, {sand, {east}, false, true}, {sand, {corner, plant}, false, true}},
+            std::vector<uint16_t>(sampleSide * sampleSide, water)
+        };
+        for (int y = 0; y < sampleSide; ++y) {
+            for (int x = 0; x < sampleSide; ++x) {
+                const double dx = x - sampleSide / 2, dy = y - sampleSide / 2, angle = std::atan2(dy, dx);
+                const double distance = std::hypot(dx, dy);
+                if (distance < 48 + 4 * std::sin(3 * angle)) {
+                    sample.cells[y * sampleSide + x] = distance < 28 + 5 * std::sin(4 * angle + 1) ? grass : sand;
+                }
+            }
+        }
+        for (int y = 1; y + 1 < sampleSide; ++y) {
+            for (int x = 1; x + 1 < sampleSide; ++x) {
+                const auto cell = y * sampleSide + x;
+                if (sample.cells[cell] == sand && sample.cells[cell + 1] == grass) {
+                    sample.cells[cell] = y % 8 == 3 ? decoratedEdge : edged;
+                }
+            }
+        }
+        ExemplarBorderShapes shapes;
+        shapes.fill(ExemplarBorderShape::Item);
+        shapes[east] = ExemplarBorderShape::East;
+        shapes[corner] = ExemplarBorderShape::OtherBorder;
+        constexpr uint32_t side = 256;
+        const auto grid = synthesizeExample(sample, {1000, 1000, 7, side, side}, 1729, {}, {}, {}, false, &shapes).value();
+        size_t decorated = 0;
+        for (const auto& [cell, items] : grid.borderAdditions) {
+            if (grid.labels[cell] == decoratedEdge && cell % side + 1 < side && grid.grounds[cell + 1] == grass) {
+                require(!grid.atomic[cell] && items == ExemplarStack {east}, "wrong border added under a plant");
+                ++decorated;
+            }
+        }
+        size_t expected = 0;
+        for (uint32_t cell = 0; cell < grid.labels.size(); ++cell) {
+            expected += grid.labels[cell] == decoratedEdge && cell % side + 1 < side && grid.grounds[cell + 1] == grass;
+        }
+        require(expected > 0, "fixture generated no decorated sand edge");
+        require(decorated == expected, "a corner sprite hid the missing east border under a plant");
+    }
+
     void buildingEdges()
     {
         constexpr int sampleSide = 64;
@@ -1412,6 +1463,7 @@ try {
     mixedEdges();
     objectEdges(true);
     objectEdges(false);
+    decoratedEdgeDirection();
     buildingEdges();
     lakeFragments();
     groundBorders();
