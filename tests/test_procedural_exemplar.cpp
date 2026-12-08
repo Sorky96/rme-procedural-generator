@@ -569,6 +569,102 @@ namespace {
         }
     }
 
+    void recoverUnlearnedBuildings()
+    {
+        constexpr uint32_t side = 64, houseWidth = 6, houseHeight = 5, house = 18 * side + 16, oversizedWidth = 40;
+        constexpr size_t minimumCopies = 4;
+        Exemplar sample {
+            side,
+            side,
+            {{"grass", 100, true, 0},
+             {"small floor", 101, true, 255},
+             {"large floor", 102, true, 255},
+             {"oversized floor", 103, true, 255}},
+            {{1}, {2}, {3}, {4}, {3, {200}}, {1, {201}, true}, {4, {202}}, {2, {203}}},
+            std::vector<uint16_t>(side * side, 1),
+            std::vector<uint32_t>(side * side)
+        };
+        for (const auto i : {4 * side + 4, 4 * side + 5, 5 * side + 4, 5 * side + 5}) {
+            sample.cells[i] = 2;
+            sample.groups[i] = 4 * side + 5;
+        }
+        sample.cells[4 * side + 4] = 8;
+        for (uint32_t y = 0; y < houseHeight; ++y) {
+            for (uint32_t x = 0; x < houseWidth; ++x) {
+                sample.cells[house + y * side + x] = 3;
+            }
+        }
+        sample.cells[house] = 5;
+        for (uint32_t x = 0; x < houseWidth; ++x) {
+            sample.cells[house - side + x] = 6;
+        }
+        // A learned fragment of the wall touches the ungrouped floor and wall cells.
+        sample.groups[house - side] = sample.groups[house - side + 1] = house - side + 1;
+        for (uint32_t x = 4; x < 4 + oversizedWidth; ++x) {
+            sample.cells[45 * side + x] = 4;
+        }
+        sample.cells[45 * side + 4] = 7;
+
+        const GenerationRegion region {31, 53, 7, 192, 160};
+        std::vector<uint8_t> protection(region.width * region.height);
+        for (uint32_t y = 0; y < region.height; ++y) {
+            protection[y * region.width + 62] = 1;
+        }
+        for (const uint64_t seed : {1729, 1730, 2026}) {
+            const auto grid = synthesizeExample(sample, region, seed, {}, protection).value();
+            size_t small = 0, smallFloors = 0, floors = 0, houses = 0, walls = 0, oversized = 0, oversizedFloors = 0;
+            for (size_t i = 0; i < grid.grounds.size(); ++i) {
+                require(!protection[i] || !grid.grounds[i], "a building crossed protected land");
+                smallFloors += grid.grounds[i] == 2;
+                floors += grid.grounds[i] == 3;
+                oversizedFloors += grid.grounds[i] == 4;
+                walls += grid.labels[i] == 6;
+                if (grid.grounds[i] > 1 || grid.labels[i] == 6) {
+                    require(grid.atomic[i], "a floor or wall was quilted independently");
+                }
+                if (grid.labels[i] == 8) {
+                    ++small;
+                    require(
+                        i % region.width + 1 < region.width && i / region.width + 1 < region.height, "a learned house crossed the edge"
+                    );
+                    for (const auto offset : {1u, region.width, region.width + 1}) {
+                        require(grid.labels[i + offset] == 2, "a learned house lost part of its floor");
+                    }
+                }
+                if (grid.labels[i] == 7) {
+                    ++oversized;
+                    require(i % region.width + oversizedWidth <= region.width, "an oversized building crossed the region edge");
+                    for (uint32_t x = 1; x < oversizedWidth; ++x) {
+                        require(grid.labels[i + x] == 4, "an oversized building lost part of its floor");
+                    }
+                }
+                if (grid.labels[i] != 5) {
+                    continue;
+                }
+                ++houses;
+                require(
+                    i >= region.width && i % region.width + houseWidth <= region.width && i / region.width + houseHeight <= region.height,
+                    "a building crossed the region edge"
+                );
+                for (uint32_t x = 0; x < houseWidth; ++x) {
+                    require(grid.labels[i - region.width + x] == 6, "a building lost part of its wall");
+                    for (uint32_t y = 0; y < houseHeight; ++y) {
+                        require(grid.grounds[i + y * region.width + x] == 3, "a building lost part of its floor");
+                    }
+                }
+            }
+            require(small >= minimumCopies && smallFloors == small * 4, "expected complete copies of the learned building");
+            require(
+                houses >= minimumCopies && floors == houses * houseWidth * houseHeight && walls == houses * houseWidth,
+                "expected complete copies of the recovered building"
+            );
+            require(
+                oversized >= minimumCopies && oversizedFloors == oversized * oversizedWidth,
+                "expected complete copies of a building wider than the quilt window"
+            );
+        }
+    }
+
     void seamStacks()
     {
         Exemplar sample {
@@ -1098,6 +1194,7 @@ try {
     synthesis(sample);
     geometry();
     legacyStructures();
+    recoverUnlearnedBuildings();
     seamStacks();
     rawGroundContext();
     massifs();

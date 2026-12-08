@@ -1786,6 +1786,264 @@ namespace rme::procedural {
                 }
             }
         }
+        std::vector<uint8_t> buildingOnlyLabel;
+        const auto placeBuildings = [&] {
+            // Keep the original quilt and its coast repair intact. Replace the loose
+            // building material only after they have finished shaping the terrain.
+            const auto canGroupWithFloor = [&](uint16_t id) {
+                const auto& ground = sample.grounds[id - 1];
+                return !ground.walkway && ground.naturalClass != uint8_t(StyleKind::Rock)
+                    && ground.naturalClass != uint8_t(StyleKind::Water) && !ground.name.ends_with("drawbridge")
+                    && !ground.name.ends_with("mountain") && !ground.name.starts_with("mountain ");
+            };
+            const auto builtFloor = [&](uint16_t id) { return id && sample.grounds[id - 1].naturalClass == 255 && canGroupWithFloor(id); };
+            const auto ungroupedFloor = [&](size_t i) { return !learnedGroup(i) && builtFloor(source[i]); };
+            if (sample.groups.empty() || !std::ranges::any_of(occupied, ungroupedFloor)) {
+                return;
+            }
+            const auto underlayGround = [&](uint16_t ground) {
+                return ground && canGroupWithFloor(ground) && !builtFloor(ground) && !sample.grounds[ground - 1].blocking;
+            };
+            uint16_t fallback = 0;
+            for (size_t ground = 1; ground < stride; ++ground) {
+                if (underlayGround(uint16_t(ground)) && sourceCounts[ground] > sourceCounts[fallback]) {
+                    fallback = uint16_t(ground);
+                }
+            }
+            if (!fallback) {
+                return;
+            }
+
+            // Recover the missing floor and its wall stacks, joining any learned
+            // fragments that meet the recovered footprint.
+            auto buildingGroups = sample.groups;
+            std::vector<uint8_t> excludedGroup(source.size() + 1);
+            for (const auto i : occupied) {
+                if (learnedGroup(i) && !canGroupWithFloor(source[i])) {
+                    excludedGroup[learnedGroup(i)] = 1;
+                }
+            }
+            {
+                const auto root = [&](uint32_t i) {
+                    while (buildingGroups[i - 1] != i) {
+                        i = buildingGroups[i - 1] = buildingGroups[buildingGroups[i - 1] - 1];
+                    }
+                    return i;
+                };
+                const auto forAdjacent = [&](uint32_t i, const auto& visit) {
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const int x = int(i % sw) + dx, y = int(i / sw) + dy;
+                            if ((dx || dy) && x >= 0 && x < int(sw) && y >= 0 && y < int(sh)) {
+                                const auto next = uint32_t(y) * sw + x;
+                                if (source[next]) {
+                                    visit(next);
+                                }
+                            }
+                        }
+                    }
+                };
+                for (const auto i : occupied) {
+                    if (ungroupedFloor(i)) {
+                        buildingGroups[i] = i + 1;
+                        // Walls can sit on natural ground. Include one ring of blocking
+                        // stacks so neighboring terrain never extends the footprint.
+                        forAdjacent(i, [&](uint32_t next) {
+                            if (!buildingGroups[next] && sample.labels[sample.cells[next] - 1].blocking
+                                && canGroupWithFloor(source[next])) {
+                                buildingGroups[next] = next + 1;
+                            }
+                        });
+                    }
+                }
+                for (const auto i : occupied) {
+                    if (buildingGroups[i] && !learnedGroup(i)) {
+                        forAdjacent(i, [&](uint32_t next) {
+                            if (!buildingGroups[next] || !canGroupWithFloor(source[next]) || excludedGroup[learnedGroup(next)]) {
+                                return;
+                            }
+                            const auto a = root(i + 1), b = root(next + 1);
+                            buildingGroups[std::max(a, b) - 1] = std::min(a, b);
+                        });
+                    }
+                }
+                for (const auto i : occupied) {
+                    if (buildingGroups[i]) {
+                        buildingGroups[i] = root(i + 1);
+                    }
+                }
+            }
+            struct Building {
+                std::vector<std::pair<uint32_t, uint32_t>> cells;
+                uint32_t left, top, right = 0, bottom = 0;
+                size_t floor = 0;
+                std::array<uint32_t, zoneCount> surroundings {};
+            };
+            std::vector<uint32_t> indices(source.size());
+            std::vector<Building> buildings;
+            for (const auto i : occupied) {
+                if (builtFloor(source[i]) && !excludedGroup[learnedGroup(i)]) {
+                    auto& index = indices[buildingGroups[i] - 1];
+                    if (!index) {
+                        buildings.push_back(Building {{}, sw, sh});
+                        index = uint32_t(buildings.size());
+                    }
+                    ++buildings[index - 1].floor;
+                }
+            }
+            // The repair pass can still use labels sampled elsewhere in the terrain.
+            buildingOnlyLabel.resize(sample.labels.size() + 1, 1);
+            for (const auto i : occupied) {
+                if (!buildingGroups[i] || !indices[buildingGroups[i] - 1]) {
+                    buildingGroups[i] = 0;
+                    buildingOnlyLabel[sample.cells[i]] = 0;
+                    continue;
+                }
+                auto& b = buildings[indices[buildingGroups[i] - 1] - 1];
+                b.cells.emplace_back(i, 0);
+                b.left = std::min(b.left, i % sw);
+                b.right = std::max(b.right, i % sw);
+                b.top = std::min(b.top, i / sw);
+                b.bottom = std::max(b.bottom, i / sw);
+                for (const auto [dx, dy] : offsets) {
+                    const int x = int(i % sw) + dx, y = int(i / sw) + dy;
+                    if (x >= 0 && x < int(sw) && y >= 0 && y < int(sh)) {
+                        const auto j = uint32_t(y) * sw + x;
+                        if (source[j] && !buildingGroups[j] && canGroupWithFloor(source[j]) && !builtFloor(source[j])) {
+                            ++b.surroundings[classIndex(exemplarZoneClass(sample.grounds[source[j] - 1].naturalClass))];
+                        }
+                    }
+                }
+            }
+
+            // Restore terrain under the quilted floors and wall pieces. Seed from
+            // the guide and the adjoining dry terrain, then extend through the holes.
+            std::vector<uint8_t> cleared(count);
+            std::vector<uint32_t> holes, fill;
+            for (size_t i = 0; i < count; ++i) {
+                if (i % 4096 == 0 && stop.stop_requested()) {
+                    return;
+                }
+                const bool buildingPiece = provenance[i] && buildingGroups[provenance[i] - 1];
+                const bool looseFloor = !result.atomic[i] && builtFloor(result.grounds[i]);
+                if (result.grounds[i] && !water(result.grounds[i]) && (buildingPiece || looseFloor)) {
+                    cleared[i] = 1;
+                    result.grounds[i] = 0;
+                    result.atomic[i] = 0;
+                    resetStack(i);
+                    holes.push_back(uint32_t(i));
+                }
+            }
+            for (const auto i : holes) {
+                uint16_t ground = guide.zonesLand ? classFill[classIndex(guide.classes[i])] : 0;
+                if (!underlayGround(ground)) {
+                    ground = 0;
+                }
+                for (const auto [dx, dy] : offsets) {
+                    const auto next = neighbour(i, dx, dy, width, height);
+                    if (!ground && next && !cleared[*next] && underlayGround(result.grounds[*next])) {
+                        const auto candidate = result.grounds[*next];
+                        ground = candidate;
+                    }
+                }
+                if (ground) {
+                    result.grounds[i] = ground;
+                    fill.push_back(i);
+                }
+            }
+            for (size_t head = 0; head < fill.size(); ++head) {
+                const auto i = fill[head];
+                for (const auto [dx, dy] : offsets) {
+                    const auto next = neighbour(i, dx, dy, width, height);
+                    if (next && cleared[*next] && !result.grounds[*next]) {
+                        result.grounds[*next] = result.grounds[i];
+                        fill.push_back(uint32_t(*next));
+                    }
+                }
+            }
+            for (const auto i : holes) {
+                if (!result.grounds[i]) {
+                    result.grounds[i] = fallback;
+                }
+                resetStack(i);
+            }
+
+            std::vector<uint8_t> available(count);
+            uint64_t writableCells = 0;
+            std::array<int32_t, zoneCount> zoneSurplus {};
+            for (size_t i = 0; i < count; ++i) {
+                writableCells += writable(i);
+                const auto ground = result.grounds[i];
+                available[i] = ground && writable(i) && !result.atomic[i] && canGroupWithFloor(ground)
+                    && !sample.grounds[ground - 1].blocking && (!guided || guide.classes[i] != GuideClass::Water);
+                if (guide.zonesLand && ground) {
+                    ++zoneSurplus[classIndex(groundClass[ground])];
+                    --zoneSurplus[classIndex(guide.classes[i])];
+                }
+            }
+            // Large footprints have fewer fitting positions. Give them first choice
+            // and leave a tile of clearance between sampled buildings.
+            const auto attemptsPerCopy = std::clamp<size_t>(sample.cells.size() / (4 * buildings.size()), 24, 512);
+            std::ranges::stable_sort(buildings, std::greater {}, &Building::floor);
+            for (auto& b : buildings) {
+                const auto bw = b.right - b.left + 1, bh = b.bottom - b.top + 1;
+                if (bw + 2 > width || bh + 2 > height) {
+                    continue;
+                }
+                for (auto& [i, offset] : b.cells) {
+                    offset = (i / sw - b.top) * width + i % sw - b.left;
+                }
+                const auto preferred = GuideClass(std::ranges::max_element(b.surroundings) - b.surroundings.begin());
+                auto stream = at(seed ^ 0x34e1cb7260f5a8d9ULL, x0 + b.left, y0 + b.top, z);
+                const auto copies = (writableCells + stream % sample.cells.size()) / sample.cells.size();
+                for (uint64_t copy = 0; copy < copies && !stop.stop_requested(); ++copy) {
+                    size_t best = 0;
+                    int bestScore = -1;
+                    for (size_t attempt = 0; attempt < attemptsPerCopy; ++attempt) {
+                        stream = mix(stream + 0x9e3779b97f4a7c15ULL);
+                        const auto x = 1 + uint32_t(stream) % (width - bw - 1);
+                        const auto y = 1 + uint32_t(stream >> 32) % (height - bh - 1);
+                        const auto origin = size_t(y) * width + x;
+                        int score = 0;
+                        for (const auto [i, offset] : b.cells) {
+                            const auto j = origin + offset;
+                            if (!available[j]) {
+                                score = -1;
+                                break;
+                            }
+                            score += 2 * cleared[j];
+                            if (guide.zonesLand) {
+                                const auto zone = guide.classes[j];
+                                // The generic land class includes sampled floors.
+                                score += zone == GuideClass::Land ? 4 : 2 * int(zone == preferred);
+                                const auto actual = groundClass[result.grounds[j]];
+                                // Prefer to cover overrepresented terrain before using a site
+                                // whose ground already agrees with the guide.
+                                score += 4 * int(zone != actual && zoneSurplus[classIndex(actual)] > 0);
+                            }
+                        }
+                        if (score > bestScore) {
+                            best = origin;
+                            bestScore = score;
+                        }
+                    }
+                    if (!best) {
+                        break;
+                    }
+                    for (const auto [i, offset] : b.cells) {
+                        const auto j = best + offset;
+                        result.grounds[j] = source[i];
+                        result.labels[j] = sample.cells[i];
+                        result.atomic[j] = 1;
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            for (int dx = -1; dx <= 1; ++dx) {
+                                available[size_t(int(j) + dy * int(width) + dx)] = 0;
+                            }
+                        }
+                    }
+                }
+            }
+        };
         if (hasManualBorders && sw >= 3 && sh >= 3 && width >= 3 && height >= 3) {
             // Fill the canvas from matching neighbourhoods and repair bare edges
             // on quilted cells whose original neighbourhood changed.
@@ -1925,6 +2183,7 @@ namespace rme::procedural {
                     break;
                 }
             }
+            placeBuildings();
             // Quilted cells only take a stack from the matches to repair a bare edge; filled cells take any.
             // A stack borrowed from another neighbourhood must stay passable: a wall there belonged to a structure.
             const auto pick = [&](const auto& matches, size_t i, uint32_t x, uint32_t y, bool borrowed = false) {
@@ -1932,7 +2191,10 @@ namespace rme::procedural {
                     ? std::ranges::partition_point(matches, [](const auto& entry) { return !std::get<1>(entry); })
                     : matches.end();
                 const auto candidates = std::ranges::subrange(matches.begin(), end);
-                const auto usable = [&](const auto& entry) { return !borrowed || !sample.labels[std::get<2>(entry) - 1].blocking; };
+                const auto usable = [&](const auto& entry) {
+                    const auto label = std::get<2>(entry);
+                    return (buildingOnlyLabel.empty() || !buildingOnlyLabel[label]) && (!borrowed || !sample.labels[label - 1].blocking);
+                };
                 const auto count = std::ranges::count_if(candidates, usable);
                 if (!count) {
                     return false;
@@ -2043,6 +2305,8 @@ namespace rme::procedural {
                     }
                 }
             }
+        } else {
+            placeBuildings();
         }
         if (groups.empty() && sample.groups.empty() && !hasManualBorders) {
             const auto from = decorOrder(source, sw, sh, {}, seed ^ 0x86bd128cULL, stop);
