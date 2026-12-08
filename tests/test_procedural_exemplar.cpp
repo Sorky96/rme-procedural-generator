@@ -665,6 +665,80 @@ namespace {
         }
     }
 
+    void restoredTerrainUnderBuildings()
+    {
+        // Every sampled house stands on a dirt yard inside grass. The terrain restored under
+        // a quilted house that is not stamped again must continue the yard, not paste grass.
+        constexpr int sampleSide = 96, floorWidth = 6, floorHeight = 5, yard = 2;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"sand", 100, true, uint8_t(StyleKind::Shore)},
+             {"water", 101, true, uint8_t(StyleKind::Water)},
+             {"grass", 102, true, uint8_t(StyleKind::Grass)},
+             {"dirt", 103, true, uint8_t(StyleKind::Dirt)},
+             {"floor", 104, true, 255}},
+            {{1}, {2}, {3}, {4}, {5}, {4, {200}, true}},
+            std::vector<uint16_t>(sampleSide * sampleSide, 2),
+            std::vector<uint32_t>(sampleSide * sampleSide)
+        };
+        for (int y = 0; y < sampleSide; ++y) {
+            for (int x = 0; x < sampleSide; ++x) {
+                const auto distance = (x - 48) * (x - 48) + (y - 48) * (y - 48);
+                if (distance <= 40 * 40) {
+                    sample.cells[y * sampleSide + x] = distance > 32 * 32 ? 1 : 3;
+                }
+            }
+        }
+        for (const auto [left, top] : {std::pair {26, 30}, std::pair {44, 26}, std::pair {30, 50}, std::pair {52, 48}}) {
+            for (int y = top - 1 - yard; y < top + floorHeight + yard; ++y) {
+                for (int x = left - yard; x < left + floorWidth + yard; ++x) {
+                    const bool floor = x >= left && x < left + floorWidth && y >= top && y < top + floorHeight;
+                    const bool wall = y == top - 1 && x >= left && x < left + floorWidth;
+                    sample.cells[y * sampleSide + x] = floor ? 5 : wall ? 6 : 4;
+                }
+            }
+        }
+        constexpr uint32_t side = 192;
+        const GenerationRegion region {1000, 1000, 7, side, side};
+        size_t enclosed = 0, floors = 0;
+        for (const uint64_t seed : {1729, 1730, 2026}) {
+            require(buildExemplarGuide(sample, region, seed).zonesLand, "yard fixture did not enable zoning");
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            floors += std::ranges::count(grid.grounds, 5);
+            std::vector<uint8_t> seen(grid.grounds.size());
+            for (size_t start = 0; start < grid.grounds.size(); ++start) {
+                if (seen[start] || grid.grounds[start] != 3) {
+                    continue;
+                }
+                // A grass component that meets only dirt and buildings is a pasted block.
+                std::vector<size_t> part {start};
+                seen[start] = 1;
+                bool open = false;
+                for (size_t head = 0; head < part.size(); ++head) {
+                    const auto i = part[head];
+                    const auto x = i % side, y = i / side;
+                    for (const auto [dx, dy] : {std::pair {1, 0}, std::pair {-1, 0}, std::pair {0, 1}, std::pair {0, -1}}) {
+                        if ((dx < 0 && !x) || (dx > 0 && x + 1 == side) || (dy < 0 && !y) || (dy > 0 && y + 1 == side)) {
+                            open = true;
+                            continue;
+                        }
+                        const auto j = size_t(int(i) + dy * int(side) + dx);
+                        if (grid.grounds[j] == 3 && !seen[j]) {
+                            seen[j] = 1;
+                            part.push_back(j);
+                        }
+                        open |= grid.grounds[j] != 3 && grid.grounds[j] != 4 && !grid.atomic[j];
+                    }
+                }
+                enclosed += open ? 0 : part.size();
+            }
+        }
+        // Pasting the guide's class fill enclosed 448 grass cells here; regrowing the yard leaves 37.
+        require(floors > 0, "yard fixture placed no buildings");
+        require(enclosed < 120, "restored terrain pasted grass blocks into building yards");
+    }
+
     void seamStacks()
     {
         Exemplar sample {
@@ -1195,6 +1269,7 @@ try {
     geometry();
     legacyStructures();
     recoverUnlearnedBuildings();
+    restoredTerrainUnderBuildings();
     seamStacks();
     rawGroundContext();
     massifs();

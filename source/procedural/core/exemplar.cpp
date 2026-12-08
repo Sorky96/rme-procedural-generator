@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <limits>
 #include <map>
+#include <queue>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
@@ -2040,6 +2041,41 @@ namespace rme::procedural {
                                 available[size_t(int(j) + dy * int(width) + dx)] = 0;
                             }
                         }
+                    }
+                }
+            }
+
+            // The provisional fill above only steers the placement. Under the cleared cells left
+            // uncovered, grow the adjoining terrain inward along jittered distances, so a terrain
+            // boundary carries on irregularly instead of tracing the old building's outline.
+            using Front = std::tuple<uint32_t, uint32_t, uint16_t>;
+            std::priority_queue<Front, std::vector<Front>, std::greater<>> front;
+            const auto step = [&](size_t i) {
+                return uint32_t(1 + at(seed ^ 0x51ed2707ULL, x0 + uint32_t(i % width), y0 + uint32_t(i / width), z) % 4);
+            };
+            for (const auto i : holes) {
+                cleared[i] = !result.atomic[i];
+            }
+            for (const auto i : holes) {
+                for (const auto [dx, dy] : offsets) {
+                    const auto next = neighbour(i, dx, dy, width, height);
+                    if (cleared[i] && next && !cleared[*next] && !result.atomic[*next] && underlayGround(result.grounds[*next])) {
+                        front.emplace(step(i), i, result.grounds[*next]);
+                    }
+                }
+            }
+            while (!front.empty()) {
+                const auto [distance, i, ground] = front.top();
+                front.pop();
+                if (!cleared[i]) {
+                    continue;
+                }
+                cleared[i] = 0;
+                result.grounds[i] = ground;
+                resetStack(i);
+                for (const auto [dx, dy] : offsets) {
+                    if (const auto next = neighbour(i, dx, dy, width, height); next && cleared[*next]) {
+                        front.emplace(distance + step(*next), uint32_t(*next), ground);
                     }
                 }
             }
