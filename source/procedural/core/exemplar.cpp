@@ -2036,6 +2036,8 @@ namespace rme::procedural {
                         result.grounds[j] = source[i];
                         result.labels[j] = sample.cells[i];
                         result.atomic[j] = 1;
+                        // Not quilted: the repair pass leaves a placed building's stacks alone.
+                        provenance[j] = 0;
                         for (int dy = -1; dy <= 1; ++dy) {
                             for (int dx = -1; dx <= 1; ++dx) {
                                 available[size_t(int(j) + dy * int(width) + dx)] = 0;
@@ -2220,6 +2222,56 @@ namespace rme::procedural {
                 }
             }
             placeBuildings();
+            // A part of a sampled object keeps its items. Where it lands at a new edge, it takes the sampled stack
+            // that adds a matching stack's border pieces to those items. Items the sample shows in a stack without
+            // border pieces count as the object's; the rest of a bordered stack counts as its border.
+            std::vector<uint16_t> decorItems;
+            for (const auto& label : sample.labels) {
+                if (!label.manualBorder) {
+                    decorItems.insert(decorItems.end(), label.items.begin(), std::ranges::find(label.items, 0));
+                }
+            }
+            std::ranges::sort(decorItems);
+            decorItems.erase(std::ranges::unique(decorItems).begin(), decorItems.end());
+            const auto split = [&](uint16_t label) {
+                std::pair<ExemplarStack, ExemplarStack> parts {};
+                auto& [items, borders] = parts;
+                size_t itemCount = 0, borderCount = 0;
+                for (const auto id : sample.labels[label - 1].items) {
+                    if (!id) {
+                        break;
+                    }
+                    if (std::ranges::binary_search(decorItems, id)) {
+                        items[itemCount++] = id;
+                    } else {
+                        borders[borderCount++] = id;
+                    }
+                }
+                std::ranges::sort(items);
+                std::ranges::sort(borders);
+                return parts;
+            };
+            using ObjectStack = std::tuple<uint16_t, bool, ExemplarStack, ExemplarStack>;
+            std::map<ObjectStack, uint16_t> objectStacks;
+            for (size_t label = 1; label <= sample.labels.size(); ++label) {
+                if (const auto& entry = sample.labels[label - 1]; entry.manualBorder) {
+                    auto [items, borders] = split(uint16_t(label));
+                    objectStacks.try_emplace({entry.ground, entry.blocking, items, borders}, uint16_t(label));
+                }
+            }
+            // The stack a cell takes from a match: the match itself, or for an object part the one bordered alike.
+            const auto fitted = [&](size_t i, uint16_t match) -> uint16_t {
+                if (!result.atomic[i]) {
+                    return match;
+                }
+                if (!manualBorder(match)) {
+                    return 0;
+                }
+                const auto own = result.labels[i];
+                const auto& entry = sample.labels[own - 1];
+                const auto found = objectStacks.find({entry.ground, entry.blocking, split(own).first, split(match).second});
+                return found == objectStacks.end() ? 0 : found->second;
+            };
             // Quilted cells only take a stack from the matches to repair a bare edge; filled cells take any.
             // A stack borrowed from another neighbourhood must stay passable: a wall there belonged to a structure.
             const auto pick = [&](const auto& matches, size_t i, uint32_t x, uint32_t y, bool borrowed = false) {
@@ -2229,7 +2281,8 @@ namespace rme::procedural {
                 const auto candidates = std::ranges::subrange(matches.begin(), end);
                 const auto usable = [&](const auto& entry) {
                     const auto label = std::get<2>(entry);
-                    return (buildingOnlyLabel.empty() || !buildingOnlyLabel[label]) && (!borrowed || !sample.labels[label - 1].blocking);
+                    return (buildingOnlyLabel.empty() || !buildingOnlyLabel[label]) && (!borrowed || !sample.labels[label - 1].blocking)
+                        && fitted(i, label);
                 };
                 const auto count = std::ranges::count_if(candidates, usable);
                 if (!count) {
@@ -2241,7 +2294,7 @@ namespace rme::procedural {
                     auto chosen = at(seed, x0 + x, y0 + y, z) % uint64_t(count);
                     for (const auto& entry : candidates) {
                         if (usable(entry) && !chosen--) {
-                            result.labels[i] = std::get<2>(entry);
+                            result.labels[i] = fitted(i, std::get<2>(entry));
                             break;
                         }
                     }
@@ -2318,12 +2371,19 @@ namespace rme::procedural {
                     const auto ground = result.grounds[i];
                     const auto label = result.labels[i];
                     const bool retainedBorder = manualBorder(label);
-                    if (!ground || result.atomic[i]) {
+                    if (!ground) {
                         continue;
                     }
                     // A quilted stack, decor included, stays wherever its edge is unchanged.
                     const auto stencil = neighbourhood(result.grounds, i, width);
                     const bool enclosed = std::ranges::all_of(stencil, [&](auto next) { return next == ground; });
+                    // A quilted object part at an edge of natural ground can only gain border pieces; a placed building
+                    // keeps its stacks.
+                    if (result.atomic[i]
+                        && (enclosed || !provenance[i] || !label || retainedBorder || sample.grounds[ground - 1].naturalClass == 255
+                            || sample.grounds[ground - 1].walkway)) {
+                        continue;
+                    }
                     const bool strandedEdge = enclosed && edgeOnly[label];
                     const auto from = provenance[i] - 1;
                     if (provenance[i]

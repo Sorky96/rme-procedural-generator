@@ -1152,6 +1152,86 @@ namespace {
         require(bare == 0, "sand left bare beside grass in an unseen neighbourhood");
     }
 
+    // As sand_island: sand borders dirt clumps with a manual stack on the sand cell, and two-cell stone
+    // objects lie on the sand, bordered where the sample has them beside dirt. The quilt places objects
+    // whole, also beside dirt where the sample shows them inside the sand. Such a stone keeps its item
+    // and takes the bordered stack with it, instead of leaving the edge bare.
+    void objectEdges()
+    {
+        constexpr int side = 128;
+        constexpr uint16_t plain = 1, border = 4, stone = 5, borderedStone = 6;
+        Exemplar sample {
+            side,
+            side,
+            {{"sand", 101, true, uint8_t(StyleKind::Grass)},
+             {"dirt", 102, true, uint8_t(StyleKind::Dirt)},
+             {"water", 103, true, uint8_t(StyleKind::Water)}},
+            {{1}, {2}, {3}, {1, {300}, false, true}, {1, {400}}, {1, {300, 400}, false, true}},
+            std::vector<uint16_t>(side * side, 3),
+            std::vector<uint32_t>(side * side)
+        };
+        const auto at = [&](int x, int y) -> uint16_t& { return sample.cells[size_t(y) * side + x]; };
+        for (int y = 0; y < side; ++y) {
+            for (int x = 0; x < side; ++x) {
+                const double dx = x - side / 2, dy = y - side / 2, angle = std::atan2(dy, dx);
+                if (std::hypot(dx, dy) < 50 + 4 * std::sin(3 * angle) + 3 * std::cos(5 * angle)) {
+                    at(x, y) = plain;
+                }
+            }
+        }
+        for (const auto [cx, cy] : {std::pair {46, 50}, {70, 42}, {82, 66}, {58, 82}, {42, 72}, {64, 62}, {54, 34}, {88, 48}}) {
+            for (int y = cy - 4; y <= cy + 4; ++y) {
+                for (int x = cx - 4; x <= cx + 4; ++x) {
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= 13 + (x + y) % 5) {
+                        at(x, y) = 2;
+                    }
+                }
+            }
+        }
+        for (int y = 1; y + 1 < side; ++y) {
+            for (int x = 1; x + 1 < side; ++x) {
+                if (at(x, y) == plain && (at(x - 1, y) == 2 || at(x + 1, y) == 2 || at(x, y - 1) == 2 || at(x, y + 1) == 2)) {
+                    at(x, y) = border;
+                }
+            }
+        }
+        for (int y = 3; y < side; y += 6) {
+            for (int x = 2 + y % 4; x + 1 < side; x += 7) {
+                if ((at(x, y) != plain && at(x, y) != border) || (at(x + 1, y) != plain && at(x + 1, y) != border)) {
+                    continue;
+                }
+                for (const auto part : {x, x + 1}) {
+                    at(part, y) = at(part, y) == border ? borderedStone : stone;
+                    sample.groups[size_t(y) * side + part] = uint32_t(y * side + x + 1);
+                }
+            }
+        }
+        require(std::ranges::count(sample.cells, borderedStone) > 0, "no sampled stone beside dirt");
+        size_t edges = 0, bare = 0, objectEdges = 0;
+        for (const auto seed : {17, 1729, 1730, 2026}) {
+            const GenerationRegion region {1000, 1000, 7, 256, 256};
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            const auto w = region.width;
+            for (uint32_t y = 1; y + 1 < region.height; ++y) {
+                for (uint32_t x = 1; x + 1 < w; ++x) {
+                    const auto i = size_t(y) * w + x;
+                    const auto label = grid.labels[i];
+                    if (grid.atomic[i]) {
+                        require(label == stone || label == borderedStone, "a stone object lost its item");
+                    }
+                    if (grid.grounds[i] == 1
+                        && (grid.grounds[i - 1] == 2 || grid.grounds[i + 1] == 2 || grid.grounds[i - w] == 2 || grid.grounds[i + w] == 2)) {
+                        ++edges;
+                        objectEdges += grid.atomic[i];
+                        bare += label != border && label != borderedStone;
+                    }
+                }
+            }
+        }
+        require(objectEdges > 0, "no stone object placed beside dirt");
+        require(bare == 0, "a stone object beside dirt left the edge bare");
+    }
+
     void lakeFragments()
     {
         const GenerationRegion region {1000, 1000, 7, 48, 40};
@@ -1277,6 +1357,7 @@ try {
     longChannels();
     edgedPatches();
     mixedEdges();
+    objectEdges();
     lakeFragments();
     groundBorders();
     repair();
