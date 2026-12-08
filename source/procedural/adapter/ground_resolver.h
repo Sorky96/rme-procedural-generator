@@ -172,6 +172,7 @@ struct GroundPlan {
     std::vector<uint16_t> stairs;
     std::vector<uint16_t> exampleLabels;
     std::vector<uint8_t> exampleAtomic;
+    std::vector<std::pair<uint32_t, ExemplarStack>> exampleBorders;
 };
 
 // True when a ground brush of the profile has an outer border to "nothing": the border calculator then draws

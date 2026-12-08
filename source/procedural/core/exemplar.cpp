@@ -543,7 +543,7 @@ namespace rme::procedural {
         }
 
         ExampleGrid result {
-            std::vector<uint16_t>(size_t(count)), std::vector<uint16_t>(size_t(count)), std::vector<uint8_t>(size_t(count))
+            std::vector<uint16_t>(size_t(count)), std::vector<uint16_t>(size_t(count)), std::vector<uint8_t>(size_t(count)), {}
         };
         const uint32_t x0 = uint32_t(region.x), y0 = uint32_t(region.y), z = uint32_t(region.z);
         uint16_t background = 0;
@@ -2036,7 +2036,7 @@ namespace rme::procedural {
                         result.grounds[j] = source[i];
                         result.labels[j] = sample.cells[i];
                         result.atomic[j] = 1;
-                        // Not quilted: the repair pass leaves a placed building's stacks alone.
+                        // The matching pass must keep a stamped building's original stack.
                         provenance[j] = 0;
                         for (int dy = -1; dy <= 1; ++dy) {
                             for (int dx = -1; dx <= 1; ++dx) {
@@ -2313,6 +2313,22 @@ namespace rme::procedural {
                 const auto found = edgeStacks.find({ground, other});
                 return found != edgeStacks.end() && 2 * found->second.first > found->second.second;
             };
+            const auto trySidePatterns = [](Pattern pattern, uint8_t requiredSide, const auto& tryPattern) {
+                constexpr uint8_t sides = 0b0101'1010;
+                auto& differs = std::get<1>(pattern);
+                const uint8_t shown = differs & sides;
+                for (int count = std::popcount(shown) - (differs == shown); count > 0; --count) {
+                    for (uint8_t subset = shown; subset; subset = (subset - 1) & shown) {
+                        if ((subset & requiredSide) == requiredSide && std::popcount(subset) == count) {
+                            differs = subset;
+                            if (tryPattern(pattern)) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                return false;
+            };
             // The quilt joins grounds in neighbourhoods the sample never shows. An auto-border edges each neighbour
             // ground on its own, so reduce several neighbour grounds to the one the stacks edge, and take a side
             // stack when the sample never shows the corner that comes with it. Built floors only take the stacks
@@ -2342,25 +2358,11 @@ namespace rme::procedural {
                 if (pick(std::ranges::equal_range(edges, *pattern, {}, patternKey), i, x, y, borrowed)) {
                     return true;
                 }
-                if (!natural) {
-                    return false;
-                }
                 // Then the sides without their corners, and for a one-wide strip or tip the sample never
                 // shows, the sides it does show, most first.
-                constexpr uint8_t sides = 0b0101'1010;
-                auto& differs = std::get<1>(*pattern);
-                const uint8_t shown = differs & sides;
-                const int most = std::popcount(shown) - (differs == shown);
-                for (int count = most; count > 0; --count) {
-                    for (uint8_t subset = shown; subset; subset = (subset - 1) & shown) {
-                        differs = subset;
-                        if (std::popcount(subset) == count
-                            && pick(std::ranges::equal_range(edges, *pattern, {}, patternKey), i, x, y, true)) {
-                            return true;
-                        }
-                    }
-                }
-                return false;
+                return natural && trySidePatterns(*pattern, 0, [&](const Pattern& key) {
+                           return pick(std::ranges::equal_range(edges, key, {}, patternKey), i, x, y, true);
+                       });
             };
             for (uint32_t y = 1; y + 1 < height && !stacks.empty(); ++y) {
                 if (stop.stop_requested()) {
@@ -2401,6 +2403,92 @@ namespace rme::procedural {
                     }
                 }
             }
+
+            // A bare cardinal edge may survive stack replacement when the border belongs on a wall or
+            // an object, or when another ground dominated the stencil. Learn which pairs need repair
+            // from both sides of each sampled edge.
+            const auto unorderedPair = [](uint16_t a, uint16_t b) { return std::pair {std::min(a, b), std::max(a, b)}; };
+            const auto dryNatural = [&](uint16_t ground) {
+                const auto& terrain = sample.grounds[ground - 1];
+                return !terrain.walkway && !terrain.blocking && terrain.naturalClass < uint8_t(StyleKind::Water)
+                    && terrain.naturalClass != uint8_t(StyleKind::Rock);
+            };
+            std::map<std::pair<uint16_t, uint16_t>, std::pair<uint32_t, uint32_t>> pairCoverage;
+            for (const auto i : occupied) {
+                for (const auto j : {i % sw + 1 < sw ? i + 1 : i, i + sw < source.size() ? i + sw : i}) {
+                    if (source[j] && source[i] != source[j] && dryNatural(source[i]) && dryNatural(source[j])) {
+                        auto& [bordered, total] = pairCoverage[unorderedPair(source[i], source[j])];
+                        bordered += manualBorder(sample.cells[i]) || manualBorder(sample.cells[j]);
+                        ++total;
+                    }
+                }
+            }
+            std::erase_if(pairCoverage, [](const auto& entry) { return 20 * entry.second.first < 19 * entry.second.second; });
+            std::map<Pattern, uint16_t> borderStencils;
+            for (const auto& [pattern, bare, label] : edges) {
+                const auto& entry = sample.labels[label - 1];
+                if (!bare && !entry.blocking && entry.items.front() && !split(label).first.front()
+                    && pairCoverage.contains(unorderedPair(std::get<0>(pattern), std::get<2>(pattern)))) {
+                    borderStencils.try_emplace(pattern, label);
+                }
+            }
+            std::map<uint32_t, ExemplarStack> additions;
+            const auto addBorder = [&](uint32_t i, uint16_t other, uint8_t side) {
+                const auto ground = result.grounds[i];
+                auto stencil = neighbourhood(result.grounds, i, width);
+                std::ranges::replace_if(stencil, [&](auto next) { return next != other; }, ground);
+                const auto pattern = *patternOf(stencil);
+                const auto append = [&](const Pattern& key) {
+                    const auto found = borderStencils.find(key);
+                    if (found == borderStencils.end()) {
+                        return false;
+                    }
+                    auto extra = ExemplarStack {};
+                    if (const auto existing = additions.find(i); existing != additions.end()) {
+                        extra = existing->second;
+                    }
+                    auto end = std::ranges::find(extra, 0);
+                    const auto label = result.labels[i];
+                    const auto used
+                        = label ? size_t(std::ranges::find(sample.labels[label - 1].items, 0) - sample.labels[label - 1].items.begin()) : 0;
+                    for (const auto id : sample.labels[found->second - 1].items) {
+                        if (!id) {
+                            break;
+                        }
+                        if (std::ranges::find(extra.begin(), end, id) == end) {
+                            if (used + size_t(end - extra.begin()) == exemplarStackSize) {
+                                return false;
+                            }
+                            *end++ = id;
+                        }
+                    }
+                    additions[i] = extra;
+                    return true;
+                };
+                return append(pattern) || trySidePatterns(pattern, side, append);
+            };
+            for (uint32_t y = 1; y + 1 < height && !borderStencils.empty(); ++y) {
+                if (stop.stop_requested()) {
+                    return std::unexpected(ExampleError::Cancelled);
+                }
+                for (uint32_t x = 1; x + 1 < width; ++x) {
+                    const auto i = y * width + x;
+                    const auto ground = result.grounds[i];
+                    if (!ground || manualBorder(result.labels[i])) {
+                        continue;
+                    }
+                    constexpr uint8_t east = 1u << 4, west = 1u << 3, south = 1u << 6, north = 1u << 1;
+                    for (const auto [j, side, opposite, interior] :
+                         {std::tuple {i + 1, east, west, x + 2 < width}, std::tuple {i + width, south, north, y + 2 < height}}) {
+                        const auto other = result.grounds[j];
+                        if (other && ground != other && !manualBorder(result.labels[j])
+                            && pairCoverage.contains(unorderedPair(ground, other)) && !addBorder(i, other, side) && interior) {
+                            addBorder(j, ground, opposite);
+                        }
+                    }
+                }
+            }
+            result.borderAdditions.assign(additions.begin(), additions.end());
         } else {
             placeBuildings();
         }
@@ -2452,7 +2540,9 @@ namespace rme::procedural {
         const uint64_t cells = uint64_t(region.width) * region.height;
         const uint64_t grounds = sample.grounds.size() + 1;
         const auto adjacency = grounds <= 1024 ? 2 * grounds * grounds : 128 * sample.cells.size();
-        const auto seamStencils = std::ranges::any_of(sample.labels, &ExemplarLabel::manualBorder) ? 40 * sample.cells.size() : 0;
-        return 72 * cells + 64 * sample.cells.size() + adjacency + seamStencils + 65536 + exemplarGuideWorkingBytes(sample, region);
+        const bool borders = std::ranges::any_of(sample.labels, &ExemplarLabel::manualBorder);
+        // Include the sparse border map while its entries are copied into the output grid.
+        const auto borderBytes = borders ? 40 * sample.cells.size() + 112 * cells : 0;
+        return 72 * cells + 64 * sample.cells.size() + adjacency + borderBytes + 65536 + exemplarGuideWorkingBytes(sample, region);
     }
 } // namespace rme::procedural

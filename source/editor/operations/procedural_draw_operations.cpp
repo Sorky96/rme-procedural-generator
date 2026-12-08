@@ -210,6 +210,15 @@ uint64_t hashPreviewSource(const GenerationSnapshot& snapshot, const GroundPlan&
                 hashField(hash, id, 2);
             }
         }
+        if (!plan.exampleBorders.empty()) {
+            hashField(hash, plan.exampleBorders.size());
+            for (const auto& [cell, items] : plan.exampleBorders) {
+                hashField(hash, cell, 4);
+                for (const auto id : items) {
+                    hashField(hash, id, 2);
+                }
+            }
+        }
     }
 	// Only with overlays, so plans without them keep their hash.
 	if (!plan.overlays.empty()) {
@@ -568,7 +577,14 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
                 checked[id] = 1;
             }
         }
-    } else if (!plan.exampleLabels.empty() || !plan.exampleAtomic.empty()) {
+        uint32_t previous = 0;
+        for (const auto& [cell, items] : plan.exampleBorders) {
+            if (cell >= plan.items.size() || !plan.items[cell] || !items.front() || cell < previous) {
+                co_return std::unexpected(PreviewError::InvalidPlan);
+            }
+            previous = cell + 1;
+        }
+    } else if (!plan.exampleLabels.empty() || !plan.exampleAtomic.empty() || !plan.exampleBorders.empty()) {
         co_return std::unexpected(PreviewError::InvalidPlan);
     }
 	// The cave floor's ground and wall come from their own profile fields, never from the surface brush slots.
@@ -1210,6 +1226,7 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 			const auto& cell = plan.profile.structures[size_t(plan.structure[i] - 1) / 256].cells[size_t(plan.structure[i] - 1) % 256];
 			for (const uint16_t id : cell.items) if (id) tile->addItem(Item::Create(id));
 		}
+        auto extra = plan.exampleBorders.begin();
         for (size_t i = 0; i < plan.exampleLabels.size(); ++i) {
             if (i % 256 == 0 && Clock::now() >= deadline) {
                 co_await std::suspend_always {};
@@ -1218,12 +1235,30 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
             if (i % 4096 == 0 && stop.stop_requested()) {
                 co_return std::unexpected(PreviewError::Cancelled);
             }
-            if (!plan.exampleLabels[i]) {
+            const bool hasExtra = extra != plan.exampleBorders.end() && extra->first == i;
+            if (!plan.exampleLabels[i] && !hasExtra) {
                 continue;
             }
             auto* tile = result.buffer_->getTile(Position(r.x + int(i % r.width), r.y + int(i / r.width), r.z));
             if (!tile) {
                 co_return std::unexpected(PreviewError::InvalidPlan);
+            }
+            if (hasExtra) {
+                for (const auto id : extra->second) {
+                    if (!id) {
+                        break;
+                    }
+                    auto item = Item::Create(id);
+                    if (item && item->isBorder() && exampleItemPlaceable(*item, false) && !item->isBlocking()
+                        && !(plan.profile.rockOutline && item->isOptionalBorder())
+                        && std::ranges::find(tile->items, id, &Item::getID) == tile->items.end()) {
+                        tile->addItem(std::move(item));
+                    }
+                }
+                ++extra;
+            }
+            if (!plan.exampleLabels[i]) {
+                continue;
             }
             for (const uint16_t id : exemplar->labels[plan.exampleLabels[i] - 1].items) {
                 if (!id) {

@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace rme::procedural {
@@ -80,6 +81,8 @@ namespace rme::procedural {
     struct ExampleGrid {
         std::vector<uint16_t> grounds, labels;
         std::vector<uint8_t> atomic;
+        // Learned border pieces to add beneath the existing stack at a cell.
+        std::vector<std::pair<uint32_t, ExemplarStack>> borderAdditions;
         bool operator==(const ExampleGrid&) const = default;
     };
 

@@ -1152,11 +1152,9 @@ namespace {
         require(bare == 0, "sand left bare beside grass in an unseen neighbourhood");
     }
 
-    // As sand_island: sand borders dirt clumps with a manual stack on the sand cell, and two-cell stone
-    // objects lie on the sand, bordered where the sample has them beside dirt. The quilt places objects
-    // whole, also beside dirt where the sample shows them inside the sand. Such a stone keeps its item
-    // and takes the bordered stack with it, instead of leaving the edge bare.
-    void objectEdges()
+    // The quilt can put a two-cell stone beside dirt even if the sample only shows it inside the sand.
+    // Check both a sampled stone-and-border stack and separate samples for the stone and border.
+    void objectEdges(bool hasSampledCombination)
     {
         constexpr int side = 128;
         constexpr uint16_t plain = 1, border = 4, stone = 5, borderedStone = 6;
@@ -1197,7 +1195,8 @@ namespace {
         }
         for (int y = 3; y < side; y += 6) {
             for (int x = 2 + y % 4; x + 1 < side; x += 7) {
-                if ((at(x, y) != plain && at(x, y) != border) || (at(x + 1, y) != plain && at(x + 1, y) != border)) {
+                const auto eligible = [&](uint16_t label) { return label == plain || (hasSampledCombination && label == border); };
+                if (!eligible(at(x, y)) || !eligible(at(x + 1, y))) {
                     continue;
                 }
                 for (const auto part : {x, x + 1}) {
@@ -1206,12 +1205,21 @@ namespace {
                 }
             }
         }
-        require(std::ranges::count(sample.cells, borderedStone) > 0, "no sampled stone beside dirt");
-        size_t edges = 0, bare = 0, objectEdges = 0;
+        require((std::ranges::count(sample.cells, borderedStone) > 0) == hasSampledCombination, "wrong stone fixture");
+        if (!hasSampledCombination) {
+            sample.labels.pop_back();
+        }
+        size_t bare = 0, objectEdges = 0, composedObjects = 0;
         for (const auto seed : {17, 1729, 1730, 2026}) {
             const GenerationRegion region {1000, 1000, 7, 256, 256};
             const auto grid = synthesizeExample(sample, region, seed).value();
             const auto w = region.width;
+            std::vector<uint8_t> composed(grid.labels.size());
+            for (const auto& [cell, items] : grid.borderAdditions) {
+                require(items == ExemplarStack {300}, "edge repair borrowed an item other than the learned border");
+                composed[cell] = 1;
+                composedObjects += grid.atomic[cell];
+            }
             for (uint32_t y = 1; y + 1 < region.height; ++y) {
                 for (uint32_t x = 1; x + 1 < w; ++x) {
                     const auto i = size_t(y) * w + x;
@@ -1221,15 +1229,60 @@ namespace {
                     }
                     if (grid.grounds[i] == 1
                         && (grid.grounds[i - 1] == 2 || grid.grounds[i + 1] == 2 || grid.grounds[i - w] == 2 || grid.grounds[i + w] == 2)) {
-                        ++edges;
                         objectEdges += grid.atomic[i];
-                        bare += label != border && label != borderedStone;
+                        bare += label != border && label != borderedStone && !composed[i];
                     }
                 }
             }
         }
         require(objectEdges > 0, "no stone object placed beside dirt");
         require(bare == 0, "a stone object beside dirt left the edge bare");
+        require(hasSampledCombination || composedObjects > 0, "no border composed with an unbordered stone");
+    }
+
+    void buildingEdges()
+    {
+        constexpr int sampleSide = 64;
+        constexpr uint16_t sand = 1, grass = 2, floor = 3, wall = 4, border = 5;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"sand", 100, true, uint8_t(StyleKind::Shore)}, {"grass", 101, true, uint8_t(StyleKind::Grass)}, {"floor", 102, true, 255}},
+            {{sand}, {grass}, {floor}, {sand, {200}, true}, {sand, {300}, false, true}},
+            std::vector<uint16_t>(sampleSide * sampleSide, sand),
+            std::vector<uint32_t>(sampleSide * sampleSide)
+        };
+        for (int y = 0; y < sampleSide; ++y) {
+            for (int x = 0; x < sampleSide; ++x) {
+                const int depth = std::min({x - 24, 55 - x, y - 8, 55 - y});
+                if (depth >= -1) {
+                    sample.cells[y * sampleSide + x] = depth >= 0 ? grass : border;
+                }
+            }
+        }
+        for (int y = 22; y < 28; ++y) {
+            for (int x = 10; x < 16; ++x) {
+                sample.cells[y * sampleSide + x] = (y == 22 || y == 27 || x == 10 || x == 15) ? wall : floor;
+            }
+        }
+        constexpr uint32_t side = 192;
+        const auto grid = synthesizeExample(sample, {1000, 1000, 7, side, side}, 1729).value();
+        size_t borderedWalls = 0;
+        std::vector<uint8_t> composed(grid.labels.size());
+        for (const auto& [cell, items] : grid.borderAdditions) {
+            require(items == ExemplarStack {300}, "wall border borrowed a blocking stack");
+            composed[cell] = 1;
+            borderedWalls += grid.labels[cell] == wall;
+        }
+        for (uint32_t cell = side + 1; cell + side + 1 < grid.labels.size(); ++cell) {
+            if (grid.labels[cell] == wall) {
+                require(grid.atomic[cell] && grid.grounds[cell] == sand, "stamped wall escaped its footprint");
+                for (const auto next : {cell - 1, cell + 1, cell - side, cell + side}) {
+                    require(grid.grounds[next] != grass || composed[cell], "stamped wall left a bare sand/grass edge");
+                }
+            }
+        }
+        require(borderedWalls > 0, "fixture generated no repaired building edges");
     }
 
     void lakeFragments()
@@ -1357,7 +1410,9 @@ try {
     longChannels();
     edgedPatches();
     mixedEdges();
-    objectEdges();
+    objectEdges(true);
+    objectEdges(false);
+    buildingEdges();
     lakeFragments();
     groundBorders();
     repair();
