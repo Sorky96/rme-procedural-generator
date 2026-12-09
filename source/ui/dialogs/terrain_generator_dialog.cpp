@@ -1303,7 +1303,11 @@ void TerrainGeneratorDialog::ShowProfileDetails() {
 	}
 	const auto& entry = profiles_[size_t(picked) - 1];
 	const auto& profile = entry.profile;
-	row("Profile", entry.name);
+    if (profile.exemplar && hasOversizedFootprints(*profile.exemplar)) {
+        row("Warning", std::format("Footprint exceeds {} tiles. Re-learn this profile from the source map.", maxLearnedFootprintCells));
+        profile_details_->SetItemTextColour(0, Theme::Get(Theme::Role::Warning));
+    }
+    row("Profile", entry.name);
 	// Only profiles of the loaded client and its items.otb and Tibia.dat are offered (scanStyleProfiles).
 	row("Client", std::format("{}, items.otb {}, Tibia.dat {}: matches the loaded client",
 		profile.client, profile.otbSha256.substr(0, 8), profile.datSha256.substr(0, 8)));

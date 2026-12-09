@@ -257,9 +257,12 @@ std::expected<PreparationPreflight, PreparationError> preflight(
         const uint64_t cells = layout->cellCount;
         const uint64_t exemplarBytes = exemplar.cells.size() * sizeof(uint16_t) + exemplar.labels.size() * sizeof(ExemplarLabel)
             + exemplar.grounds.size() * (sizeof(ExemplarGround) + 320) + exemplar.groups.size() * sizeof(uint32_t);
-        const uint64_t planBytes = sizeof(GroundPlan) + cells * 5 + exemplarBytes;
+        const auto trimBytes = std::ranges::any_of(exemplar.grounds, &ExemplarGround::walkway)
+            ? 2 * sizeof(uint16_t) * std::min<size_t>(UINT16_MAX, exemplar.labels.size() * exemplarStackSize)
+            : 0;
+        const uint64_t planBytes = sizeof(GroundPlan) + cells * 5 + exemplarBytes + trimBytes;
         const uint64_t semanticBytes = exampleWorkingBytes(exemplar, region) + copyWorkingBytes(exemplar.cells.size())
-            + copyWorkingBytes(cells) + exemplarBytes + cells * (config.surface.repairReach ? 100 : 12);
+            + copyWorkingBytes(cells) + exemplarBytes + sizeof(ExemplarBorderShapes) + cells * (config.surface.repairReach ? 100 : 12);
         if (!reserve(planBytes) || !reserve(semanticBytes)) {
             return fail(PreparationInputError::MemoryLimit);
         }
@@ -566,12 +569,62 @@ TerrainPreparationSteps runPreparation(
                     std::optional<CandidateMetrics> metrics;
                 };
                 using Result = std::expected<ExampleStage, ExampleError>;
-                auto work = [exemplar = *profile.exemplar, region = config.region, seed = config.seed, mask = input.mask,
-                             archipelago = config.exemplarArchipelago, protection = std::move(keepClear), index = budget.copyIndex,
-                             measure = budget.measureCandidate](std::stop_token token) -> Result {
+                plan = {config, profile, g_version.GetCurrentVersionID(), input.mapGeneration, input.mapRevision, input.assetRevision};
+                const auto& exemplar = *plan.profile.exemplar;
+                std::vector<std::string_view> walkwayNames;
+                for (const auto& ground : exemplar.grounds) {
+                    if (ground.walkway) {
+                        const auto name = g_item_definitions.get(ground.item).name();
+                        if (!name.empty()) {
+                            walkwayNames.push_back(name);
+                        }
+                    }
+                }
+                ExemplarBorderShapes borderShapes;
+                borderShapes.fill(ExemplarBorderShape::Item);
+                constexpr std::array alignments {ExemplarBorderShape::OtherBorder, ExemplarBorderShape::North,
+                                                 ExemplarBorderShape::East,        ExemplarBorderShape::South,
+                                                 ExemplarBorderShape::West,        ExemplarBorderShape::OtherBorder,
+                                                 ExemplarBorderShape::OtherBorder, ExemplarBorderShape::OtherBorder,
+                                                 ExemplarBorderShape::OtherBorder, ExemplarBorderShape::NorthWest,
+                                                 ExemplarBorderShape::NorthEast,   ExemplarBorderShape::SouthEast,
+                                                 ExemplarBorderShape::SouthWest};
+                static_assert(alignments.size() == SOUTHWEST_DIAGONAL + 1);
+                for (const auto& label : exemplar.labels) {
+                    for (const auto id : label.items) {
+                        if (!id) {
+                            break;
+                        }
+                        if (borderShapes[id] == ExemplarBorderShape::WalkwayTrim) {
+                            continue;
+                        }
+                        const auto definition = g_item_definitions.get(id);
+                        if (!definition.hasFlag(ItemFlag::IsBorder)) {
+                            continue;
+                        }
+                        if (!definition.hasFlag(ItemFlag::Unpassable) && !definition.hasFlag(ItemFlag::IsOptionalBorder)
+                            && !definition.isGroundTile() && std::ranges::contains(walkwayNames, definition.name())) {
+                            borderShapes[id] = ExemplarBorderShape::WalkwayTrim;
+                            plan.exampleWalkwayTrim.push_back(id);
+                            continue;
+                        }
+                        const auto alignment = size_t(definition.attribute(ItemAttributeKey::BorderAlignment));
+                        borderShapes[id] = alignment < alignments.size() && !definition.hasFlag(ItemFlag::Unpassable)
+                                && !definition.hasFlag(ItemFlag::IsOptionalBorder) && !definition.isGroundTile()
+                            ? alignments[alignment]
+                            : ExemplarBorderShape::OtherBorder;
+                    }
+                }
+                std::ranges::sort(plan.exampleWalkwayTrim);
+                auto work
+                    = [exemplar = exemplar, region = config.region, seed = config.seed, mask = input.mask,
+                       archipelago = config.exemplarArchipelago, protection = std::move(keepClear), index = budget.copyIndex,
+                       measure = budget.measureCandidate, borderShapes = std::move(borderShapes)](std::stop_token token) mutable -> Result {
+                    const auto walkwayTrim = extractWalkwayTrim(exemplar, borderShapes);
                     for (uint64_t attempt = 0; attempt < 3; ++attempt) {
                         auto grid = synthesizeExample(
-                            exemplar, region, seed + attempt * 0x9e3779b97f4a7c15ULL, mask, protection, token, archipelago
+                            exemplar, region, seed + attempt * 0x9e3779b97f4a7c15ULL, mask, protection, token, archipelago, &borderShapes,
+                            walkwayTrim
                         );
                         if (!grid) {
                             return std::unexpected(grid.error());
@@ -633,7 +686,6 @@ TerrainPreparationSteps runPreparation(
                                                                               : PreparationInputError::InvalidParameters
                     );
                 }
-                plan = {config, profile, g_version.GetCurrentVersionID(), input.mapGeneration, input.mapRevision, input.assetRevision};
                 plan.items.resize(cellCount);
                 levels = std::make_unique<PreparedTerrain::Levels>();
                 levels->plan.region = config.region;
@@ -651,6 +703,7 @@ TerrainPreparationSteps runPreparation(
                 }
                 plan.exampleLabels = std::move(stage->grid.labels);
                 plan.exampleAtomic = std::move(stage->grid.atomic);
+                plan.exampleBorders = std::move(stage->grid.borderAdditions);
                 preserved.contacts = preservedContacts(*snapshot, stage->surface.cells);
                 copyAssessment = std::move(stage->copy);
                 candidateMetrics = std::move(stage->metrics);

@@ -9,11 +9,13 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <format>
 #include <iostream>
 #include <set>
 #include <span>
 #include <stdexcept>
 #include <tuple>
+#include <vector>
 
 using namespace rme::procedural;
 namespace {
@@ -89,6 +91,20 @@ namespace {
         add(grid.labels);
         add(grid.atomic);
         return hash;
+    }
+
+    void oversizedFootprints()
+    {
+        Exemplar sample;
+        require(!hasOversizedFootprints(sample), "profile without footprint metadata should not warn");
+        sample.groups.assign(2 * maxLearnedFootprintCells + 1, 0);
+        require(!hasOversizedFootprints(sample), "ungrouped cells should not warn");
+        std::fill_n(sample.groups.begin(), maxLearnedFootprintCells, 1);
+        constexpr auto secondGroup = uint32_t(maxLearnedFootprintCells + 1);
+        std::fill_n(sample.groups.begin() + maxLearnedFootprintCells, maxLearnedFootprintCells, secondGroup);
+        require(!hasOversizedFootprints(sample), "separate footprints at the cap should not warn");
+        sample.groups.back() = secondGroup;
+        require(hasOversizedFootprints(sample), "footprint over the cap should warn");
     }
 
     void guideGating(const Exemplar& sample)
@@ -282,6 +298,101 @@ namespace {
         }
         require(core > 1000 && grass * 10 >= core * 9, "quilt lost the grass core");
         require(coast > 300 && sand * 10 >= coast * 9, "quilt lost the sand ring");
+    }
+
+    void repeatedDirtSpecks()
+    {
+        constexpr uint32_t sampleSide = 96;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"sand", 100, true, uint8_t(StyleKind::Grass)},
+             {"water", 101, true, uint8_t(StyleKind::Water)},
+             {"dirt", 102, true, uint8_t(StyleKind::Dirt)}},
+            {{1}, {2}, {3}, {3, {300}, false, true}},
+            std::vector<uint16_t>(sampleSide * sampleSide, 2)
+        };
+        for (uint32_t y = 10; y < sampleSide - 10; ++y) {
+            for (uint32_t x = 10; x < sampleSide - 10; ++x) {
+                sample.cells[y * sampleSide + x] = 1;
+            }
+        }
+        for (uint32_t y = 14; y < sampleSide - 14; y += 7) {
+            for (uint32_t x = 14; x < sampleSide - 14; x += 8) {
+                sample.cells[y * sampleSide + x] = 4;
+            }
+        }
+        for (const auto i : {23 * sampleSide + 17, 37 * sampleSide + 46, 69 * sampleSide + 67}) {
+            for (const auto delta : {0u, 1u, 2u, sampleSide, 2 * sampleSide, 2 * sampleSide + 1, 2 * sampleSide + 2}) {
+                sample.cells[i + delta] = 4;
+            }
+            sample.cells[i + sampleSide + 1] = 3;
+        }
+        const auto countDirt = [](std::span<const uint16_t> grounds, uint32_t side) {
+            size_t dirt = 0, singles = 0;
+            for (uint32_t y = 1; y + 1 < side; ++y) {
+                for (uint32_t x = 1; x + 1 < side; ++x) {
+                    const auto i = size_t(y) * side + x;
+                    if (grounds[i] == 3) {
+                        ++dirt;
+                        singles += grounds[i - 1] != 3 && grounds[i + 1] != 3 && grounds[i - side] != 3 && grounds[i + side] != 3;
+                    }
+                }
+            }
+            return std::pair {dirt, singles};
+        };
+        auto source = sample.cells;
+        std::ranges::replace(source, 4, 3);
+        const auto [sampleDirt, sampleSingles] = countDirt(source, sampleSide);
+        constexpr uint32_t side = 256;
+        constexpr uint64_t seed = 1729;
+        const GenerationRegion region {1000, 1000, 7, side, side};
+        require(buildExemplarGuide(sample, region, seed).zonesLand, "dirt speck fixture did not enable zoning");
+        const auto grid = synthesizeExample(sample, region, seed).value();
+        const auto [dirt, singles] = countDirt(grid.grounds, side);
+        require(dirt > 500, "quilt lost its dirt patches");
+        require(singles * sampleDirt <= sampleSingles * dirt, "quilt overproduced isolated dirt cells");
+        // A patch of four or more cells with an identical copy close by looks stamped.
+        std::vector<std::tuple<std::vector<uint32_t>, uint32_t, uint32_t>> patches;
+        std::vector<uint8_t> visited(grid.grounds.size());
+        for (size_t start = 0; start < grid.grounds.size(); ++start) {
+            if (grid.grounds[start] != 3 || visited[start]) {
+                continue;
+            }
+            std::vector<size_t> part {start};
+            visited[start] = 1;
+            for (size_t k = 0; k < part.size(); ++k) {
+                const auto x = part[k] % side, y = part[k] / side;
+                for (const auto [dx, dy] : {std::pair {1, 0}, std::pair {0, 1}, std::pair {-1, 0}, std::pair {0, -1}}) {
+                    const auto nx = x + dx, ny = y + dy;
+                    if (nx < side && ny < side && grid.grounds[ny * side + nx] == 3 && !visited[ny * side + nx]) {
+                        visited[ny * side + nx] = 1;
+                        part.push_back(ny * side + nx);
+                    }
+                }
+            }
+            if (part.size() < 4) {
+                continue;
+            }
+            const auto left = std::ranges::min(part, {}, [&](size_t i) { return i % side; }) % side;
+            const auto top = std::ranges::min(part) / side;
+            std::vector<uint32_t> shape;
+            for (const auto i : part) {
+                shape.push_back(uint32_t((i / side - top) << 16 | (i % side - left)));
+            }
+            std::ranges::sort(shape);
+            patches.emplace_back(std::move(shape), uint32_t(left), uint32_t(top));
+        }
+        size_t copies = 0;
+        for (size_t a = 0; a < patches.size(); ++a) {
+            const auto& [shape, x, y] = patches[a];
+            copies += std::ranges::any_of(std::span(patches).first(a), [&](const auto& other) {
+                const auto& [otherShape, ox, oy] = other;
+                return otherShape == shape && std::max(x, ox) - std::min(x, ox) < 32 && std::max(y, oy) - std::min(y, oy) < 32;
+            });
+        }
+        require(patches.size() >= 10, "quilt lost the larger dirt patches");
+        require(copies * 5 <= patches.size(), "quilt stamped identical dirt patches next to each other");
     }
 
     void nestedClumps()
@@ -569,6 +680,264 @@ namespace {
         }
     }
 
+    void legacyWalkwayFootprints()
+    {
+        constexpr unsigned side = 18;
+        Exemplar sample {
+            side,
+            side,
+            {{"grass", 100, true, 0}, {"water", 101, true, 4, false, true}, {"item planks", 102, false, 255, true}},
+            {{1}, {2}, {3}, {3, {300}}},
+            std::vector<uint16_t>(side * side, 1)
+        };
+        for (unsigned y = 2; y < 16; ++y) {
+            for (unsigned x = 6; x <= 8; ++x) {
+                sample.cells[y * side + x] = 2;
+            }
+        }
+        constexpr unsigned root = 6 * side + 6;
+        for (const auto offset : {0u, 1u, 2u, side, side + 1}) {
+            sample.cells[root + offset] = offset == 0 ? 4 : 3;
+        }
+        const GenerationRegion region {11, 19, 7, 87, 67};
+        const auto grid = synthesizeExample(sample, region, 1729).value();
+        const auto width = region.width;
+        size_t decks = 0;
+        size_t planks = 0;
+        for (size_t i = 0; i < grid.grounds.size(); ++i) {
+            planks += grid.grounds[i] == 3;
+            if (grid.labels[i] != 4) {
+                continue;
+            }
+            ++decks;
+            require(i % width > 0 && i % width + 3 < width && i + width + 2 < grid.grounds.size(), "deck crossed the map edge");
+            for (const auto offset : {0u, 1u, 2u, width, width + 1}) {
+                require(grid.grounds[i + offset] == 3 && grid.atomic[i + offset], "a legacy deck was cut by the quilt");
+            }
+            require(grid.grounds[i - 1] == 1 && grid.grounds[i + 3] == 1, "deck lost its landings");
+            require(grid.grounds[i + width + 2] == 2, "fill squared off the deck");
+        }
+        require(decks && planks == 5 * decks, "expected whole sampled decks in a legacy profile");
+    }
+
+    void walkwayTrimRequiresDeck()
+    {
+        constexpr unsigned side = 18;
+        constexpr uint16_t trim = 300, mudBorder = 301;
+        Exemplar sample {
+            side,
+            side,
+            {{"mud", 100, true, 1}, {"water", 101, true, 4, false, true}, {"item planks", 102, false, 255, true}},
+            {{1}, {2}, {3}, {1, {trim}, false, true}, {1, {trim, mudBorder}, false, true}, {1, {mudBorder}, false, true}},
+            std::vector<uint16_t>(side * side, 1)
+        };
+        for (unsigned y = 2; y < 16; ++y) {
+            for (unsigned x = 6; x <= 8; ++x) {
+                sample.cells[y * side + x] = y == 6 ? 3 : 2;
+            }
+            sample.cells[y * side + 5] = y == 6 ? 4 : (y == 5 || y == 7 ? 6 : 5);
+        }
+        ExemplarBorderShapes shapes;
+        shapes.fill(ExemplarBorderShape::Item);
+        shapes[trim] = ExemplarBorderShape::WalkwayTrim;
+        shapes[mudBorder] = ExemplarBorderShape::East;
+        const auto parts = extractWalkwayTrim(sample, shapes);
+        const GenerationRegion region {11, 19, 7, 87, 67};
+        const auto grid = synthesizeExample(sample, region, 1729, {}, {}, {}, false, &shapes, parts).value();
+        size_t attached = 0, naturalBorders = 0;
+        const auto checkTrim = [&](size_t i, const ExemplarStack& items) {
+            naturalBorders += std::ranges::contains(items, mudBorder);
+            if (std::ranges::contains(items, trim)) {
+                require(grid.grounds[i] == 1, "walkway trim replaced underlying mud");
+                require(i % region.width + 3 < region.width, "walkway trim ran off the row");
+                for (const auto offset : {1u, 2u, 3u}) {
+                    require(grid.grounds[i + offset] == 3 && grid.atomic[i + offset], "loose walkway trim has no sampled deck");
+                }
+                ++attached;
+            }
+        };
+        for (size_t i = 0; i < grid.labels.size(); ++i) {
+            require(grid.grounds[i] != 0, "walkway trim left an empty tile");
+            if (const auto label = grid.labels[i]) {
+                checkTrim(i, sample.labels[label - 1].items);
+            }
+        }
+        for (const auto& [cell, items] : grid.borderAdditions) {
+            checkTrim(cell, items);
+        }
+        require(attached && naturalBorders, "expected sampled walkway trim and ordinary mud borders");
+    }
+
+    void recoverUnlearnedBuildings()
+    {
+        constexpr uint32_t side = 64, houseWidth = 6, houseHeight = 5, house = 18 * side + 16, oversizedWidth = 40;
+        constexpr size_t minimumCopies = 4;
+        Exemplar sample {
+            side,
+            side,
+            {{"grass", 100, true, 0},
+             {"small floor", 101, true, 255},
+             {"large floor", 102, true, 255},
+             {"oversized floor", 103, true, 255}},
+            {{1}, {2}, {3}, {4}, {3, {200}}, {1, {201}, true}, {4, {202}}, {2, {203}}},
+            std::vector<uint16_t>(side * side, 1),
+            std::vector<uint32_t>(side * side)
+        };
+        for (const auto i : {4 * side + 4, 4 * side + 5, 5 * side + 4, 5 * side + 5}) {
+            sample.cells[i] = 2;
+            sample.groups[i] = 4 * side + 5;
+        }
+        sample.cells[4 * side + 4] = 8;
+        for (uint32_t y = 0; y < houseHeight; ++y) {
+            for (uint32_t x = 0; x < houseWidth; ++x) {
+                sample.cells[house + y * side + x] = 3;
+            }
+        }
+        sample.cells[house] = 5;
+        for (uint32_t x = 0; x < houseWidth; ++x) {
+            sample.cells[house - side + x] = 6;
+        }
+        // A learned fragment of the wall touches the ungrouped floor and wall cells.
+        sample.groups[house - side] = sample.groups[house - side + 1] = house - side + 1;
+        for (uint32_t x = 4; x < 4 + oversizedWidth; ++x) {
+            sample.cells[45 * side + x] = 4;
+        }
+        sample.cells[45 * side + 4] = 7;
+
+        const GenerationRegion region {31, 53, 7, 192, 160};
+        std::vector<uint8_t> protection(region.width * region.height);
+        for (uint32_t y = 0; y < region.height; ++y) {
+            protection[y * region.width + 62] = 1;
+        }
+        for (const uint64_t seed : {1729, 1730, 2026}) {
+            const auto grid = synthesizeExample(sample, region, seed, {}, protection).value();
+            size_t small = 0, smallFloors = 0, floors = 0, houses = 0, walls = 0, oversized = 0, oversizedFloors = 0;
+            for (size_t i = 0; i < grid.grounds.size(); ++i) {
+                require(!protection[i] || !grid.grounds[i], "a building crossed protected land");
+                smallFloors += grid.grounds[i] == 2;
+                floors += grid.grounds[i] == 3;
+                oversizedFloors += grid.grounds[i] == 4;
+                walls += grid.labels[i] == 6;
+                if (grid.grounds[i] > 1 || grid.labels[i] == 6) {
+                    require(grid.atomic[i], "a floor or wall was quilted independently");
+                }
+                if (grid.labels[i] == 8) {
+                    ++small;
+                    require(
+                        i % region.width + 1 < region.width && i / region.width + 1 < region.height, "a learned house crossed the edge"
+                    );
+                    for (const auto offset : {1u, region.width, region.width + 1}) {
+                        require(grid.labels[i + offset] == 2, "a learned house lost part of its floor");
+                    }
+                }
+                if (grid.labels[i] == 7) {
+                    ++oversized;
+                    require(i % region.width + oversizedWidth <= region.width, "an oversized building crossed the region edge");
+                    for (uint32_t x = 1; x < oversizedWidth; ++x) {
+                        require(grid.labels[i + x] == 4, "an oversized building lost part of its floor");
+                    }
+                }
+                if (grid.labels[i] != 5) {
+                    continue;
+                }
+                ++houses;
+                require(
+                    i >= region.width && i % region.width + houseWidth <= region.width && i / region.width + houseHeight <= region.height,
+                    "a building crossed the region edge"
+                );
+                for (uint32_t x = 0; x < houseWidth; ++x) {
+                    require(grid.labels[i - region.width + x] == 6, "a building lost part of its wall");
+                    for (uint32_t y = 0; y < houseHeight; ++y) {
+                        require(grid.grounds[i + y * region.width + x] == 3, "a building lost part of its floor");
+                    }
+                }
+            }
+            require(small >= minimumCopies && smallFloors == small * 4, "expected complete copies of the learned building");
+            require(
+                houses >= minimumCopies && floors == houses * houseWidth * houseHeight && walls == houses * houseWidth,
+                "expected complete copies of the recovered building"
+            );
+            require(
+                oversized >= minimumCopies && oversizedFloors == oversized * oversizedWidth,
+                "expected complete copies of a building wider than the quilt window"
+            );
+        }
+    }
+
+    void restoredTerrainUnderBuildings()
+    {
+        // Every sampled house stands on a dirt yard inside grass. The terrain restored under
+        // a quilted house that is not stamped again must continue the yard, not paste grass.
+        constexpr int sampleSide = 96, floorWidth = 6, floorHeight = 5, yard = 2;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"sand", 100, true, uint8_t(StyleKind::Shore)},
+             {"water", 101, true, uint8_t(StyleKind::Water)},
+             {"grass", 102, true, uint8_t(StyleKind::Grass)},
+             {"dirt", 103, true, uint8_t(StyleKind::Dirt)},
+             {"floor", 104, true, 255}},
+            {{1}, {2}, {3}, {4}, {5}, {4, {200}, true}},
+            std::vector<uint16_t>(sampleSide * sampleSide, 2),
+            std::vector<uint32_t>(sampleSide * sampleSide)
+        };
+        for (int y = 0; y < sampleSide; ++y) {
+            for (int x = 0; x < sampleSide; ++x) {
+                const auto distance = (x - 48) * (x - 48) + (y - 48) * (y - 48);
+                if (distance <= 40 * 40) {
+                    sample.cells[y * sampleSide + x] = distance > 32 * 32 ? 1 : 3;
+                }
+            }
+        }
+        for (const auto [left, top] : {std::pair {26, 30}, std::pair {44, 26}, std::pair {30, 50}, std::pair {52, 48}}) {
+            for (int y = top - 1 - yard; y < top + floorHeight + yard; ++y) {
+                for (int x = left - yard; x < left + floorWidth + yard; ++x) {
+                    const bool floor = x >= left && x < left + floorWidth && y >= top && y < top + floorHeight;
+                    const bool wall = y == top - 1 && x >= left && x < left + floorWidth;
+                    sample.cells[y * sampleSide + x] = floor ? 5 : wall ? 6 : 4;
+                }
+            }
+        }
+        constexpr uint32_t side = 192;
+        const GenerationRegion region {1000, 1000, 7, side, side};
+        size_t enclosed = 0, floors = 0;
+        for (const uint64_t seed : {1729, 1730, 2026}) {
+            require(buildExemplarGuide(sample, region, seed).zonesLand, "yard fixture did not enable zoning");
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            floors += std::ranges::count(grid.grounds, 5);
+            std::vector<uint8_t> seen(grid.grounds.size());
+            for (size_t start = 0; start < grid.grounds.size(); ++start) {
+                if (seen[start] || grid.grounds[start] != 3) {
+                    continue;
+                }
+                // A grass component that meets only dirt and buildings is a pasted block.
+                std::vector<size_t> part {start};
+                seen[start] = 1;
+                bool open = false;
+                for (size_t head = 0; head < part.size(); ++head) {
+                    const auto i = part[head];
+                    const auto x = i % side, y = i / side;
+                    for (const auto [dx, dy] : {std::pair {1, 0}, std::pair {-1, 0}, std::pair {0, 1}, std::pair {0, -1}}) {
+                        if ((dx < 0 && !x) || (dx > 0 && x + 1 == side) || (dy < 0 && !y) || (dy > 0 && y + 1 == side)) {
+                            open = true;
+                            continue;
+                        }
+                        const auto j = size_t(int(i) + dy * int(side) + dx);
+                        if (grid.grounds[j] == 3 && !seen[j]) {
+                            seen[j] = 1;
+                            part.push_back(j);
+                        }
+                        open |= grid.grounds[j] != 3 && grid.grounds[j] != 4 && !grid.atomic[j];
+                    }
+                }
+                enclosed += open ? 0 : part.size();
+            }
+        }
+        // Pasting the guide's class fill enclosed 448 grass cells here; regrowing the yard leaves 37.
+        require(floors > 0, "yard fixture placed no buildings");
+        require(enclosed < 120, "restored terrain pasted grass blocks into building yards");
+    }
+
     void seamStacks()
     {
         Exemplar sample {
@@ -740,6 +1109,171 @@ namespace {
         }
         require(placed > 0, "the rim rock was never placed");
         require(stranded == 0, "a rim rock was left inside solid mountain");
+    }
+
+    void enclosedRockPlateau()
+    {
+        constexpr int sampleSide = 128;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"grass", 100, true, uint8_t(StyleKind::Grass)},
+             {"mountain", 101, true, uint8_t(StyleKind::Rock), false, true},
+             {"plateau", 102, true, uint8_t(StyleKind::Rock)},
+             {"sand", 103, true, uint8_t(StyleKind::Shore)},
+             {"water", 104, true, uint8_t(StyleKind::Water)}},
+            {{1}, {2}, {3}, {4}, {5}, {2, {300}, true, true}, {2, {301}, true, false}},
+            std::vector<uint16_t>(sampleSide * sampleSide, 5)
+        };
+        for (int y = 0; y < sampleSide; ++y) {
+            for (int x = 0; x < sampleSide; ++x) {
+                const int dx = x - 64, dy = y - 64;
+                const auto i = size_t(y) * sampleSide + x;
+                if (dx * dx + dy * dy < 53 * 53) {
+                    sample.cells[i] = dx * dx + dy * dy < 37 * 37 ? 1 : 4;
+                }
+                const int rockY = y - 91;
+                if (dx * dx + 4 * rockY * rockY < 34 * 34) {
+                    sample.cells[i] = 2;
+                }
+            }
+        }
+        sample.groups.resize(sample.cells.size());
+        size_t learned = 0;
+        for (int x = 56; x <= 83; ++x) {
+            const int north = 88 + (x % 8) / 3;
+            const int south = 95 + (x % 7) / 3;
+            for (int y = north; y < south; ++y) {
+                sample.cells[y * sampleSide + x] = 3;
+                ++learned;
+            }
+            const auto rim = uint32_t(south * sampleSide + x);
+            sample.cells[rim] = 6;
+            if (x % 7 == 0) {
+                sample.cells[rim + sampleSide] = 7;
+                sample.groups[rim] = sample.groups[rim + sampleSide] = rim + 1;
+            }
+        }
+        constexpr uint32_t side = 256;
+        constexpr uint64_t seed = 1729;
+        const GenerationRegion region {1000, 1000, 7, side, side};
+        require(buildExemplarGuide(sample, region, seed).zonesLand, "plateau fixture did not enable zoning");
+        const auto grid = synthesizeExample(sample, region, seed).value();
+        const auto area = size_t(std::ranges::count(grid.grounds, 3));
+        require(10 * area * sample.cells.size() >= 9 * learned * grid.grounds.size(), "zoned quilt lost the enclosed plateau");
+        const auto neighbours = [](size_t i) {
+            const auto x = i % side, y = i / side;
+            return std::array {x ? i - 1 : i, x + 1 < side ? i + 1 : i, y ? i - side : i, y + 1 < side ? i + side : i};
+        };
+        std::vector<uint32_t> summits(grid.grounds.size());
+        std::vector<size_t> component;
+        uint32_t summitCount = 0;
+        for (size_t i = 0; i < grid.grounds.size(); ++i) {
+            if (grid.grounds[i] != 3 || summits[i]) {
+                continue;
+            }
+            summits[i] = ++summitCount;
+            component.assign(1, i);
+            for (size_t head = 0; head < component.size(); ++head) {
+                for (const auto next : neighbours(component[head])) {
+                    if (grid.grounds[next] == 3 && !summits[next]) {
+                        summits[next] = summitCount;
+                        component.push_back(next);
+                    }
+                }
+            }
+            require(component.size() <= 2 * learned, "a plateau exceeded twice the sampled area");
+        }
+        require(summitCount > 1, "plateau budget was not spread over multiple summits");
+
+        size_t outline = 0, longOutline = 0;
+        for (const int normal : {1, int(side), -1, -int(side)}) {
+            const int tangent = std::abs(normal) == 1 ? int(side) : 1;
+            const auto boundary = [&](int i) { return grid.grounds[i] == 3 && grid.grounds[i + normal] == 2; };
+            for (int y = 1; y + 1 < side; ++y) {
+                for (int x = 1; x + 1 < side; ++x) {
+                    const int i = y * side + x;
+                    if (!boundary(i) || boundary(i - tangent)) {
+                        continue;
+                    }
+                    const size_t remaining = side - (tangent == 1 ? x : y);
+                    size_t length = 1;
+                    while (length < remaining && boundary(i + int(length) * tangent)) {
+                        ++length;
+                    }
+                    outline += length;
+                    if (length >= 6) {
+                        longOutline += length;
+                    }
+                }
+            }
+        }
+        require(
+            outline && 3 * longOutline <= outline,
+            std::format("plateau edges in runs of six or more tiles: {}/{} (limit one third)", longOutline, outline).c_str()
+        );
+
+        std::vector<uint8_t> outside(grid.grounds.size());
+        component.clear();
+        for (size_t i = 0; i < grid.grounds.size(); ++i) {
+            if (grid.grounds[i] != 3 && (i < side || i >= side * (side - 1) || i % side == 0 || i % side == side - 1)) {
+                outside[i] = 1;
+                component.push_back(i);
+            }
+        }
+        for (size_t head = 0; head < component.size(); ++head) {
+            for (const auto next : neighbours(component[head])) {
+                if (grid.grounds[next] != 3 && !outside[next]) {
+                    outside[next] = 1;
+                    component.push_back(next);
+                }
+            }
+        }
+        require(component.size() + area == grid.grounds.size(), "plateau enclosed a plain mountain hole");
+
+        const auto supported = [&](int x, int y) {
+            for (int north = y - 2; north <= y; ++north) {
+                for (int west = x - 2; west <= x; ++west) {
+                    const auto row = [&](int dy) {
+                        return std::ranges::all_of(std::span(grid.grounds).subspan((north + dy) * side + west, 3), [](auto g) {
+                            return g == 3;
+                        });
+                    };
+                    if (row(0) && row(1) && row(2)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+        size_t cliffs = 0, paired = 0;
+        for (size_t i = 0; i < grid.labels.size(); ++i) {
+            if (grid.grounds[i] == 3) {
+                const int x = int(i % side), y = int(i / side);
+                require(x >= 5 && y >= 5 && x + 5 < side && y + 5 < side, "plateau reached the map frame");
+                require(supported(x, y), "plateau narrowed to fewer than three tiles");
+                for (int dy = std::max(-6, -y); dy <= std::min(6, int(side) - 1 - y); ++dy) {
+                    for (int dx = std::max(-6, -x); dx <= std::min(6, int(side) - 1 - x); ++dx) {
+                        const auto j = size_t(y + dy) * side + x + dx;
+                        require(!summits[j] || summits[j] == summits[i], "plateaus left insufficient space between cliff bands");
+                        if (std::max(std::abs(dx), std::abs(dy)) <= 4) {
+                            require(grid.grounds[j] == 2 || grid.grounds[j] == 3, "plateau hugged the massif outline");
+                        }
+                    }
+                }
+            }
+            if (grid.labels[i] == 6) {
+                require(i >= side && grid.grounds[i - side] == 3, "cliff did not face north towards the plateau");
+                ++cliffs;
+            } else if (grid.labels[i] == 7) {
+                require(
+                    i >= side && grid.labels[i - side] == 6 && grid.atomic[i] && grid.atomic[i - side],
+                    "cliff sprite was separated from its sampled footprint"
+                );
+                ++paired;
+            }
+        }
+        require(cliffs >= 20 && paired, "plateau lost its sampled cliff walls");
     }
 
     // Count straight runs of at least six cells along which ground a meets ground b.
@@ -982,6 +1516,190 @@ namespace {
         require(bare == 0, "sand left bare beside grass in an unseen neighbourhood");
     }
 
+    // The quilt can put a two-cell stone beside dirt even if the sample only shows it inside the sand.
+    // Check both a sampled stone-and-border stack and separate samples for the stone and border.
+    void objectEdges(bool hasSampledCombination)
+    {
+        constexpr int side = 128;
+        constexpr uint16_t plain = 1, border = 4, stone = 5, borderedStone = 6;
+        Exemplar sample {
+            side,
+            side,
+            {{"sand", 101, true, uint8_t(StyleKind::Grass)},
+             {"dirt", 102, true, uint8_t(StyleKind::Dirt)},
+             {"water", 103, true, uint8_t(StyleKind::Water)}},
+            {{1}, {2}, {3}, {1, {300}, false, true}, {1, {400}}, {1, {300, 400}, false, true}},
+            std::vector<uint16_t>(side * side, 3),
+            std::vector<uint32_t>(side * side)
+        };
+        const auto at = [&](int x, int y) -> uint16_t& { return sample.cells[size_t(y) * side + x]; };
+        for (int y = 0; y < side; ++y) {
+            for (int x = 0; x < side; ++x) {
+                const double dx = x - side / 2, dy = y - side / 2, angle = std::atan2(dy, dx);
+                if (std::hypot(dx, dy) < 50 + 4 * std::sin(3 * angle) + 3 * std::cos(5 * angle)) {
+                    at(x, y) = plain;
+                }
+            }
+        }
+        for (const auto [cx, cy] : {std::pair {46, 50}, {70, 42}, {82, 66}, {58, 82}, {42, 72}, {64, 62}, {54, 34}, {88, 48}}) {
+            for (int y = cy - 4; y <= cy + 4; ++y) {
+                for (int x = cx - 4; x <= cx + 4; ++x) {
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= 13 + (x + y) % 5) {
+                        at(x, y) = 2;
+                    }
+                }
+            }
+        }
+        for (int y = 1; y + 1 < side; ++y) {
+            for (int x = 1; x + 1 < side; ++x) {
+                if (at(x, y) == plain && (at(x - 1, y) == 2 || at(x + 1, y) == 2 || at(x, y - 1) == 2 || at(x, y + 1) == 2)) {
+                    at(x, y) = border;
+                }
+            }
+        }
+        for (int y = 3; y < side; y += 6) {
+            for (int x = 2 + y % 4; x + 1 < side; x += 7) {
+                const auto eligible = [&](uint16_t label) { return label == plain || (hasSampledCombination && label == border); };
+                if (!eligible(at(x, y)) || !eligible(at(x + 1, y))) {
+                    continue;
+                }
+                for (const auto part : {x, x + 1}) {
+                    at(part, y) = at(part, y) == border ? borderedStone : stone;
+                    sample.groups[size_t(y) * side + part] = uint32_t(y * side + x + 1);
+                }
+            }
+        }
+        require((std::ranges::count(sample.cells, borderedStone) > 0) == hasSampledCombination, "wrong stone fixture");
+        if (!hasSampledCombination) {
+            sample.labels.pop_back();
+        }
+        size_t bare = 0, objectEdges = 0, composedObjects = 0;
+        for (const auto seed : {17, 1729, 1730, 2026}) {
+            const GenerationRegion region {1000, 1000, 7, 256, 256};
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            const auto w = region.width;
+            std::vector<uint8_t> composed(grid.labels.size());
+            for (const auto& [cell, items] : grid.borderAdditions) {
+                require(items == ExemplarStack {300}, "edge repair borrowed an item other than the learned border");
+                composed[cell] = 1;
+                composedObjects += grid.atomic[cell];
+            }
+            for (uint32_t y = 1; y + 1 < region.height; ++y) {
+                for (uint32_t x = 1; x + 1 < w; ++x) {
+                    const auto i = size_t(y) * w + x;
+                    const auto label = grid.labels[i];
+                    if (grid.atomic[i]) {
+                        require(label == stone || label == borderedStone, "a stone object lost its item");
+                    }
+                    if (grid.grounds[i] == 1
+                        && (grid.grounds[i - 1] == 2 || grid.grounds[i + 1] == 2 || grid.grounds[i - w] == 2 || grid.grounds[i + w] == 2)) {
+                        objectEdges += grid.atomic[i];
+                        bare += label != border && label != borderedStone && !composed[i];
+                    }
+                }
+            }
+        }
+        require(objectEdges > 0, "no stone object placed beside dirt");
+        require(bare == 0, "a stone object beside dirt left the edge bare");
+        require(hasSampledCombination || composedObjects > 0, "no border composed with an unbordered stone");
+    }
+
+    void decoratedEdgeDirection()
+    {
+        constexpr int sampleSide = 128;
+        constexpr uint16_t sand = 1, grass = 2, water = 3, edged = 4, decoratedEdge = 5, east = 300, corner = 301, plant = 400;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"sand", 100, true, uint8_t(StyleKind::Shore)},
+             {"grass", 101, true, uint8_t(StyleKind::Grass)},
+             {"water", 102, true, uint8_t(StyleKind::Water)}},
+            {{sand}, {grass}, {water}, {sand, {east}, false, true}, {sand, {corner, plant}, false, true}},
+            std::vector<uint16_t>(sampleSide * sampleSide, water)
+        };
+        for (int y = 0; y < sampleSide; ++y) {
+            for (int x = 0; x < sampleSide; ++x) {
+                const double dx = x - sampleSide / 2, dy = y - sampleSide / 2, angle = std::atan2(dy, dx);
+                const double distance = std::hypot(dx, dy);
+                if (distance < 48 + 4 * std::sin(3 * angle)) {
+                    sample.cells[y * sampleSide + x] = distance < 28 + 5 * std::sin(4 * angle + 1) ? grass : sand;
+                }
+            }
+        }
+        for (int y = 1; y + 1 < sampleSide; ++y) {
+            for (int x = 1; x + 1 < sampleSide; ++x) {
+                const auto cell = y * sampleSide + x;
+                if (sample.cells[cell] == sand && sample.cells[cell + 1] == grass) {
+                    sample.cells[cell] = y % 8 == 3 ? decoratedEdge : edged;
+                }
+            }
+        }
+        ExemplarBorderShapes shapes;
+        shapes.fill(ExemplarBorderShape::Item);
+        shapes[east] = ExemplarBorderShape::East;
+        shapes[corner] = ExemplarBorderShape::OtherBorder;
+        constexpr uint32_t side = 256;
+        const auto grid = synthesizeExample(sample, {1000, 1000, 7, side, side}, 1729, {}, {}, {}, false, &shapes).value();
+        size_t decorated = 0;
+        for (const auto& [cell, items] : grid.borderAdditions) {
+            if (grid.labels[cell] == decoratedEdge && cell % side + 1 < side && grid.grounds[cell + 1] == grass) {
+                require(!grid.atomic[cell] && items == ExemplarStack {east}, "wrong border added under a plant");
+                ++decorated;
+            }
+        }
+        size_t expected = 0;
+        for (uint32_t cell = 0; cell < grid.labels.size(); ++cell) {
+            expected += grid.labels[cell] == decoratedEdge && cell % side + 1 < side && grid.grounds[cell + 1] == grass;
+        }
+        require(expected > 0, "fixture generated no decorated sand edge");
+        require(decorated == expected, "a corner sprite hid the missing east border under a plant");
+    }
+
+    void buildingEdges()
+    {
+        constexpr int sampleSide = 64;
+        constexpr uint16_t sand = 1, grass = 2, floor = 3, wall = 4, border = 5;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"sand", 100, true, uint8_t(StyleKind::Shore)}, {"grass", 101, true, uint8_t(StyleKind::Grass)}, {"floor", 102, true, 255}},
+            {{sand}, {grass}, {floor}, {sand, {200}, true}, {sand, {300}, false, true}},
+            std::vector<uint16_t>(sampleSide * sampleSide, sand),
+            std::vector<uint32_t>(sampleSide * sampleSide)
+        };
+        for (int y = 0; y < sampleSide; ++y) {
+            for (int x = 0; x < sampleSide; ++x) {
+                const int depth = std::min({x - 24, 55 - x, y - 8, 55 - y});
+                if (depth >= -1) {
+                    sample.cells[y * sampleSide + x] = depth >= 0 ? grass : border;
+                }
+            }
+        }
+        for (int y = 22; y < 28; ++y) {
+            for (int x = 10; x < 16; ++x) {
+                sample.cells[y * sampleSide + x] = (y == 22 || y == 27 || x == 10 || x == 15) ? wall : floor;
+            }
+        }
+        constexpr uint32_t side = 192;
+        const auto grid = synthesizeExample(sample, {1000, 1000, 7, side, side}, 1729).value();
+        size_t borderedWalls = 0;
+        std::vector<uint8_t> composed(grid.labels.size());
+        for (const auto& [cell, items] : grid.borderAdditions) {
+            require(items == ExemplarStack {300}, "wall border borrowed a blocking stack");
+            composed[cell] = 1;
+            borderedWalls += grid.labels[cell] == wall;
+        }
+        for (uint32_t cell = side + 1; cell + side + 1 < grid.labels.size(); ++cell) {
+            if (grid.labels[cell] == wall) {
+                require(grid.atomic[cell] && grid.grounds[cell] == sand, "stamped wall escaped its footprint");
+                for (const auto next : {cell - 1, cell + 1, cell - side, cell + side}) {
+                    require(grid.grounds[next] != grass || composed[cell], "stamped wall left a bare sand/grass edge");
+                }
+            }
+        }
+        require(borderedWalls > 0, "fixture generated no repaired building edges");
+    }
+
     void lakeFragments()
     {
         const GenerationRegion region {1000, 1000, 7, 48, 40};
@@ -1091,20 +1809,31 @@ int main()
 try {
     const auto sample = fixture();
     format(sample);
+    oversizedFootprints();
     guideGating(sample);
     macroGuide();
     islandZoning();
+    repeatedDirtSpecks();
     nestedClumps();
     synthesis(sample);
     geometry();
     legacyStructures();
+    legacyWalkwayFootprints();
+    walkwayTrimRequiresDeck();
+    recoverUnlearnedBuildings();
+    restoredTerrainUnderBuildings();
     seamStacks();
     rawGroundContext();
     massifs();
     strandedRims();
+    enclosedRockPlateau();
     longChannels();
     edgedPatches();
     mixedEdges();
+    objectEdges(true);
+    objectEdges(false);
+    decoratedEdgeDirection();
+    buildingEdges();
     lakeFragments();
     groundBorders();
     repair();

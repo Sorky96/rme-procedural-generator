@@ -72,16 +72,7 @@ if "!FULL_CLEAN!"=="1" (
     echo.
 )
 
-echo [1/6] Checking for Ninja...
-ninja --version >nul 2>&1
-if !ERRORLEVEL! neq 0 (
-    echo ERROR: Ninja was not found on your PATH.
-    echo Please install Ninja and ensure it is available on your PATH.
-    exit /b 1
-)
-echo OK - Ninja found.
-
-echo [2/6] Finding Visual C++ toolchain...
+echo [1/6] Finding Visual C++ toolchain...
 set "VW=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 if not exist "%VW%" set "VW=%ProgramFiles%\Microsoft Visual Studio\Installer\vswhere.exe"
 if not exist "%VW%" (
@@ -120,7 +111,7 @@ if !ERRORLEVEL! neq 0 (
 )
 echo OK - Environment initialized.
 
-echo [3/6] Locating vcpkg...
+echo [2/6] Locating vcpkg...
 set "VKD="
 if defined PRE_VCPKG_ROOT (
     if exist "%PRE_VCPKG_ROOT%\.vcpkg-root" set "VKD=%PRE_VCPKG_ROOT%"
@@ -141,6 +132,22 @@ if not defined VKD (
 )
 set "VCPKG_ROOT=%VKD%"
 echo OK - vcpkg found at: %VKD%
+
+echo [3/6] Checking for Ninja...
+set "NINJA_EXE="
+for /f "delims=" %%i in ('where ninja.exe 2^>nul') do (
+    if not defined NINJA_EXE set "NINJA_EXE=%%i"
+)
+if not defined NINJA_EXE (
+    for /d %%i in ("%VKD%\downloads\tools\ninja-*-windows") do (
+        if not defined NINJA_EXE if exist "%%~fi\ninja.exe" set "NINJA_EXE=%%~fi\ninja.exe"
+    )
+)
+if not defined NINJA_EXE (
+    echo ERROR: Ninja was not found on PATH or in the vcpkg downloads.
+    exit /b 1
+)
+echo OK - Ninja found at: !NINJA_EXE!
 
 echo [4/6] Configuring CMake (Ninja)...
 if not exist "%BUILD_DIR%" mkdir "%BUILD_DIR%"
@@ -175,6 +182,7 @@ if exist "%BUILD_DIR%\CMakeCache.txt" (
 cmake -G Ninja ^
       -S "%PROJECT_ROOT%" ^
       -B "%BUILD_DIR%" ^
+      "-DCMAKE_MAKE_PROGRAM:FILEPATH=!NINJA_EXE!" ^
       -DCMAKE_BUILD_TYPE=Release ^
       -DCMAKE_EXPORT_COMPILE_COMMANDS=ON ^
       -DCMAKE_TOOLCHAIN_FILE="%VKD%\scripts\buildsystems\vcpkg.cmake" ^

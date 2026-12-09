@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace rme::procedural {
@@ -53,7 +54,9 @@ namespace rme::procedural {
         bool operator==(const Exemplar&) const = default;
     };
 
+    inline constexpr size_t maxLearnedFootprintCells = 128;
     [[nodiscard]] bool validExemplar(const Exemplar& sample);
+    [[nodiscard]] bool hasOversizedFootprints(const Exemplar& sample);
     [[nodiscard]] std::string encodeExemplar(const Exemplar& sample);
     [[nodiscard]] std::optional<Exemplar> decodeExemplar(std::string_view text);
     [[nodiscard]] std::expected<Exemplar, std::string> mergeExemplars(std::span<const Exemplar* const> samples);
@@ -80,13 +83,34 @@ namespace rme::procedural {
     struct ExampleGrid {
         std::vector<uint16_t> grounds, labels;
         std::vector<uint8_t> atomic;
+        // Learned border pieces to add beneath the existing stack at a cell.
+        std::vector<std::pair<uint32_t, ExemplarStack>> borderAdditions;
         bool operator==(const ExampleGrid&) const = default;
     };
 
     enum class ExampleError { InvalidInput, Cancelled, AllocationFailed };
+    // Cardinal coverage of passable border sprites. Corners and other borders never satisfy a straight edge.
+    enum class ExemplarBorderShape : uint8_t {
+        East,
+        South,
+        West,
+        North,
+        SouthEast,
+        SouthWest,
+        NorthWest,
+        NorthEast,
+        OtherBorder,
+        Item,
+        WalkwayTrim
+    };
+    using ExemplarBorderShapes = std::array<ExemplarBorderShape, 1u << 16>;
+
+    // Keep the label indices so the original cell still identifies its sampled trim.
+    [[nodiscard]] std::vector<ExemplarStack> extractWalkwayTrim(Exemplar& sample, const ExemplarBorderShapes& shapes);
     [[nodiscard]] std::expected<ExampleGrid, ExampleError> synthesizeExample(
         const Exemplar& sample, const GenerationRegion& region, uint64_t seed, std::span<const uint8_t> mask = {},
-        std::span<const uint8_t> protection = {}, std::stop_token stop = {}, bool archipelago = false
+        std::span<const uint8_t> protection = {}, std::stop_token stop = {}, bool archipelago = false,
+        const ExemplarBorderShapes* borderShapes = nullptr, std::span<const ExemplarStack> walkwayTrim = {}
     );
     [[nodiscard]] std::vector<uint8_t> exampleClasses(const Exemplar& sample, std::span<const uint16_t> grounds);
     [[nodiscard]] uint64_t exampleWorkingBytes(const Exemplar& sample, const GenerationRegion& region);
