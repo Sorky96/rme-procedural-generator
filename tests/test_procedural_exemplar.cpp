@@ -15,6 +15,7 @@
 #include <span>
 #include <stdexcept>
 #include <tuple>
+#include <vector>
 
 using namespace rme::procedural;
 namespace {
@@ -297,6 +298,101 @@ namespace {
         }
         require(core > 1000 && grass * 10 >= core * 9, "quilt lost the grass core");
         require(coast > 300 && sand * 10 >= coast * 9, "quilt lost the sand ring");
+    }
+
+    void repeatedDirtSpecks()
+    {
+        constexpr uint32_t sampleSide = 96;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"sand", 100, true, uint8_t(StyleKind::Grass)},
+             {"water", 101, true, uint8_t(StyleKind::Water)},
+             {"dirt", 102, true, uint8_t(StyleKind::Dirt)}},
+            {{1}, {2}, {3}, {3, {300}, false, true}},
+            std::vector<uint16_t>(sampleSide * sampleSide, 2)
+        };
+        for (uint32_t y = 10; y < sampleSide - 10; ++y) {
+            for (uint32_t x = 10; x < sampleSide - 10; ++x) {
+                sample.cells[y * sampleSide + x] = 1;
+            }
+        }
+        for (uint32_t y = 14; y < sampleSide - 14; y += 7) {
+            for (uint32_t x = 14; x < sampleSide - 14; x += 8) {
+                sample.cells[y * sampleSide + x] = 4;
+            }
+        }
+        for (const auto i : {23 * sampleSide + 17, 37 * sampleSide + 46, 69 * sampleSide + 67}) {
+            for (const auto delta : {0u, 1u, 2u, sampleSide, 2 * sampleSide, 2 * sampleSide + 1, 2 * sampleSide + 2}) {
+                sample.cells[i + delta] = 4;
+            }
+            sample.cells[i + sampleSide + 1] = 3;
+        }
+        const auto countDirt = [](std::span<const uint16_t> grounds, uint32_t side) {
+            size_t dirt = 0, singles = 0;
+            for (uint32_t y = 1; y + 1 < side; ++y) {
+                for (uint32_t x = 1; x + 1 < side; ++x) {
+                    const auto i = size_t(y) * side + x;
+                    if (grounds[i] == 3) {
+                        ++dirt;
+                        singles += grounds[i - 1] != 3 && grounds[i + 1] != 3 && grounds[i - side] != 3 && grounds[i + side] != 3;
+                    }
+                }
+            }
+            return std::pair {dirt, singles};
+        };
+        auto source = sample.cells;
+        std::ranges::replace(source, 4, 3);
+        const auto [sampleDirt, sampleSingles] = countDirt(source, sampleSide);
+        constexpr uint32_t side = 256;
+        constexpr uint64_t seed = 1729;
+        const GenerationRegion region {1000, 1000, 7, side, side};
+        require(buildExemplarGuide(sample, region, seed).zonesLand, "dirt speck fixture did not enable zoning");
+        const auto grid = synthesizeExample(sample, region, seed).value();
+        const auto [dirt, singles] = countDirt(grid.grounds, side);
+        require(dirt > 500, "quilt lost its dirt patches");
+        require(singles * sampleDirt <= sampleSingles * dirt, "quilt overproduced isolated dirt cells");
+        // A patch of four or more cells with an identical copy close by looks stamped.
+        std::vector<std::tuple<std::vector<uint32_t>, uint32_t, uint32_t>> patches;
+        std::vector<uint8_t> visited(grid.grounds.size());
+        for (size_t start = 0; start < grid.grounds.size(); ++start) {
+            if (grid.grounds[start] != 3 || visited[start]) {
+                continue;
+            }
+            std::vector<size_t> part {start};
+            visited[start] = 1;
+            for (size_t k = 0; k < part.size(); ++k) {
+                const auto x = part[k] % side, y = part[k] / side;
+                for (const auto [dx, dy] : {std::pair {1, 0}, std::pair {0, 1}, std::pair {-1, 0}, std::pair {0, -1}}) {
+                    const auto nx = x + dx, ny = y + dy;
+                    if (nx < side && ny < side && grid.grounds[ny * side + nx] == 3 && !visited[ny * side + nx]) {
+                        visited[ny * side + nx] = 1;
+                        part.push_back(ny * side + nx);
+                    }
+                }
+            }
+            if (part.size() < 4) {
+                continue;
+            }
+            const auto left = std::ranges::min(part, {}, [&](size_t i) { return i % side; }) % side;
+            const auto top = std::ranges::min(part) / side;
+            std::vector<uint32_t> shape;
+            for (const auto i : part) {
+                shape.push_back(uint32_t((i / side - top) << 16 | (i % side - left)));
+            }
+            std::ranges::sort(shape);
+            patches.emplace_back(std::move(shape), uint32_t(left), uint32_t(top));
+        }
+        size_t copies = 0;
+        for (size_t a = 0; a < patches.size(); ++a) {
+            const auto& [shape, x, y] = patches[a];
+            copies += std::ranges::any_of(std::span(patches).first(a), [&](const auto& other) {
+                const auto& [otherShape, ox, oy] = other;
+                return otherShape == shape && std::max(x, ox) - std::min(x, ox) < 32 && std::max(y, oy) - std::min(y, oy) < 32;
+            });
+        }
+        require(patches.size() >= 10, "quilt lost the larger dirt patches");
+        require(copies * 5 <= patches.size(), "quilt stamped identical dirt patches next to each other");
     }
 
     void nestedClumps()
@@ -1717,6 +1813,7 @@ try {
     guideGating(sample);
     macroGuide();
     islandZoning();
+    repeatedDirtSpecks();
     nestedClumps();
     synthesis(sample);
     geometry();
