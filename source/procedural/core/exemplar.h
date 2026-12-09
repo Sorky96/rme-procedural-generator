@@ -54,7 +54,9 @@ namespace rme::procedural {
         bool operator==(const Exemplar&) const = default;
     };
 
+    inline constexpr size_t maxLearnedFootprintCells = 128;
     [[nodiscard]] bool validExemplar(const Exemplar& sample);
+    [[nodiscard]] bool hasOversizedFootprints(const Exemplar& sample);
     [[nodiscard]] std::string encodeExemplar(const Exemplar& sample);
     [[nodiscard]] std::optional<Exemplar> decodeExemplar(std::string_view text);
     [[nodiscard]] std::expected<Exemplar, std::string> mergeExemplars(std::span<const Exemplar* const> samples);

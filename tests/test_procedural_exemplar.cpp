@@ -92,6 +92,20 @@ namespace {
         return hash;
     }
 
+    void oversizedFootprints()
+    {
+        Exemplar sample;
+        require(!hasOversizedFootprints(sample), "profile without footprint metadata should not warn");
+        sample.groups.assign(2 * maxLearnedFootprintCells + 1, 0);
+        require(!hasOversizedFootprints(sample), "ungrouped cells should not warn");
+        std::fill_n(sample.groups.begin(), maxLearnedFootprintCells, 1);
+        constexpr auto secondGroup = uint32_t(maxLearnedFootprintCells + 1);
+        std::fill_n(sample.groups.begin() + maxLearnedFootprintCells, maxLearnedFootprintCells, secondGroup);
+        require(!hasOversizedFootprints(sample), "separate footprints at the cap should not warn");
+        sample.groups.back() = secondGroup;
+        require(hasOversizedFootprints(sample), "footprint over the cap should warn");
+    }
+
     void guideGating(const Exemplar& sample)
     {
         const GenerationRegion region {104, 312, 7, 128, 128};
@@ -1611,6 +1625,7 @@ int main()
 try {
     const auto sample = fixture();
     format(sample);
+    oversizedFootprints();
     guideGating(sample);
     macroGuide();
     islandZoning();

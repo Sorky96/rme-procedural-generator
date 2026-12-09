@@ -798,6 +798,12 @@ namespace rme::procedural {
     }
 
     // Binary little-endian records, encoded as lowercase hex for the tab-delimited profile.
+    bool hasOversizedFootprints(const Exemplar& sample)
+    {
+        std::map<uint32_t, size_t> sizes;
+        return std::ranges::any_of(sample.groups, [&](uint32_t group) { return group && ++sizes[group] > maxLearnedFootprintCells; });
+    }
+
     std::string encodeExemplar(const Exemplar& sample)
     {
         std::string out;

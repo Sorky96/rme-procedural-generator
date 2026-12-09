@@ -200,8 +200,7 @@ bool learnFootprints(Exemplar& sample)
     }
     // Small built structures (a stone bridge: its deck and the railings beside it) are placed whole. A cell is built when
     // its ground is no natural class nor walkway, or when it holds a wall-like item; 8-connected built cells form one
-    // structure, kept only up to maxStructureCells so a town floor stays ordinary terrain.
-    constexpr size_t maxStructureCells = 128;
+    // structure, kept only up to maxLearnedFootprintCells so a town floor stays ordinary terrain.
     const auto built = [&](uint32_t i) {
         if (!sample.cells[i]) {
             return false;
@@ -249,7 +248,7 @@ bool learnFootprints(Exemplar& sample)
     }
     for (uint32_t i = 0; i < sample.cells.size(); ++i) {
         const auto top = structureRoot(i);
-        if (isBuilt[i] && top != i && structureSize[top] <= maxStructureCells) {
+        if (isBuilt[i] && top != i && structureSize[top] <= maxLearnedFootprintCells) {
             join(i, top);
         }
     }
@@ -350,7 +349,7 @@ bool learnFootprints(Exemplar& sample)
     }
     for (uint32_t i = 0; i < sample.cells.size(); ++i) {
         const auto top = structureRoot(i);
-        if (top != i && structureSize[top] <= maxStructureCells) {
+        if (top != i && structureSize[top] <= maxLearnedFootprintCells) {
             join(i, top);
         }
     }
