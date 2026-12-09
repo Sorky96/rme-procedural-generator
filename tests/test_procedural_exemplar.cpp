@@ -9,6 +9,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <format>
 #include <iostream>
 #include <set>
 #include <span>
@@ -912,6 +913,171 @@ namespace {
         require(stranded == 0, "a rim rock was left inside solid mountain");
     }
 
+    void enclosedRockPlateau()
+    {
+        constexpr int sampleSide = 128;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"grass", 100, true, uint8_t(StyleKind::Grass)},
+             {"mountain", 101, true, uint8_t(StyleKind::Rock), false, true},
+             {"plateau", 102, true, uint8_t(StyleKind::Rock)},
+             {"sand", 103, true, uint8_t(StyleKind::Shore)},
+             {"water", 104, true, uint8_t(StyleKind::Water)}},
+            {{1}, {2}, {3}, {4}, {5}, {2, {300}, true, true}, {2, {301}, true, false}},
+            std::vector<uint16_t>(sampleSide * sampleSide, 5)
+        };
+        for (int y = 0; y < sampleSide; ++y) {
+            for (int x = 0; x < sampleSide; ++x) {
+                const int dx = x - 64, dy = y - 64;
+                const auto i = size_t(y) * sampleSide + x;
+                if (dx * dx + dy * dy < 53 * 53) {
+                    sample.cells[i] = dx * dx + dy * dy < 37 * 37 ? 1 : 4;
+                }
+                const int rockY = y - 91;
+                if (dx * dx + 4 * rockY * rockY < 34 * 34) {
+                    sample.cells[i] = 2;
+                }
+            }
+        }
+        sample.groups.resize(sample.cells.size());
+        size_t learned = 0;
+        for (int x = 56; x <= 83; ++x) {
+            const int north = 88 + (x % 8) / 3;
+            const int south = 95 + (x % 7) / 3;
+            for (int y = north; y < south; ++y) {
+                sample.cells[y * sampleSide + x] = 3;
+                ++learned;
+            }
+            const auto rim = uint32_t(south * sampleSide + x);
+            sample.cells[rim] = 6;
+            if (x % 7 == 0) {
+                sample.cells[rim + sampleSide] = 7;
+                sample.groups[rim] = sample.groups[rim + sampleSide] = rim + 1;
+            }
+        }
+        constexpr uint32_t side = 256;
+        constexpr uint64_t seed = 1729;
+        const GenerationRegion region {1000, 1000, 7, side, side};
+        require(buildExemplarGuide(sample, region, seed).zonesLand, "plateau fixture did not enable zoning");
+        const auto grid = synthesizeExample(sample, region, seed).value();
+        const auto area = size_t(std::ranges::count(grid.grounds, 3));
+        require(10 * area * sample.cells.size() >= 9 * learned * grid.grounds.size(), "zoned quilt lost the enclosed plateau");
+        const auto neighbours = [](size_t i) {
+            const auto x = i % side, y = i / side;
+            return std::array {x ? i - 1 : i, x + 1 < side ? i + 1 : i, y ? i - side : i, y + 1 < side ? i + side : i};
+        };
+        std::vector<uint32_t> summits(grid.grounds.size());
+        std::vector<size_t> component;
+        uint32_t summitCount = 0;
+        for (size_t i = 0; i < grid.grounds.size(); ++i) {
+            if (grid.grounds[i] != 3 || summits[i]) {
+                continue;
+            }
+            summits[i] = ++summitCount;
+            component.assign(1, i);
+            for (size_t head = 0; head < component.size(); ++head) {
+                for (const auto next : neighbours(component[head])) {
+                    if (grid.grounds[next] == 3 && !summits[next]) {
+                        summits[next] = summitCount;
+                        component.push_back(next);
+                    }
+                }
+            }
+            require(component.size() <= 2 * learned, "a plateau exceeded twice the sampled area");
+        }
+        require(summitCount > 1, "plateau budget was not spread over multiple summits");
+
+        size_t outline = 0, longOutline = 0;
+        for (const int normal : {1, int(side), -1, -int(side)}) {
+            const int tangent = std::abs(normal) == 1 ? int(side) : 1;
+            const auto boundary = [&](int i) { return grid.grounds[i] == 3 && grid.grounds[i + normal] == 2; };
+            for (int y = 1; y + 1 < side; ++y) {
+                for (int x = 1; x + 1 < side; ++x) {
+                    const int i = y * side + x;
+                    if (!boundary(i) || boundary(i - tangent)) {
+                        continue;
+                    }
+                    const size_t remaining = side - (tangent == 1 ? x : y);
+                    size_t length = 1;
+                    while (length < remaining && boundary(i + int(length) * tangent)) {
+                        ++length;
+                    }
+                    outline += length;
+                    if (length >= 6) {
+                        longOutline += length;
+                    }
+                }
+            }
+        }
+        require(
+            outline && 3 * longOutline <= outline,
+            std::format("plateau edges in runs of six or more tiles: {}/{} (limit one third)", longOutline, outline).c_str()
+        );
+
+        std::vector<uint8_t> outside(grid.grounds.size());
+        component.clear();
+        for (size_t i = 0; i < grid.grounds.size(); ++i) {
+            if (grid.grounds[i] != 3 && (i < side || i >= side * (side - 1) || i % side == 0 || i % side == side - 1)) {
+                outside[i] = 1;
+                component.push_back(i);
+            }
+        }
+        for (size_t head = 0; head < component.size(); ++head) {
+            for (const auto next : neighbours(component[head])) {
+                if (grid.grounds[next] != 3 && !outside[next]) {
+                    outside[next] = 1;
+                    component.push_back(next);
+                }
+            }
+        }
+        require(component.size() + area == grid.grounds.size(), "plateau enclosed a plain mountain hole");
+
+        const auto supported = [&](int x, int y) {
+            for (int north = y - 2; north <= y; ++north) {
+                for (int west = x - 2; west <= x; ++west) {
+                    const auto row = [&](int dy) {
+                        return std::ranges::all_of(std::span(grid.grounds).subspan((north + dy) * side + west, 3), [](auto g) {
+                            return g == 3;
+                        });
+                    };
+                    if (row(0) && row(1) && row(2)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+        size_t cliffs = 0, paired = 0;
+        for (size_t i = 0; i < grid.labels.size(); ++i) {
+            if (grid.grounds[i] == 3) {
+                const int x = int(i % side), y = int(i / side);
+                require(x >= 5 && y >= 5 && x + 5 < side && y + 5 < side, "plateau reached the map frame");
+                require(supported(x, y), "plateau narrowed to fewer than three tiles");
+                for (int dy = std::max(-6, -y); dy <= std::min(6, int(side) - 1 - y); ++dy) {
+                    for (int dx = std::max(-6, -x); dx <= std::min(6, int(side) - 1 - x); ++dx) {
+                        const auto j = size_t(y + dy) * side + x + dx;
+                        require(!summits[j] || summits[j] == summits[i], "plateaus left insufficient space between cliff bands");
+                        if (std::max(std::abs(dx), std::abs(dy)) <= 4) {
+                            require(grid.grounds[j] == 2 || grid.grounds[j] == 3, "plateau hugged the massif outline");
+                        }
+                    }
+                }
+            }
+            if (grid.labels[i] == 6) {
+                require(i >= side && grid.grounds[i - side] == 3, "cliff did not face north towards the plateau");
+                ++cliffs;
+            } else if (grid.labels[i] == 7) {
+                require(
+                    i >= side && grid.labels[i - side] == 6 && grid.atomic[i] && grid.atomic[i - side],
+                    "cliff sprite was separated from its sampled footprint"
+                );
+                ++paired;
+            }
+        }
+        require(cliffs >= 20 && paired, "plateau lost its sampled cliff walls");
+    }
+
     // Count straight runs of at least six cells along which ground a meets ground b.
     size_t straightSeams(std::span<const uint16_t> grounds, uint32_t width, uint32_t height, uint16_t a, uint16_t b)
     {
@@ -1458,6 +1624,7 @@ try {
     rawGroundContext();
     massifs();
     strandedRims();
+    enclosedRockPlateau();
     longChannels();
     edgedPatches();
     mixedEdges();

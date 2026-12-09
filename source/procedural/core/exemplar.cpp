@@ -6,9 +6,11 @@
 #include <algorithm>
 #include <bit>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <queue>
 #include <tuple>
 #include <unordered_set>
@@ -74,6 +76,685 @@ namespace rme::procedural {
                 });
             }
             return cells;
+        }
+        // Shift strips along long edges before matching the sampled cliff pieces. The
+        // coarse staircase is left in place, and the total change in summit area is bounded.
+        void refineSummit(
+            std::vector<uint32_t>& summits, size_t first, size_t area, size_t minimum, size_t maximum, int& areaDelta,
+            std::span<uint8_t> membership, std::span<const uint8_t> clearance, uint8_t edgeClearance, int width, int height,
+            uint16_t ground, uint16_t mountain, uint64_t seed, ExampleGrid& result
+        )
+        {
+            constexpr int longRun = 6, maxShift = 5, maxAreaDelta = 8;
+            constexpr uint8_t original = 2, added = 3;
+            const std::array sides {1, width, -1, -width};
+            const auto top = [&](int i) { return result.grounds[i] == ground; };
+            for (size_t j = first; j < summits.size(); ++j) {
+                membership[summits[j]] = original;
+            }
+            const auto supported = [&](int i) {
+                for (int y = -2; y <= 0; ++y) {
+                    for (int x = -2; x <= 0; ++x) {
+                        const int corner = i + y * width + x;
+                        bool full = true;
+                        for (int dy = 0; dy < 3 && full; ++dy) {
+                            for (int dx = 0; dx < 3; ++dx) {
+                                full &= top(corner + dy * width + dx);
+                            }
+                        }
+                        if (full) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            };
+            const auto along = [&](int i, int direction) {
+                const int x = i % width, y = i / width;
+                const int room = direction == 1 ? width - 1 - x : direction == -1 ? x : direction == width ? height - 1 - y : y;
+                for (int n = 1; n <= std::min(room, longRun); ++n) {
+                    if (top(i + direction * n)) {
+                        return n;
+                    }
+                }
+                return longRun + 1;
+            };
+            const std::array ring {1, width + 1, width, width - 1, -1, -width - 1, -width, 1 - width};
+            const auto connectedSides = [&](int i, bool plateau) {
+                // In the 3x3 neighbourhood, only arcs with a cardinal neighbour
+                // can be connected through the cell being changed.
+                const auto matches = [&](size_t n) { return top(i + ring[n % ring.size()]) == plateau; };
+                size_t first = 0;
+                while (first < ring.size() && matches(first)) {
+                    ++first;
+                }
+                bool hasSide = false;
+                int arcs = 0;
+                for (size_t n = first + 1; n < first + ring.size(); ++n) {
+                    if (!matches(n)) {
+                        hasSide = false;
+                    } else if (n % 2 == 0 && !std::exchange(hasSide, true)) {
+                        ++arcs;
+                    }
+                }
+                return arcs <= 1;
+            };
+            struct Shift {
+                int start, length, offset, count, normal, tangent, gain;
+                bool outward;
+                uint64_t order;
+            };
+            std::vector<Shift> candidates;
+            for (int pass = 0; pass < 2; ++pass) {
+                candidates.clear();
+                for (size_t j = first; j < summits.size(); ++j) {
+                    const int i = int(summits[j]);
+                    if (!top(i)) {
+                        continue;
+                    }
+                    for (size_t side = 0; side < sides.size(); ++side) {
+                        const int normal = sides[side];
+                        const int clockwise = sides[(side + 1) % sides.size()];
+                        const auto onEdge = [&](int k) { return top(k) && !top(k + normal); };
+                        if (!onEdge(i)) {
+                            continue;
+                        }
+                        for (const int tangent : {clockwise, -clockwise}) {
+                            if (onEdge(i - tangent)) {
+                                continue;
+                            }
+                            int length = 1;
+                            while (onEdge(i + length * tangent)) {
+                                ++length;
+                            }
+                            if (length < longRun) {
+                                continue;
+                            }
+                            const auto add = [&](int offset, int count, bool outward) {
+                                const int tail = length - offset - count;
+                                const int gain = length - (offset >= longRun ? offset : 0) - (tail >= longRun ? tail : 0) - (offset != 0);
+                                const auto order = at(
+                                    seed, uint32_t(i), uint32_t(side * 2 + (tangent == clockwise)),
+                                    uint32_t(offset * 16 + count * 2 + outward)
+                                );
+                                candidates.push_back({i, length, offset, count, normal, tangent, gain, outward, order});
+                            };
+                            // Start at either end of the run and bevel a convex or concave corner.
+                            const bool outward = top(i - tangent + normal);
+                            if (outward || !top(i - tangent)) {
+                                for (int count = 2; count <= std::min(maxShift, length - 2); ++count) {
+                                    add(0, count, outward);
+                                }
+                            }
+                            // A short bulge can split the middle of a run without cutting a narrow bay.
+                            if (tangent == clockwise) {
+                                for (const int count : {3, 4}) {
+                                    for (int offset = 1; offset + count < length; ++offset) {
+                                        add(offset, count, true);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                std::ranges::sort(candidates, [](const Shift& a, const Shift& b) {
+                    return std::tie(a.gain, a.order) > std::tie(b.gain, b.order);
+                });
+                for (const auto& shift : candidates) {
+                    const auto [start, length, offset, count, normal, tangent, gain, outward, order] = shift;
+                    const int change = outward ? count : -count;
+                    if (std::abs(areaDelta + change) > maxAreaDelta || area + change < minimum || area + change > maximum) {
+                        continue;
+                    }
+                    bool fits = offset || (outward ? top(start - tangent + normal) : !top(start - tangent));
+                    for (int n = 0; n < length && fits; ++n) {
+                        const int i = start + n * tangent;
+                        fits = top(i) && !top(i + normal);
+                    }
+                    const int edit = start + offset * tangent + (outward ? normal : 0);
+                    for (int n = 0; n < count && fits; ++n) {
+                        const int i = edit + n * tangent;
+                        fits = top(i - normal);
+                        if (!fits || !outward) {
+                            continue;
+                        }
+                        fits = clearance[i] >= edgeClearance && !top(i + normal) && membership[i - normal] == original;
+                        // Growth used an eight-tile separation. Check that bulges on two summits
+                        // cannot reduce the gap to six tiles.
+                        const int x = i % width, y = i / width;
+                        for (int dy = std::max(-6, -y); dy <= std::min(6, height - 1 - y) && fits; ++dy) {
+                            for (int dx = std::max(-6, -x); dx <= std::min(6, width - 1 - x) && fits; ++dx) {
+                                const int k = i + dy * width + dx;
+                                fits = !top(k) || membership[k] >= original;
+                            }
+                        }
+                    }
+                    if (!fits) {
+                        continue;
+                    }
+                    int changed = 0;
+                    while (changed < count) {
+                        const int i = edit + changed * tangent;
+                        if (!connectedSides(i, !outward)) {
+                            break;
+                        }
+                        result.grounds[i] = outward ? ground : mountain;
+                        ++changed;
+                    }
+                    fits = changed == count;
+                    for (int n = 0; n < count && fits; ++n) {
+                        const int i = edit + n * tangent;
+                        if (outward) {
+                            fits = supported(i) && std::ranges::none_of(sides, [&](int d) {
+                                       const int gap = along(i, d);
+                                       return gap > 1 && gap <= longRun;
+                                   });
+                        } else {
+                            fits = along(i, 1) + along(i, -1) > longRun && along(i, width) + along(i, -width) > longRun;
+                            for (int dy = -2; dy <= 2 && fits; ++dy) {
+                                for (int dx = -2; dx <= 2 && fits; ++dx) {
+                                    const int k = i + dy * width + dx;
+                                    fits = !top(k) || supported(k);
+                                }
+                            }
+                        }
+                    }
+                    if (!fits) {
+                        for (int n = 0; n < changed; ++n) {
+                            result.grounds[edit + n * tangent] = outward ? mountain : ground;
+                        }
+                        continue;
+                    }
+                    // Removed cells are still listed so their labels can be reset with the rest of the summit.
+                    if (outward) {
+                        for (int n = 0; n < count; ++n) {
+                            const int i = edit + n * tangent;
+                            if (membership[i] < original) {
+                                membership[i] = added;
+                                summits.push_back(i);
+                            }
+                        }
+                    }
+                    area += change;
+                    areaDelta += change;
+                }
+            }
+            for (size_t j = first; j < summits.size(); ++j) {
+                membership[summits[j]] = 1;
+            }
+        }
+
+        // A secondary rock ground surrounded by one massif can be rare in the quilt even when its
+        // sampled patch is accepted: the next overlapping window can erase the whole contact.
+        void placeRockPlateau(
+            const Exemplar& sample, std::span<const uint16_t> source, uint16_t mountain, const GenerationRegion& region, uint64_t seed,
+            std::stop_token stop, ExampleGrid& result, std::span<uint32_t> provenance, std::span<const uint16_t> baseLabel,
+            std::span<const uint32_t> nextMember
+        )
+        {
+            if (!mountain) {
+                return;
+            }
+            const auto sw = int(sample.width), sh = int(sample.height);
+            const auto width = int(region.width), height = int(region.height);
+            constexpr std::array sides {std::pair {1, 0}, std::pair {0, 1}, std::pair {-1, 0}, std::pair {0, -1}};
+            const auto step = [](uint32_t i, int dx, int dy, int w, int h) -> std::optional<uint32_t> {
+                const int x = int(i % w) + dx, y = int(i / w) + dy;
+                return x >= 0 && x < w && y >= 0 && y < h ? std::optional {uint32_t(y * w + x)} : std::nullopt;
+            };
+            const auto isSecondaryRock = [&](uint16_t ground) {
+                return ground && ground != mountain && sample.grounds[ground - 1].naturalClass == uint8_t(StyleKind::Rock)
+                    && !sample.grounds[ground - 1].walkway;
+            };
+            if (std::ranges::none_of(source, isSecondaryRock)) {
+                return;
+            }
+            std::vector<uint8_t> inspected(source.size());
+            std::vector<uint32_t> cells, plateau;
+            for (uint32_t i = 0; i < source.size() && !stop.stop_requested(); ++i) {
+                const auto ground = source[i];
+                if (!isSecondaryRock(ground) || inspected[i]) {
+                    continue;
+                }
+                cells.assign(1, i);
+                inspected[i] = 1;
+                bool enclosed = true, rim = false;
+                for (size_t cursor = 0; cursor < cells.size(); ++cursor) {
+                    const auto cell = cells[cursor];
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (!dx && !dy) {
+                                continue;
+                            }
+                            const auto next = step(cell, dx, dy, sw, sh);
+                            if (next && source[*next] == ground) {
+                                if (!inspected[*next]) {
+                                    inspected[*next] = 1;
+                                    cells.push_back(*next);
+                                }
+                            } else if (next && source[*next] == mountain) {
+                                rim |= (dx == 0 || dy == 0) && sample.labels[sample.cells[*next] - 1].manualBorder;
+                            } else {
+                                enclosed = false;
+                            }
+                        }
+                    }
+                }
+                if (enclosed && rim && cells.size() > plateau.size()) {
+                    plateau.swap(cells);
+                }
+            }
+            if (plateau.empty() || stop.stop_requested()) {
+                return;
+            }
+
+            const auto ground = source[plateau.front()];
+            const size_t occupied = std::ranges::count_if(source, std::identity {});
+            const size_t outputArea = std::ranges::count_if(result.grounds, std::identity {});
+            const size_t wanted = (outputArea * uint64_t(plateau.size()) + occupied / 2) / occupied;
+            uint64_t topX = 0, topY = 0;
+            for (const auto i : plateau) {
+                topX += i % sw;
+                topY += i / sw;
+            }
+            const auto learnHost = [&](std::span<const uint16_t> terrain, int w, int h, uint32_t first, auto&& mark) {
+                uint64_t sumX = 0, sumY = 0;
+                cells.assign(1, first);
+                mark(first);
+                for (size_t pos = 0; pos < cells.size() && !stop.stop_requested(); ++pos) {
+                    const auto i = cells[pos];
+                    sumX += i % w;
+                    sumY += i / w;
+                    for (const auto [dx, dy] : sides) {
+                        if (const auto j = step(i, dx, dy, w, h); j && (terrain[*j] == mountain || terrain[*j] == ground) && mark(*j)) {
+                            cells.push_back(*j);
+                        }
+                    }
+                }
+                return std::pair {int(sumX / cells.size()), int(sumY / cells.size())};
+            };
+            std::ranges::fill(inspected, 0);
+            const auto [sampleX, sampleY]
+                = learnHost(source, sw, sh, plateau.front(), [&](uint32_t i) { return !std::exchange(inspected[i], 1); });
+            const int offsetX = int(topX / plateau.size()) - sampleX;
+            const int offsetY = int(topY / plateau.size()) - sampleY;
+
+            // The learner can group its cliff border with a neighbouring rock sprite. Reuse
+            // the whole group only where its sampled ground neighbourhood still matches.
+            std::vector<uint32_t> rimGroups;
+            if (!sample.groups.empty()) {
+                for (const auto i : plateau) {
+                    for (const auto [dx, dy] : sides) {
+                        const auto j = *step(i, dx, dy, sw, sh);
+                        if (source[j] == mountain && sample.groups[j] && sample.labels[sample.cells[j] - 1].manualBorder) {
+                            rimGroups.push_back(sample.groups[j]);
+                        }
+                    }
+                }
+                std::ranges::sort(rimGroups);
+                rimGroups.erase(std::ranges::unique(rimGroups).begin(), rimGroups.end());
+                std::erase_if(rimGroups, [&](uint32_t root) {
+                    for (auto member = root; member; member = nextMember[member - 1]) {
+                        if (source[member - 1] != mountain) {
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+            }
+            const auto rimFits = [&](uint32_t root, int tx, int ty, bool quilted) {
+                const int dx = tx - int((root - 1) % sw), dy = ty - int((root - 1) / sw);
+                for (auto member = root; member; member = nextMember[member - 1]) {
+                    const auto from = member - 1;
+                    const int x = int(from % sw) + dx, y = int(from / sw) + dy;
+                    if (x < 1 || x + 1 >= width || y < 1 || y + 1 >= height) {
+                        return false;
+                    }
+                    const auto i = size_t(y) * width + x;
+                    if (quilted ? provenance[i] != member : result.atomic[i]) {
+                        return false;
+                    }
+                    for (int by = -1; by <= 1; ++by) {
+                        for (int bx = -1; bx <= 1; ++bx) {
+                            const auto neighbour = step(from, bx, by, sw, sh);
+                            if (!neighbour || source[*neighbour] != result.grounds[(y + by) * width + x + bx]) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                return true;
+            };
+            // Quilt windows can leave disconnected slices of the learned summit. Return
+            // those cells to the massif before growing the new summit. Other uses of the
+            // same ground and tiles owned by complete object footprints keep their stacks.
+            std::ranges::fill(inspected, 0);
+            for (const auto i : plateau) {
+                inspected[i] = 1;
+            }
+            size_t placed = 0;
+            for (size_t i = 0; i < result.grounds.size(); ++i) {
+                if (result.grounds[i] != ground) {
+                    continue;
+                }
+                if (result.atomic[i] || (provenance[i] && !inspected[provenance[i] - 1])) {
+                    ++placed;
+                    continue;
+                }
+                result.grounds[i] = mountain;
+                result.labels[i] = baseLabel[mountain];
+                provenance[i] = 0;
+            }
+
+            // The quilt can preserve an atomic rim after later patches remove its plateau.
+            // Remove its parts together before looking for room for new plateaus.
+            if (!rimGroups.empty()) {
+                for (uint32_t i = 0; i < provenance.size() && !stop.stop_requested(); ++i) {
+                    const auto root = provenance[i];
+                    if (!result.atomic[i] || !std::ranges::binary_search(rimGroups, root)
+                        || rimFits(root, int(i % width), int(i / width), true)) {
+                        continue;
+                    }
+                    for (auto member = root; member; member = nextMember[member - 1]) {
+                        const int dx = int((member - 1) % sw) - int((root - 1) % sw);
+                        const int dy = int((member - 1) / sw) - int((root - 1) / sw);
+                        const auto j = step(i, dx, dy, width, height);
+                        if (j && provenance[*j] == member && result.atomic[*j]) {
+                            result.atomic[*j] = 0;
+                            result.labels[*j] = baseLabel[result.grounds[*j]];
+                            provenance[*j] = 0;
+                        }
+                    }
+                }
+            }
+            if (placed >= wanted || stop.stop_requested()) {
+                return;
+            }
+            const auto stampRim = [&](uint32_t root, int tx, int ty) {
+                if (!rimFits(root, tx, ty, false)) {
+                    return false;
+                }
+                const int dx = tx - int((root - 1) % sw), dy = ty - int((root - 1) / sw);
+                for (auto member = root; member; member = nextMember[member - 1]) {
+                    const auto from = member - 1;
+                    const int x = int(from % sw) + dx, y = int(from / sw) + dy;
+                    const size_t i = size_t(y) * width + x;
+                    result.labels[i] = sample.cells[from];
+                    result.atomic[i] = 1;
+                    provenance[i] = 0;
+                }
+                return true;
+            };
+            // Reserve enough plain rock for the cliff sprites and the massif outline.
+            // Two raster passes give Chebyshev clearance from non-rock, the frame and footprints.
+            constexpr int blockStep = 2, blockSide = 3, blockArea = blockSide * blockSide;
+            constexpr uint8_t edgeClearance = 5, summitClearance = 7;
+            std::vector<uint8_t> clearance(result.grounds.size());
+            for (int y = 1; y + 1 < height && !stop.stop_requested(); ++y) {
+                for (int x = 1; x + 1 < width; ++x) {
+                    const auto i = size_t(y) * width + x;
+                    if (result.grounds[i] == mountain && !result.atomic[i]) {
+                        clearance[i] = 1
+                            + std::min(
+                                           {clearance[i - 1], clearance[i - width - 1], clearance[i - width], clearance[i - width + 1],
+                                            uint8_t(edgeClearance - 1)}
+                            );
+                    }
+                }
+            }
+            for (int y = height - 2; y > 0 && !stop.stop_requested(); --y) {
+                for (int x = width - 2; x > 0; --x) {
+                    const auto i = size_t(y) * width + x;
+                    clearance[i] = std::min(
+                        clearance[i],
+                        uint8_t(1 + std::min({clearance[i + 1], clearance[i + width - 1], clearance[i + width], clearance[i + width + 1]}))
+                    );
+                }
+            }
+
+            // Use the sample's principal axis to bias growth along its diagonal or straight run.
+            const double meanX = double(topX) / plateau.size(), meanY = double(topY) / plateau.size();
+            double xx = 0, yy = 0, xy = 0;
+            for (const auto i : plateau) {
+                const auto dx = i % sw - meanX, dy = i / sw - meanY;
+                xx += dx * dx;
+                yy += dy * dy;
+                xy += dx * dy;
+            }
+            const double axis = std::atan2(2 * xy, xx - yy) / 2;
+            const double angle
+                = std::abs(axis) > 0.26 && std::abs(axis) < 1.31 ? std::lerp(axis, std::copysign(std::numbers::pi / 4, axis), 0.5) : axis;
+            const double spread = std::hypot(xx - yy, 2 * xy);
+            const double stretch = std::clamp(std::sqrt((xx + yy + spread) / std::max(1.0, xx + yy - spread)), 1.0, 3.5);
+
+            const int blocksWide = (width - 1) / blockStep, blocksHigh = (height - 1) / blockStep;
+            std::vector<uint8_t> available(size_t(blocksWide) * blocksHigh);
+            const auto blockFits = [&](uint32_t j) {
+                const int x = int(j % blocksWide) * blockStep, y = int(j / blocksWide) * blockStep;
+                for (int dy = 0; dy < blockSide; ++dy) {
+                    for (int dx = 0; dx < blockSide; ++dx) {
+                        if (clearance[size_t(y + dy) * width + x + dx] < edgeClearance) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            };
+            struct Host {
+                std::vector<uint32_t> starts;
+                size_t next = 0;
+            };
+            std::vector<Host> hosts;
+            std::vector<uint8_t> visited(result.grounds.size());
+            const size_t minimum = std::max<size_t>(blockArea, plateau.size() / 6);
+            const size_t maximum = std::max(minimum, 2 * plateau.size());
+            for (uint32_t i = 0; i < result.grounds.size() && !stop.stop_requested(); ++i) {
+                if (result.grounds[i] != mountain || visited[i]) {
+                    continue;
+                }
+                const auto [mx, my]
+                    = learnHost(result.grounds, width, height, i, [&](uint32_t j) { return !std::exchange(visited[j], 1); });
+                if (cells.size() < minimum || std::ranges::any_of(cells, [&](auto j) { return result.grounds[j] == ground; })) {
+                    continue;
+                }
+                Host host;
+                for (const auto i : cells) {
+                    const int x = int(i % width), y = int(i / width);
+                    if (x % blockStep == 0 && y % blockStep == 0 && x / blockStep < blocksWide && y / blockStep < blocksHigh) {
+                        const auto j = uint32_t((y / blockStep) * blocksWide + x / blockStep);
+                        if (blockFits(j)) {
+                            available[j] = 1;
+                            host.starts.push_back(j);
+                        }
+                    }
+                }
+                if (host.starts.size() * blockArea >= minimum) {
+                    const auto distance = [&](uint32_t j) {
+                        const auto dx = int64_t(j % blocksWide) * blockStep + blockSide / 2 - mx - offsetX;
+                        const auto dy = int64_t(j / blocksWide) * blockStep + blockSide / 2 - my - offsetY;
+                        return dx * dx + dy * dy;
+                    };
+                    std::ranges::sort(host.starts, {}, distance);
+                    hosts.push_back(std::move(host));
+                }
+            }
+
+            using Candidate = std::pair<double, uint32_t>;
+            std::priority_queue<Candidate, std::vector<Candidate>, std::greater<>> frontier;
+            std::vector<uint32_t> queued(available.size()), included(available.size()), grown, summits;
+            uint32_t attempt = 0;
+            constexpr std::array ring {std::pair {1, 0},  std::pair {1, 1},   std::pair {0, 1},  std::pair {-1, 1},
+                                       std::pair {-1, 0}, std::pair {-1, -1}, std::pair {0, -1}, std::pair {1, -1}};
+            constexpr int reserve = (summitClearance + blockSide - 2) / blockStep;
+            const auto canAdd = [&](uint32_t j) {
+                const auto occupied = [&](size_t i) {
+                    const auto [dx, dy] = ring[i % ring.size()];
+                    return included[j + dy * blocksWide + dx] == attempt;
+                };
+                // All empty cardinal neighbours must stay connected after adding this block.
+                // A disconnected arc can trap plain rock behind a new cliff ring.
+                size_t first = 0;
+                while (first < ring.size() && !occupied(first)) {
+                    ++first;
+                }
+                bool hasSide = false;
+                size_t openArcs = 0;
+                for (size_t i = first + 1; i < first + ring.size(); ++i) {
+                    if (occupied(i)) {
+                        hasSide = false;
+                    } else if (i % 2 == 0 && !std::exchange(hasSide, true)) {
+                        ++openArcs;
+                    }
+                }
+                if (openArcs > 1) {
+                    return false;
+                }
+                // A narrow inlet would put facing cliffs on the same summit.
+                for (const auto [dx, dy] : sides) {
+                    const int x = int(j % blocksWide), y = int(j / blocksWide);
+                    for (int d = 1; d <= reserve; ++d) {
+                        const int nx = x + d * dx, ny = y + d * dy;
+                        if (nx < 0 || nx >= blocksWide || ny < 0 || ny >= blocksHigh) {
+                            break;
+                        }
+                        if (included[size_t(ny) * blocksWide + nx] == attempt) {
+                            if (d != 1) {
+                                return false;
+                            }
+                            break;
+                        }
+                    }
+                }
+                return true;
+            };
+            const auto grow = [&](uint32_t centre, size_t remaining) {
+                ++attempt;
+                grown.clear();
+                frontier = {};
+                const int cx = int(centre % blocksWide), cy = int(centre / blocksWide);
+                const auto shapeSeed
+                    = at(seed, uint32_t(region.x) + cx * blockStep, uint32_t(region.y) + cy * blockStep, uint32_t(region.z));
+                const auto target = std::clamp(plateau.size() * (100 + (shapeSeed % 81)) / 100, minimum, maximum);
+                const size_t limit = remaining <= maximum && remaining < target + minimum ? remaining : std::min(target, remaining);
+                const double direction = angle + (int((shapeSeed >> 8) % 31) - 15) / 100.0;
+                const double cosine = std::cos(direction), sine = std::sin(direction);
+                // Stop where the host pinches the shape, before growth can follow a long detour around its edge.
+                const double reach = 1.55 * std::sqrt(double(limit) / stretch) / (2 * blockStep) + 0.65;
+                frontier.emplace(0, centre);
+                queued[centre] = attempt;
+                size_t area = 0;
+                while (!frontier.empty() && area < limit && !stop.stop_requested()) {
+                    const auto [score, j] = frontier.top();
+                    if (score > reach) {
+                        break;
+                    }
+                    frontier.pop();
+                    if (j != centre && !canAdd(j)) {
+                        queued[j] = 0;
+                        continue;
+                    }
+                    // Adjacent stamps overlap by one tile. Charge only newly covered cells.
+                    size_t added = 0;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const bool covered = (dx && included[j + dx] == attempt) || (dy && included[j + dy * blocksWide] == attempt)
+                                || ((dx || dy) && included[j + dx + dy * blocksWide] == attempt);
+                            added += !covered;
+                        }
+                    }
+                    if (area + added > maximum) {
+                        continue;
+                    }
+                    area += added;
+                    included[j] = attempt;
+                    grown.push_back(j);
+                    for (const auto [dx, dy] : sides) {
+                        const auto k = j + dy * blocksWide + dx;
+                        if (!available[k] || queued[k] == attempt) {
+                            continue;
+                        }
+                        queued[k] = attempt;
+                        const int x = int(k % blocksWide), y = int(k / blocksWide);
+                        const auto u = (x - cx) * cosine + (y - cy) * sine;
+                        const auto v = (y - cy) * cosine - (x - cx) * sine;
+                        const auto variation = (at(shapeSeed, x, y, 0) % 256) / 340.0;
+                        frontier.emplace(std::max(std::abs(u) / stretch, std::abs(v)) + variation, k);
+                    }
+                }
+                return area;
+            };
+            // Take turns between massifs. A large host can carry several independent summits,
+            // each separated enough that even two-cell cliff footprints cannot meet.
+            int areaDelta = 0;
+            while (placed < wanted && !stop.stop_requested()) {
+                const size_t before = placed;
+                for (auto& host : hosts) {
+                    const size_t remaining = placed < wanted ? wanted - placed : 0;
+                    if (remaining < minimum) {
+                        break;
+                    }
+                    while (host.next < host.starts.size() && !stop.stop_requested()) {
+                        const auto centre = host.starts[host.next++];
+                        if (!available[centre]) {
+                            continue;
+                        }
+                        const auto area = grow(centre, remaining);
+                        if (area < minimum) {
+                            continue;
+                        }
+                        const auto first = summits.size();
+                        for (const auto j : grown) {
+                            const int bx = int(j % blocksWide), by = int(j / blocksWide);
+                            for (int y = std::max(0, by - reserve); y <= std::min(blocksHigh - 1, by + reserve); ++y) {
+                                for (int x = std::max(0, bx - reserve); x <= std::min(blocksWide - 1, bx + reserve); ++x) {
+                                    available[size_t(y) * blocksWide + x] = 0;
+                                }
+                            }
+                            for (int dy = 0; dy < blockSide; ++dy) {
+                                for (int dx = 0; dx < blockSide; ++dx) {
+                                    const auto k = uint32_t((by * blockStep + dy) * width + bx * blockStep + dx);
+                                    if (result.grounds[k] == ground) {
+                                        continue;
+                                    }
+                                    result.grounds[k] = ground;
+                                    summits.push_back(k);
+                                }
+                            }
+                        }
+                        refineSummit(
+                            summits, first, area, minimum, maximum, areaDelta, visited, clearance, edgeClearance, width, height, ground,
+                            mountain, at(seed, centre, 0, 0), result
+                        );
+                        for (size_t j = first; j < summits.size(); ++j) {
+                            const auto i = summits[j];
+                            result.labels[i] = baseLabel[result.grounds[i]];
+                            provenance[i] = 0;
+                        }
+                        placed += area;
+                        break;
+                    }
+                }
+                if (placed == before) {
+                    break;
+                }
+            }
+            for (const auto j : summits) {
+                if (result.grounds[j] != ground) {
+                    continue;
+                }
+                for (const auto [dx, dy] : sides) {
+                    const auto k = j + dy * width + dx;
+                    if (result.grounds[k] != mountain || result.atomic[k]) {
+                        continue;
+                    }
+                    const int x = int(k % width), y = int(k / width);
+                    for (const auto root : rimGroups) {
+                        if (stampRim(root, x, y)) {
+                            break;
+                        }
+                    }
+                }
+            }
         }
     } // namespace
 
@@ -2222,6 +2903,9 @@ namespace rme::procedural {
                 }
             }
             placeBuildings();
+            placeRockPlateau(
+                sample, source, classFill[classIndex(GuideClass::Rock)], region, seed, stop, result, provenance, baseLabel, nextMember
+            );
             // A part of a sampled object keeps its items. Where it lands at a new edge, it takes the sampled stack
             // that adds a matching stack's border pieces to those items. Items the sample shows in a stack without
             // border pieces count as the object's; the rest of a bordered stack counts as its border.
