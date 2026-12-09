@@ -2076,6 +2076,30 @@ namespace rme::procedural {
         const bool hasWater
             = std::ranges::any_of(sample.grounds, [](const auto& ground) { return ground.naturalClass == uint8_t(StyleKind::Water); });
         const auto learnedShore = hasWater ? shoreDensity(source, sw, sh) : std::vector<ShoreDensity> {};
+        size_t waterBrushes = 0;
+        for (size_t ground = 1; ground < learnedShore.size(); ++ground) {
+            waterBrushes += learnedShore[ground].area && sample.grounds[ground - 1].brush;
+        }
+        const bool mixedWater = waterBrushes > 1;
+        const auto splitsShore = [&](size_t i, uint16_t ground) {
+            // Even bits are cardinal neighbours. A continuous 8-cell ring path
+            // keeps those neighbours connected when the centre changes ground.
+            constexpr std::array ring {std::pair {1, 0},  std::pair {1, 1},   std::pair {0, 1},  std::pair {-1, 1},
+                                       std::pair {-1, 0}, std::pair {-1, -1}, std::pair {0, -1}, std::pair {1, -1}};
+            unsigned same = 0;
+            for (size_t j = 0; j < ring.size(); ++j) {
+                const auto [dx, dy] = ring[j];
+                const auto next = neighbour(i, dx, dy, width, height);
+                same |= unsigned(next && result.grounds[*next] == ground) << j;
+            }
+            constexpr unsigned cardinal = 0x55;
+            const auto start = same & cardinal;
+            unsigned connected = std::bit_floor(start);
+            for (size_t step = 0; step < ring.size() && (connected & start) != start; ++step) {
+                connected |= ((connected << 1) | (connected >> 1) | (connected << 7) | (connected >> 7)) & same;
+            }
+            return (connected & start) != start;
+        };
         if (hasWater) {
             constexpr int longestMeasuredRun = 24;
             std::vector<int> runLimit(stride, 4);
@@ -2114,10 +2138,13 @@ namespace rme::procedural {
             }
             const auto grounded = std::ranges::count_if(result.grounds, [](auto ground) { return ground != 0; });
             // Round patch-sized corners first, then clean up narrow tips and notches.
-            constexpr std::array radii {6, 4, 2, 1};
+            // Mixed water brushes get a second sweep: rounding one brush reshapes the other's shore.
+            constexpr std::array radii {6, 4, 2, 1, 6, 4, 2, 1};
             std::vector<uint32_t> minimumArea(stride);
             std::vector<uint16_t> before;
-            for (const int radius : radii) {
+            const auto passes = std::span(radii).first(mixedWater ? radii.size() : radii.size() / 2);
+            for (size_t pass = 0; pass < passes.size(); ++pass) {
+                const int radius = passes[pass];
                 if (stop.stop_requested()) {
                     return std::unexpected(ExampleError::Cancelled);
                 }
@@ -2126,7 +2153,7 @@ namespace rme::procedural {
                 std::vector<int> areaBias(stride);
                 for (size_t ground = 1; ground < stride; ++ground) {
                     const auto expected = int64_t(learnedShore[ground].area) * grounded;
-                    if (radius == radii.front()) {
+                    if (pass == 0) {
                         // Keep underrepresented water from losing any more area
                         // and give well-represented shores a small rounding margin.
                         const auto nearTarget = uint32_t(95 * expected / (100 * int64_t(occupied.size())));
@@ -2207,25 +2234,8 @@ namespace rme::procedural {
                             continue;
                         }
                     }
-                    if (water(current) && currentVotes > 1) {
-                        // Removing the centre must not strand parts of a lake.
-                        // The even bits are cardinal neighbours in the 8-cell ring.
-                        constexpr std::array ring {std::pair {1, 0},  std::pair {1, 1},   std::pair {0, 1},  std::pair {-1, 1},
-                                                   std::pair {-1, 0}, std::pair {-1, -1}, std::pair {0, -1}, std::pair {1, -1}};
-                        unsigned same = 0;
-                        for (size_t j = 0; j < ring.size(); ++j) {
-                            const auto [dx, dy] = ring[j];
-                            same |= unsigned(result.grounds[*neighbour(i, dx, dy, width, height)] == current) << j;
-                        }
-                        constexpr unsigned cardinal = 0x55;
-                        const auto start = same & cardinal;
-                        unsigned connected = std::bit_floor(start);
-                        for (size_t step = 0; step < ring.size() && (connected & start) != start; ++step) {
-                            connected |= ((connected << 1) | (connected >> 1) | (connected << 7) | (connected >> 7)) & same;
-                        }
-                        if ((connected & start) != start) {
-                            continue;
-                        }
+                    if (water(current) && currentVotes > 1 && splitsShore(i, current)) {
+                        continue;
                     }
                     const auto shore = rough[current] ? current : best;
                     const bool wet = best == shore;
@@ -2379,8 +2389,24 @@ namespace rme::procedural {
                 // Preserve fine shoreline detail when small pools are common in this brush.
                 usesSmallPools[shore] = 256 * poolArea >= learnedShore[shore].area;
             }
+            const auto groupInsidePool = [&](size_t cell, std::span<const size_t> cells) {
+                const auto copied = provenance[cell];
+                const auto root = copied ? groupOf(copied - 1) : 0;
+                if (!root || groupSizes[root - 1] > cells.size()) {
+                    return false;
+                }
+                for (auto member = root; member; member = nextMember[member - 1]) {
+                    const int dx = int((member - 1) % sw) - int((copied - 1) % sw);
+                    const int dy = int((member - 1) / sw) - int((copied - 1) / sw);
+                    const auto next = neighbour(cell, dx, dy, width, height);
+                    if (!next || !std::ranges::contains(cells, *next) || provenance[*next] != member || !result.atomic[*next]) {
+                        return false;
+                    }
+                }
+                return true;
+            };
             // Removing a tip can expose a shorter tip or an enclosed pool.
-            constexpr int cleanupPasses = 3;
+            const int cleanupPasses = mixedWater ? 6 : 3;
             for (int pass = 0; pass < cleanupPasses; ++pass) {
                 const auto density = shoreDensity(result.grounds, width, height);
                 auto excess = countFeatures(result.grounds, width, height);
@@ -2407,10 +2433,12 @@ namespace rme::procedural {
                     }
                     auto& remaining = excess[feature.shore][kindOf(feature, result.grounds[i])];
                     const auto cells = std::span(members).first(feature.size);
+                    const bool enclosedWater = mixedWater && water(result.grounds[i]) && feature.kind < fragmentLimit;
                     if (!remaining || std::ranges::any_of(cells, [&](auto cell) {
                             const auto ground = result.grounds[cell];
-                            return result.atomic[cell] || preserveContext[ground] || sample.grounds[ground - 1].walkway
-                                || (sealSeaChannels && inSeaChannel(cell));
+                            // A sampled object that lies wholly inside the pool goes with it.
+                            return (result.atomic[cell] && (!enclosedWater || !groupInsidePool(cell, cells))) || preserveContext[ground]
+                                || sample.grounds[ground - 1].walkway || (sealSeaChannels && inSeaChannel(cell));
                         })) {
                         continue;
                     }
@@ -2452,6 +2480,7 @@ namespace rme::procedural {
                         --remaining;
                         for (const auto cell : cells) {
                             result.grounds[cell] = replacement;
+                            result.atomic[cell] = 0;
                             resetStack(cell);
                         }
                     }
@@ -2897,7 +2926,9 @@ namespace rme::procedural {
                             const auto [dx, dy] = offsets[direction];
                             fits = allowed(around, result.grounds[*neighbour(i, dx, dy, width, height)], direction);
                         }
-                        if (fits) {
+                        // Mixed water brushes have distinct shores. A border repair
+                        // can cut a sea channel and strand its wave stacks on either side.
+                        if (fits && !(mixedWater && water(ground) && splitsShore(i, ground))) {
                             result.grounds[i] = around;
                             resetStack(i);
                             changed = true;

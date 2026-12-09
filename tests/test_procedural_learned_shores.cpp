@@ -7,7 +7,9 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
+#include <vector>
 
 namespace {
     using namespace rme::procedural;
@@ -19,7 +21,54 @@ namespace {
         }
     }
 
-    void checkProfile(const std::filesystem::path& path, uint32_t side, double minimumSeaShare, double maximumSeaShare)
+    struct ShoreLimits {
+        double edgesPerSeaCell;
+        size_t smallPools;
+    };
+
+    void checkShore(const ExampleGrid& grid, size_t side, uint16_t sea, const ShoreLimits& limits, const std::string& context)
+    {
+        std::vector<uint8_t> visited(grid.grounds.size());
+        std::vector<size_t> pool;
+        size_t seaCells = 0, edges = 0, smallPools = 0;
+        for (size_t i = 0; i < grid.grounds.size(); ++i) {
+            if (grid.grounds[i] != sea || visited[i]) {
+                continue;
+            }
+            pool.assign(1, i);
+            visited[i] = true;
+            bool touchesFrame = false;
+            for (size_t head = 0; head < pool.size(); ++head) {
+                const auto cell = pool[head];
+                const auto visit = [&](bool exists, size_t next) {
+                    if (!exists) {
+                        touchesFrame = true;
+                    } else if (grid.grounds[next] != sea) {
+                        ++edges;
+                    } else if (!visited[next]) {
+                        visited[next] = true;
+                        pool.push_back(next);
+                    }
+                };
+                visit(cell % side != 0, cell - 1);
+                visit(cell % side + 1 < side, cell + 1);
+                visit(cell >= side, cell - side);
+                visit(cell + side < grid.grounds.size(), cell + side);
+            }
+            seaCells += pool.size();
+            smallPools += !touchesFrame && pool.size() <= 4;
+        }
+        const double edgeDensity = double(edges) / seaCells;
+        require(
+            edgeDensity <= limits.edgesPerSeaCell && smallPools <= limits.smallPools,
+            std::format("{} has {:.4f} edges per sea tile and {} small pools", context, edgeDensity, smallPools)
+        );
+    }
+
+    void checkProfile(
+        const std::filesystem::path& path, uint32_t side, double minimumSeaShare, double maximumSeaShare,
+        std::optional<ShoreLimits> shoreLimits = std::nullopt
+    )
     {
         std::ifstream input(path, std::ios::binary);
         const std::string text {std::istreambuf_iterator<char>(input), {}};
@@ -40,6 +89,9 @@ namespace {
             require(!std::ranges::contains(grid->grounds, 0), context + " left an empty tile");
             const double share = double(std::ranges::count(grid->grounds, seaGround)) / grid->grounds.size();
             require(share >= minimumSeaShare && share <= maximumSeaShare, std::format("{} has {:.2f}% sea", context, 100 * share));
+            if (shoreLimits) {
+                checkShore(*grid, side, seaGround, *shoreLimits, context);
+            }
 
             size_t exposed = 0;
             for (size_t i = 0; i < grid->grounds.size(); ++i) {
@@ -64,7 +116,7 @@ try {
     require(argc == 2, "Expected the learned profile fixture directory");
     const std::filesystem::path fixtures = argv[1];
     checkProfile(fixtures / "swamp-simple-coast.profile", 48, 0.35, 0.48);
-    checkProfile(fixtures / "swamp-island.profile", 128, 0.25, 0.32);
+    checkProfile(fixtures / "swamp-island.profile", 256, 0.25, 0.32, ShoreLimits {0.52, 30});
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
