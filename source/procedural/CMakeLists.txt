@@ -157,6 +157,11 @@ add_executable(test_procedural_exemplar ${PROJECT_SOURCE_DIR}/tests/test_procedu
 target_link_libraries(test_procedural_exemplar PRIVATE rme_procedural_core)
 add_test(NAME test_procedural_exemplar COMMAND test_procedural_exemplar)
 
+add_executable(test_procedural_learned_shores ${PROJECT_SOURCE_DIR}/tests/test_procedural_learned_shores.cpp)
+target_link_libraries(test_procedural_learned_shores PRIVATE rme_procedural_core)
+add_test(NAME test_procedural_learned_shores
+    COMMAND test_procedural_learned_shores "${PROJECT_SOURCE_DIR}/tests/fixtures/procedural")
+
 add_executable(test_procedural_candidate_series ${PROJECT_SOURCE_DIR}/tests/test_procedural_candidate_series.cpp)
 target_link_libraries(test_procedural_candidate_series PRIVATE rme_procedural_core)
 add_test(NAME test_procedural_candidate_series COMMAND test_procedural_candidate_series)
