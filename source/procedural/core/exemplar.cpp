@@ -2572,6 +2572,137 @@ namespace rme::procedural {
                 }
             }
         }
+        if (mixedWater) {
+            const auto openSea = std::ranges::find(sample.grounds, "sea", &ExemplarGround::name);
+            if (openSea != sample.grounds.end()) {
+                const auto sea = uint16_t(openSea - sample.grounds.begin() + 1);
+                const auto& original = learnedShore[sea];
+                auto [area, edges] = shoreDensity(result.grounds, width, height)[sea];
+                const auto grounded = count - std::ranges::count(result.grounds, 0);
+                const auto roundingBudget = uint32_t(grounded / 100);
+                const auto minimumArea = area - std::min(area, roundingBudget);
+                const auto maximumArea = area + roundingBudget;
+                // A sea-to-swamp change leaves the inland depth bands alone. Limit the
+                // net changes across the broader land/water boundary more tightly.
+                const int landBudget = int(grounded / 250);
+                int landChange = 0;
+                const auto rough = [&] { return uint64_t(edges) * original.area > uint64_t(original.edges) * area; };
+                const auto editable = [&](size_t i) {
+                    const auto ground = result.grounds[i];
+                    return ground && !result.atomic[i] && !preserveContext[ground] && !sample.grounds[ground - 1].walkway
+                        && !(sealSeaFrame && inSeaFrame(uint32_t(i % width), uint32_t(i / width))) && !inSeaChannel(i);
+                };
+                const auto splitsWater = [&](size_t i) {
+                    const auto ground = result.grounds[i];
+                    return water(ground) && splitsShore(i, ground);
+                };
+                // A two-tile shelf can survive the one-cell filter: cutting either half on its
+                // own may leave as much shoreline as before. Judge it on its outside edges.
+                const auto round = [&](size_t first, std::optional<size_t> second) {
+                    const auto current = result.grounds[first];
+                    const bool wet = current == sea;
+                    using Edge = std::pair<uint16_t, unsigned>;
+                    std::array<Edge, 6> boundary {};
+                    size_t size = 0, opposite = 0;
+                    const auto collectEdges = [&](size_t cell, std::optional<size_t> other) {
+                        for (unsigned direction = 0; direction < offsets.size(); ++direction) {
+                            const auto [dx, dy] = offsets[direction];
+                            const auto next = neighbour(cell, dx, dy, width, height);
+                            if (!next || !result.grounds[*next]) {
+                                return false;
+                            }
+                            if (next != other) {
+                                const auto ground = result.grounds[*next];
+                                boundary[size++] = {ground, direction};
+                                opposite += (ground == sea) != wet;
+                            }
+                        }
+                        return true;
+                    };
+                    const int tiles = 1 + second.has_value();
+                    if ((wet ? area < minimumArea + tiles : area + tiles > maximumArea) || !collectEdges(first, second)
+                        || (second && !collectEdges(*second, first)) || 2 * opposite <= size || splitsWater(first)) {
+                        return false;
+                    }
+                    if (wet) {
+                        // Keep the surroundings of small pools pinned by a footprint.
+                        std::array<size_t, fragmentLimit + 2> pool {};
+                        const auto liveGround = [&](size_t i) { return result.grounds[i]; };
+                        const auto poolSize = enclosedFragment(liveGround, first, sea, width, height, pool);
+                        if (std::ranges::any_of(std::span(pool).first(poolSize), [&](size_t i) { return result.atomic[i]; })) {
+                            return false;
+                        }
+                    }
+                    const auto outside = std::span(boundary).first(size);
+                    const int waterTiles = water(current) + (second && water(result.grounds[*second]));
+                    uint16_t replacement = 0;
+                    int bestLandChange = 0;
+                    std::pair<bool, size_t> bestScore {};
+                    for (const auto& edge : outside) {
+                        const auto candidate = edge.first;
+                        const auto& terrain = sample.grounds[candidate - 1];
+                        // Extend adjacent water brushes with a sampled ground pair.
+                        // The border pass below rebuilds their manual shoreline stacks.
+                        if ((candidate == sea) == wet || !baseLabel[candidate] || terrain.walkway
+                            || (preserveContext[candidate] && !(water(candidate) && terrain.brush))
+                            || (second && !allowed(candidate, candidate, *second == first + 1 ? 0 : 1))) {
+                            continue;
+                        }
+                        const int delta = waterTiles - (water(candidate) ? tiles : 0);
+                        const auto votes = size_t(std::ranges::count(outside, candidate, &Edge::first));
+                        const auto score = std::pair {delta == 0, votes};
+                        if (score > bestScore && std::abs(landChange + delta) <= landBudget
+                            && std::ranges::all_of(outside, [&](const auto& edge) {
+                                   return allowed(candidate, edge.first, edge.second);
+                               })) {
+                            replacement = candidate;
+                            bestLandChange = delta;
+                            bestScore = score;
+                        }
+                    }
+                    if (!replacement) {
+                        return false;
+                    }
+                    result.grounds[first] = replacement;
+                    if (second && splitsWater(*second)) {
+                        result.grounds[first] = current;
+                        return false;
+                    }
+                    resetStack(first);
+                    if (second) {
+                        result.grounds[*second] = replacement;
+                        resetStack(*second);
+                    }
+                    area = wet ? area - tiles : area + tiles;
+                    edges -= uint32_t(2 * opposite - size);
+                    landChange += bestLandChange;
+                    return true;
+                };
+                constexpr int shelfPasses = 6;
+                for (int pass = 0; pass < shelfPasses && rough(); ++pass) {
+                    bool changed = false;
+                    for (size_t i = 0; i < count && rough() && !stop.stop_requested(); ++i) {
+                        if (!editable(i)) {
+                            continue;
+                        }
+                        if (round(i, std::nullopt)) {
+                            changed = true;
+                            continue;
+                        }
+                        for (const auto [dx, dy] : std::span(offsets).first<2>()) {
+                            if (const auto next = neighbour(i, dx, dy, width, height);
+                                next && (result.grounds[i] == sea) == (result.grounds[*next] == sea) && editable(*next) && round(i, next)) {
+                                changed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!changed || stop.stop_requested()) {
+                        break;
+                    }
+                }
+            }
+        }
         std::vector<uint8_t> buildingOnlyLabel;
         const auto placeBuildings = [&] {
             // Keep the original quilt and its coast repair intact. Replace the loose

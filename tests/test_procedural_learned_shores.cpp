@@ -24,13 +24,14 @@ namespace {
     struct ShoreLimits {
         double edgesPerSeaCell;
         size_t smallPools;
+        size_t pools;
     };
 
     void checkShore(const ExampleGrid& grid, size_t side, uint16_t sea, const ShoreLimits& limits, const std::string& context)
     {
         std::vector<uint8_t> visited(grid.grounds.size());
         std::vector<size_t> pool;
-        size_t seaCells = 0, edges = 0, smallPools = 0;
+        size_t seaCells = 0, edges = 0, smallPools = 0, pools = 0;
         for (size_t i = 0; i < grid.grounds.size(); ++i) {
             if (grid.grounds[i] != sea || visited[i]) {
                 continue;
@@ -57,11 +58,12 @@ namespace {
             }
             seaCells += pool.size();
             smallPools += !touchesFrame && pool.size() <= 4;
+            pools += !touchesFrame && pool.size() < 64;
         }
         const double edgeDensity = double(edges) / seaCells;
         require(
-            edgeDensity <= limits.edgesPerSeaCell && smallPools <= limits.smallPools,
-            std::format("{} has {:.4f} edges per sea tile and {} small pools", context, edgeDensity, smallPools)
+            edgeDensity <= limits.edgesPerSeaCell && smallPools <= limits.smallPools && pools <= limits.pools,
+            std::format("{} has {:.4f} edges per sea tile, {} pools up to 4 tiles and {} under 64", context, edgeDensity, smallPools, pools)
         );
     }
 
@@ -116,7 +118,7 @@ try {
     require(argc == 2, "Expected the learned profile fixture directory");
     const std::filesystem::path fixtures = argv[1];
     checkProfile(fixtures / "swamp-simple-coast.profile", 48, 0.35, 0.48);
-    checkProfile(fixtures / "swamp-island.profile", 256, 0.25, 0.32, ShoreLimits {0.52, 30});
+    checkProfile(fixtures / "swamp-island.profile", 256, 0.25, 0.32, ShoreLimits {0.473, 30, 55});
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
