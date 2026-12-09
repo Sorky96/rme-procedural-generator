@@ -592,16 +592,17 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
             }
             previous = cell + 1;
         }
-    } else if (
-        !plan.exampleLabels.empty() || !plan.exampleAtomic.empty() || !plan.exampleBorders.empty() || !plan.exampleWalkwayTrim.empty()
-    ) {
+    } else if (!plan.exampleLabels.empty() || !plan.exampleAtomic.empty() || !plan.exampleBorders.empty()
+               || !plan.exampleWalkwayTrim.empty()) {
         co_return std::unexpected(PreviewError::InvalidPlan);
     }
     // The cave floor's ground and wall come from their own profile fields, never from the surface brush slots.
     const GroundBrush* caveGroundBrush = cave ? groundBrush(plan.profile.caveGround) : nullptr;
     const GroundBrush* caveWallBrush = !cave ? nullptr : caveWallPieces ? caveGroundBrush : groundBrush(plan.profile.caveWall);
-    if (cave && (!caveGroundBrush || !caveWallBrush)) co_return std::unexpected(PreviewError::InvalidPlan);
-	std::array<const GroundBrush*, GroundProfile::surfaceWithFloorCount> brushes {};
+    if (cave && (!caveGroundBrush || !caveWallBrush)) {
+        co_return std::unexpected(PreviewError::InvalidPlan);
+    }
+    std::array<const GroundBrush*, GroundProfile::surfaceWithFloorCount> brushes {};
 	for (size_t i = 0; i < plan.profile.count; ++i) {
 		if (plan.profile.brushes[i].empty() || plan.profile.brushes[i].size() > 256) co_return std::unexpected(PreviewError::InvalidPlan);
         brushes[i] = upper && mountains ? groundBrush(i == 1 ? plan.profile.plateauCliff : plan.profile.plateauGround)
