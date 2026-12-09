@@ -584,6 +584,46 @@ namespace {
         }
     }
 
+    void legacyWalkwayFootprints()
+    {
+        constexpr unsigned side = 18;
+        Exemplar sample {
+            side,
+            side,
+            {{"grass", 100, true, 0}, {"water", 101, true, 4, false, true}, {"item planks", 102, false, 255, true}},
+            {{1}, {2}, {3}, {3, {300}}},
+            std::vector<uint16_t>(side * side, 1)
+        };
+        for (unsigned y = 2; y < 16; ++y) {
+            for (unsigned x = 6; x <= 8; ++x) {
+                sample.cells[y * side + x] = 2;
+            }
+        }
+        constexpr unsigned root = 6 * side + 6;
+        for (const auto offset : {0u, 1u, 2u, side, side + 1}) {
+            sample.cells[root + offset] = offset == 0 ? 4 : 3;
+        }
+        const GenerationRegion region {11, 19, 7, 87, 67};
+        const auto grid = synthesizeExample(sample, region, 1729).value();
+        const auto width = region.width;
+        size_t decks = 0;
+        size_t planks = 0;
+        for (size_t i = 0; i < grid.grounds.size(); ++i) {
+            planks += grid.grounds[i] == 3;
+            if (grid.labels[i] != 4) {
+                continue;
+            }
+            ++decks;
+            require(i % width > 0 && i % width + 3 < width && i + width + 2 < grid.grounds.size(), "deck crossed the map edge");
+            for (const auto offset : {0u, 1u, 2u, width, width + 1}) {
+                require(grid.grounds[i + offset] == 3 && grid.atomic[i + offset], "a legacy deck was cut by the quilt");
+            }
+            require(grid.grounds[i - 1] == 1 && grid.grounds[i + 3] == 1, "deck lost its landings");
+            require(grid.grounds[i + width + 2] == 2, "fill squared off the deck");
+        }
+        require(decks && planks == 5 * decks, "expected whole sampled decks in a legacy profile");
+    }
+
     void recoverUnlearnedBuildings()
     {
         constexpr uint32_t side = 64, houseWidth = 6, houseHeight = 5, house = 18 * side + 16, oversizedWidth = 40;
@@ -1633,6 +1673,7 @@ try {
     synthesis(sample);
     geometry();
     legacyStructures();
+    legacyWalkwayFootprints();
     recoverUnlearnedBuildings();
     restoredTerrainUnderBuildings();
     seamStacks();

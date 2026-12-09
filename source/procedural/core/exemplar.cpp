@@ -1042,15 +1042,17 @@ namespace rme::procedural {
             }
         }
         const auto learnedGroup = [&](size_t i) { return sample.groups.empty() ? 0u : sample.groups[i]; };
+        const auto walkway = [&](size_t i) { return sample.grounds[source[i] - 1].walkway; };
         const auto builtGround = [&](size_t i) {
             const auto& ground = sample.grounds[source[i] - 1];
             return ground.naturalClass == 255 && !ground.walkway && !ground.name.ends_with("mountain");
         };
         std::vector<uint32_t> groups;
-        // Legacy profiles have no footprint table. Reconstruct connected floors
-        // before choosing fill, so a patch can only place them as a unit.
-        if (sample.groups.empty() && std::ranges::any_of(occupied, builtGround)
-            && std::ranges::any_of(occupied, [&](auto i) { return sample.grounds[source[i] - 1].naturalClass != 255; })) {
+        // Legacy profiles have no footprint table. Reconstruct built floors and
+        // connected decks before quilting, keeping landings separate from the deck.
+        const bool legacyFloors = sample.groups.empty() && std::ranges::any_of(occupied, builtGround)
+            && std::ranges::any_of(occupied, [&](auto i) { return sample.grounds[source[i] - 1].naturalClass != 255; });
+        if (sample.groups.empty() && (legacyFloors || std::ranges::any_of(occupied, walkway))) {
             groups.resize(source.size());
             const auto root = [&](uint32_t i) {
                 while (groups[i - 1] != i) {
@@ -1059,12 +1061,12 @@ namespace rme::procedural {
                 return i;
             };
             for (const auto i : occupied) {
-                if (builtGround(i)) {
+                if (walkway(i) || (legacyFloors && builtGround(i))) {
                     groups[i] = i + 1;
                 }
             }
             for (const auto i : occupied) {
-                if (!builtGround(i)) {
+                if (!groups[i]) {
                     continue;
                 }
                 for (const auto [dx, dy] : {std::pair {1, 0}, std::pair {-1, 1}, std::pair {0, 1}, std::pair {1, 1}}) {
@@ -1073,7 +1075,7 @@ namespace rme::procedural {
                         continue;
                     }
                     const auto next = uint32_t(y) * sw + x;
-                    if (source[next] && builtGround(next)) {
+                    if (groups[next] && walkway(i) == walkway(next) && (!walkway(i) || !dx || !dy)) {
                         const auto a = root(i + 1), b = root(next + 1);
                         groups[std::max(a, b) - 1] = std::min(a, b);
                     }
@@ -1154,7 +1156,6 @@ namespace rme::procedural {
             return pairs.empty() ? sparsePairs.contains(pairKey(first, second, axis))
                                  : pairs[(axis * stride + first) * stride + second] != 0;
         };
-        const auto walkway = [&](size_t i) { return sample.grounds[source[i] - 1].walkway; };
         const auto passable = [&](size_t i) {
             return source[i] && !sample.grounds[source[i] - 1].blocking && !sample.labels[sample.cells[i] - 1].blocking;
         };
@@ -1172,6 +1173,7 @@ namespace rme::procedural {
         struct WalkwayPlacement {
             std::vector<uint32_t> landings;
             uint32_t copies = 0;
+            size_t cellsPerCopy = 0;
         };
         std::map<uint32_t, WalkwayPlacement> walkways;
         std::vector<uint8_t> visited(source.size());
@@ -1180,15 +1182,39 @@ namespace rme::procedural {
             if (stop.stop_requested()) {
                 return std::unexpected(ExampleError::Cancelled);
             }
-            if (!walkway(i) || groupOf(i) != i + 1) {
+            if (groupOf(i) != i + 1) {
                 continue;
             }
-            auto& shore = walkways[i + 1].landings;
+            auto first = i + 1;
+            while (first && !walkway(first - 1)) {
+                first = nextMember[first - 1];
+            }
+            if (!first) {
+                continue;
+            }
+            auto& placement = walkways[i + 1];
+            auto& shore = placement.landings;
+            placement.cellsPerCopy = occupied.size();
             uint32_t walkable = 0, start = i;
             for (auto member = i + 1; member; member = nextMember[member - 1]) {
                 if (passable(member - 1)) {
                     ++walkable;
                     start = member - 1;
+                }
+                const auto cell = member - 1;
+                if (cell % sw + 2 < sw && cell / sw + 2 < sh && walkway(cell)) {
+                    constexpr std::array columns {0u, 1u, 2u};
+                    const bool solid = std::ranges::all_of(columns, [&](auto y) {
+                        return std::ranges::all_of(columns, [&](auto x) {
+                            const auto next = cell + y * sw + x;
+                            return groupOf(next) == i + 1 && walkway(next);
+                        });
+                    });
+                    if (solid) {
+                        // Compact decks fit many more windows than irregular walks.
+                        // Count the space between sampled decks in their copy budget.
+                        placement.cellsPerCopy = sample.cells.size();
+                    }
                 }
             }
             if (!walkable) {
@@ -1614,6 +1640,14 @@ namespace rme::procedural {
                                         continue;
                                     }
                                     const auto previous = result.grounds[outside];
+                                    // Equal ground IDs alone can join unrelated decks at a cut.
+                                    // Only allow contact that continues the same sample translation.
+                                    if (walkway(i) && previous && sample.grounds[previous - 1].walkway
+                                        && (!from || neighbour(i, dx, dy, sw, sh) != from - 1)) {
+                                        cell = 0;
+                                        changed = true;
+                                        break;
+                                    }
                                     if (!allowed(source[i], previous, direction)) {
                                         cell = 0;
                                         changed = true;
@@ -1667,13 +1701,13 @@ namespace rme::procedural {
                                 for (auto member = group; member && whole; member = nextMember[member - 1]) {
                                     whole = includes(member - 1);
                                 }
-                                if (whole && walkway(i)) {
-                                    const auto deck = walkways.find(group);
-                                    whole = deck != walkways.end() && !deck->second.landings.empty()
-                                        && std::ranges::all_of(deck->second.landings, includes);
-                                    if (whole && refineQuilt && group == i + 1) {
-                                        // Keep an easy-to-fit deck from crowding out the other sampled shapes.
-                                        whole = uint64_t(deck->second.copies) * occupied.size() < examinedCells;
+                                if (whole && !walkways.empty()) {
+                                    if (const auto deck = walkways.find(group); deck != walkways.end()) {
+                                        whole = !deck->second.landings.empty() && std::ranges::all_of(deck->second.landings, includes);
+                                        if (whole && refineQuilt && group == i + 1) {
+                                            // Keep an easy-to-fit deck from crowding out the other sampled shapes.
+                                            whole = uint64_t(deck->second.copies) * deck->second.cellsPerCopy < examinedCells;
+                                        }
                                     }
                                 }
                                 if (!whole) {
@@ -1735,6 +1769,13 @@ namespace rme::procedural {
                                     score -= 24;
                                 }
                                 if (!from) {
+                                    const auto fill = result.grounds[outside];
+                                    if (refineQuilt && fill != ground && water(ground) && water(fill)
+                                        && groundAt(sx + nx, sy + ny) == ground) {
+                                        // A patch ending in the middle of a bog also creates a
+                                        // visible cut against the provisional water brush.
+                                        score -= 18;
+                                    }
                                     continue;
                                 }
                                 const auto previous = result.grounds[outside];
@@ -1818,10 +1859,14 @@ namespace rme::procedural {
                 for (int y = 0; y < ph; ++y) {
                     for (int x = 0; x < pw; ++x) {
                         const auto i = size_t(bestSy + y) * sw + bestSx + x;
-                        if (!best[y * windowSide + x] || groupOf(i) != i + 1 || !walkway(i)) {
+                        if (!best[y * windowSide + x] || groupOf(i) != i + 1) {
                             continue;
                         }
-                        auto& deck = walkways.at(uint32_t(i + 1));
+                        const auto found = walkways.find(uint32_t(i + 1));
+                        if (found == walkways.end()) {
+                            continue;
+                        }
+                        auto& deck = found->second;
                         ++deck.copies;
                         for (const auto shore : deck.landings) {
                             result.atomic[dest(int(shore % sw) - bestSx, int(shore / sw) - bestSy)] = 1;
