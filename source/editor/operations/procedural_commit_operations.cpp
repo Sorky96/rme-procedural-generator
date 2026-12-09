@@ -107,7 +107,8 @@ DrawOperations::commitValidatedTerrain(Editor& editor, const PreparedTerrain& pr
                 || !charge(unit.plan.exampleAtomic.capacity(), sizeof(uint8_t)) || !charge(exemplar->groups.capacity(), sizeof(uint32_t))
                 || !charge(exemplar->labels.capacity(), sizeof(ExemplarLabel))
                 || !charge(exemplar->grounds.capacity(), sizeof(ExemplarGround))
-                || !charge(unit.plan.exampleBorders.capacity(), sizeof(unit.plan.exampleBorders.front()))) {
+                || !charge(unit.plan.exampleBorders.capacity(), sizeof(unit.plan.exampleBorders.front()))
+                || !charge(unit.plan.exampleWalkwayTrim.capacity(), sizeof(uint16_t))) {
                 return std::unexpected(TerrainCommitFailure::MemoryLimit);
             }
             for (const auto& ground : exemplar->grounds) {

@@ -90,13 +90,27 @@ namespace rme::procedural {
 
     enum class ExampleError { InvalidInput, Cancelled, AllocationFailed };
     // Cardinal coverage of passable border sprites. Corners and other borders never satisfy a straight edge.
-    enum class ExemplarBorderShape : uint8_t { East, South, West, North, SouthEast, SouthWest, NorthWest, NorthEast, OtherBorder, Item };
+    enum class ExemplarBorderShape : uint8_t {
+        East,
+        South,
+        West,
+        North,
+        SouthEast,
+        SouthWest,
+        NorthWest,
+        NorthEast,
+        OtherBorder,
+        Item,
+        WalkwayTrim
+    };
     using ExemplarBorderShapes = std::array<ExemplarBorderShape, 1u << 16>;
 
+    // Keep the label indices so the original cell still identifies its sampled trim.
+    [[nodiscard]] std::vector<ExemplarStack> extractWalkwayTrim(Exemplar& sample, const ExemplarBorderShapes& shapes);
     [[nodiscard]] std::expected<ExampleGrid, ExampleError> synthesizeExample(
         const Exemplar& sample, const GenerationRegion& region, uint64_t seed, std::span<const uint8_t> mask = {},
         std::span<const uint8_t> protection = {}, std::stop_token stop = {}, bool archipelago = false,
-        const ExemplarBorderShapes* borderShapes = nullptr
+        const ExemplarBorderShapes* borderShapes = nullptr, std::span<const ExemplarStack> walkwayTrim = {}
     );
     [[nodiscard]] std::vector<uint8_t> exampleClasses(const Exemplar& sample, std::span<const uint16_t> grounds);
     [[nodiscard]] uint64_t exampleWorkingBytes(const Exemplar& sample, const GenerationRegion& region);

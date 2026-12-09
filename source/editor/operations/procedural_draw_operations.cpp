@@ -219,6 +219,12 @@ uint64_t hashPreviewSource(const GenerationSnapshot& snapshot, const GroundPlan&
                 }
             }
         }
+        if (!plan.exampleWalkwayTrim.empty()) {
+            hashField(hash, plan.exampleWalkwayTrim.size());
+            for (const auto id : plan.exampleWalkwayTrim) {
+                hashField(hash, id, 2);
+            }
+        }
     }
 	// Only with overlays, so plans without them keep their hash.
 	if (!plan.overlays.empty()) {
@@ -539,9 +545,11 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 		return brush ? brush->as<GroundBrush>() : nullptr;
 	};
     std::vector<uint16_t> exampleGroundIds, decorIds;
+    const auto walkwayTrim = [&](uint16_t id) { return std::ranges::binary_search(plan.exampleWalkwayTrim, id); };
     if (exemplar) {
         if (plan.profile.count || plan.config.algorithm != GenerationAlgorithm::Surface || cave || upper || !validExemplar(*exemplar)
-            || plan.exampleLabels.size() != plan.items.size() || plan.exampleAtomic.size() != plan.items.size()) {
+            || plan.exampleLabels.size() != plan.items.size() || plan.exampleAtomic.size() != plan.items.size()
+            || !std::ranges::is_sorted(plan.exampleWalkwayTrim)) {
             co_return std::unexpected(PreviewError::InvalidPlan);
         }
         for (const auto& ground : exemplar->grounds) {
@@ -584,13 +592,15 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
             }
             previous = cell + 1;
         }
-    } else if (!plan.exampleLabels.empty() || !plan.exampleAtomic.empty() || !plan.exampleBorders.empty()) {
+    } else if (
+        !plan.exampleLabels.empty() || !plan.exampleAtomic.empty() || !plan.exampleBorders.empty() || !plan.exampleWalkwayTrim.empty()
+    ) {
         co_return std::unexpected(PreviewError::InvalidPlan);
     }
-	// The cave floor's ground and wall come from their own profile fields, never from the surface brush slots.
-	const GroundBrush* caveGroundBrush = cave ? groundBrush(plan.profile.caveGround) : nullptr;
-	const GroundBrush* caveWallBrush = !cave ? nullptr : caveWallPieces ? caveGroundBrush : groundBrush(plan.profile.caveWall);
-	if (cave && (!caveGroundBrush || !caveWallBrush)) co_return std::unexpected(PreviewError::InvalidPlan);
+    // The cave floor's ground and wall come from their own profile fields, never from the surface brush slots.
+    const GroundBrush* caveGroundBrush = cave ? groundBrush(plan.profile.caveGround) : nullptr;
+    const GroundBrush* caveWallBrush = !cave ? nullptr : caveWallPieces ? caveGroundBrush : groundBrush(plan.profile.caveWall);
+    if (cave && (!caveGroundBrush || !caveWallBrush)) co_return std::unexpected(PreviewError::InvalidPlan);
 	std::array<const GroundBrush*, GroundProfile::surfaceWithFloorCount> brushes {};
 	for (size_t i = 0; i < plan.profile.count; ++i) {
 		if (plan.profile.brushes[i].empty() || plan.profile.brushes[i].size() > 256) co_return std::unexpected(PreviewError::InvalidPlan);
@@ -934,7 +944,10 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
                 if (exemplar->grounds[stack.ground - 1].item != plan.items[i]) {
                     co_return std::unexpected(PreviewError::InvalidPlan);
                 }
-                decorPlacements += std::ranges::find(stack.items, 0) - stack.items.begin();
+                const auto end = std::ranges::find(stack.items, 0);
+                decorPlacements += plan.exampleWalkwayTrim.empty()
+                    ? end - stack.items.begin()
+                    : std::ranges::count_if(stack.items.begin(), end, std::not_fn(walkwayTrim));
             }
         }
 		if (!plan.items[i]) continue;
@@ -1138,7 +1151,7 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 					!charge(uint64_t(tile->items.size())+maxBorderItems, 3*sizeof(std::unique_ptr<Item>)) ||
 					!charge(borderScratchBytes)) co_return std::unexpected(PreviewError::Limit);
 				GroundBorderCalculator::calculate(result.buffer_.get(), tile, true);
-                if (exemplar && !exemplar->bareBorders.empty()) {
+                if (exemplar && (!exemplar->bareBorders.empty() || !plan.exampleWalkwayTrim.empty())) {
                     std::span<const uint16_t> learned;
                     const int localX = position.x - r.x, localY = position.y - r.y;
                     if (localX >= 0 && uint32_t(localX) < r.width && localY >= 0 && uint32_t(localY) < r.height) {
@@ -1149,14 +1162,20 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
                     }
                     std::erase_if(tile->items, [&](const auto& item) {
                         const auto id = uint16_t(item->getID());
-                        return item->isBorder() && std::ranges::binary_search(exemplar->bareBorders, id)
-                            && !(shoreBorders[id] && std::ranges::contains(learned, id));
+                        return item->isBorder()
+                            && (walkwayTrim(id)
+                                || (std::ranges::binary_search(exemplar->bareBorders, id)
+                                    && !(shoreBorders[id] && std::ranges::contains(learned, id))));
                     });
                 }
-				const auto memory = estimateSnapshotTileMemory(*tile, tileBytes[i]+used-before, stop);
-				if (!memory) co_return std::unexpected(memory.error() == SnapshotMemoryError::Cancelled ? PreviewError::Cancelled : PreviewError::Limit);
-				used = before;
-				// Erasing borders can retain vector capacity. Never reclaim an
+                const auto memory = estimateSnapshotTileMemory(*tile, tileBytes[i] + used - before, stop);
+                if (!memory) {
+                    co_return std::unexpected(
+                        memory.error() == SnapshotMemoryError::Cancelled ? PreviewError::Cancelled : PreviewError::Limit
+                    );
+                }
+                used = before;
+                // Erasing borders can retain vector capacity. Never reclaim an
 				// estimate merely because the logical stack became smaller.
 				if (memory->bytes > tileBytes[i]) {
 					if (!charge(memory->bytes-tileBytes[i])) co_return std::unexpected(PreviewError::Limit);
@@ -1263,6 +1282,9 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
             for (const uint16_t id : exemplar->labels[plan.exampleLabels[i] - 1].items) {
                 if (!id) {
                     break;
+                }
+                if (walkwayTrim(id)) {
+                    continue;
                 }
                 auto item = Item::Create(id);
                 if (!item) {

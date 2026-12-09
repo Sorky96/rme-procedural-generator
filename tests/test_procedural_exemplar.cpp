@@ -624,6 +624,54 @@ namespace {
         require(decks && planks == 5 * decks, "expected whole sampled decks in a legacy profile");
     }
 
+    void walkwayTrimRequiresDeck()
+    {
+        constexpr unsigned side = 18;
+        constexpr uint16_t trim = 300, mudBorder = 301;
+        Exemplar sample {
+            side,
+            side,
+            {{"mud", 100, true, 1}, {"water", 101, true, 4, false, true}, {"item planks", 102, false, 255, true}},
+            {{1}, {2}, {3}, {1, {trim}, false, true}, {1, {trim, mudBorder}, false, true}, {1, {mudBorder}, false, true}},
+            std::vector<uint16_t>(side * side, 1)
+        };
+        for (unsigned y = 2; y < 16; ++y) {
+            for (unsigned x = 6; x <= 8; ++x) {
+                sample.cells[y * side + x] = y == 6 ? 3 : 2;
+            }
+            sample.cells[y * side + 5] = y == 6 ? 4 : (y == 5 || y == 7 ? 6 : 5);
+        }
+        ExemplarBorderShapes shapes;
+        shapes.fill(ExemplarBorderShape::Item);
+        shapes[trim] = ExemplarBorderShape::WalkwayTrim;
+        shapes[mudBorder] = ExemplarBorderShape::East;
+        const auto parts = extractWalkwayTrim(sample, shapes);
+        const GenerationRegion region {11, 19, 7, 87, 67};
+        const auto grid = synthesizeExample(sample, region, 1729, {}, {}, {}, false, &shapes, parts).value();
+        size_t attached = 0, naturalBorders = 0;
+        const auto checkTrim = [&](size_t i, const ExemplarStack& items) {
+            naturalBorders += std::ranges::contains(items, mudBorder);
+            if (std::ranges::contains(items, trim)) {
+                require(grid.grounds[i] == 1, "walkway trim replaced underlying mud");
+                require(i % region.width + 3 < region.width, "walkway trim ran off the row");
+                for (const auto offset : {1u, 2u, 3u}) {
+                    require(grid.grounds[i + offset] == 3 && grid.atomic[i + offset], "loose walkway trim has no sampled deck");
+                }
+                ++attached;
+            }
+        };
+        for (size_t i = 0; i < grid.labels.size(); ++i) {
+            require(grid.grounds[i] != 0, "walkway trim left an empty tile");
+            if (const auto label = grid.labels[i]) {
+                checkTrim(i, sample.labels[label - 1].items);
+            }
+        }
+        for (const auto& [cell, items] : grid.borderAdditions) {
+            checkTrim(cell, items);
+        }
+        require(attached && naturalBorders, "expected sampled walkway trim and ordinary mud borders");
+    }
+
     void recoverUnlearnedBuildings()
     {
         constexpr uint32_t side = 64, houseWidth = 6, houseHeight = 5, house = 18 * side + 16, oversizedWidth = 40;
@@ -1674,6 +1722,7 @@ try {
     geometry();
     legacyStructures();
     legacyWalkwayFootprints();
+    walkwayTrimRequiresDeck();
     recoverUnlearnedBuildings();
     restoredTerrainUnderBuildings();
     seamStacks();

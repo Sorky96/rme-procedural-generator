@@ -1007,9 +1007,32 @@ namespace rme::procedural {
         return atlas;
     }
 
+    std::vector<ExemplarStack> extractWalkwayTrim(Exemplar& sample, const ExemplarBorderShapes& shapes)
+    {
+        std::vector<ExemplarStack> trim;
+        for (size_t i = 0; i < sample.labels.size(); ++i) {
+            auto& label = sample.labels[i];
+            const auto isTrim = [&](uint16_t id) { return id && shapes[id] == ExemplarBorderShape::WalkwayTrim; };
+            if (!std::ranges::any_of(label.items, isTrim)) {
+                continue;
+            }
+            if (trim.empty()) {
+                trim.resize(sample.labels.size());
+            }
+            auto end = std::ranges::find(label.items, 0);
+            std::ranges::copy_if(label.items.begin(), end, trim[i].begin(), isTrim);
+            const auto removed = std::ranges::remove_if(label.items.begin(), end, isTrim);
+            std::fill(removed.begin(), end, 0);
+            label.manualBorder
+                &= std::ranges::any_of(label.items, [&](uint16_t id) { return id && shapes[id] != ExemplarBorderShape::Item; });
+        }
+        return trim;
+    }
+
     std::expected<ExampleGrid, ExampleError> synthesizeExample(
         const Exemplar& sample, const GenerationRegion& region, uint64_t seed, std::span<const uint8_t> mask,
-        std::span<const uint8_t> protection, std::stop_token stop, bool archipelago, const ExemplarBorderShapes* borderShapes
+        std::span<const uint8_t> protection, std::stop_token stop, bool archipelago, const ExemplarBorderShapes* borderShapes,
+        std::span<const ExemplarStack> walkwayTrim
     )
     try {
         const uint64_t count = uint64_t(region.width) * region.height;
@@ -1017,7 +1040,8 @@ namespace rme::procedural {
             return std::unexpected(ExampleError::Cancelled);
         }
         if (!validExemplar(sample) || !region.width || !region.height || count > 4'000'000 || region.x < 0 || region.y < 0 || region.z < 0
-            || (!mask.empty() && mask.size() != count) || (!protection.empty() && protection.size() != count)) {
+            || (!mask.empty() && mask.size() != count) || (!protection.empty() && protection.size() != count)
+            || (!walkwayTrim.empty() && walkwayTrim.size() != sample.labels.size())) {
             return std::unexpected(ExampleError::InvalidInput);
         }
         const uint32_t sw = sample.width, sh = sample.height;
@@ -2843,6 +2867,43 @@ namespace rme::procedural {
                 }
             }
         };
+        // A raw mountain base in a water-mapped swamp needs its sampled stack.
+        // Restore the neighbouring water brush where the quilt left the base exposed.
+        if (!walkwayTrim.empty()) {
+            const auto waterBrush = [&](uint16_t ground) { return water(ground) && sample.grounds[ground - 1].brush; };
+            uint16_t fallback = 0;
+            std::vector<uint8_t> rawWaterBase(stride);
+            for (size_t g = 1; g < stride; ++g) {
+                const auto& ground = sample.grounds[g - 1];
+                rawWaterBase[g] = water(uint16_t(g)) && !ground.brush && ground.blocking && ground.name.ends_with("mountain");
+                if (waterBrush(uint16_t(g)) && sourceCounts[g] > sourceCounts[fallback]) {
+                    fallback = uint16_t(g);
+                }
+            }
+            for (size_t i = 0; fallback && i < count; ++i) {
+                if (i % 4096 == 0 && stop.stop_requested()) {
+                    return std::unexpected(ExampleError::Cancelled);
+                }
+                if (!rawWaterBase[result.grounds[i]]) {
+                    continue;
+                }
+                const auto label = result.labels[i];
+                if (result.atomic[i] && label && sample.labels[label - 1].items.front()) {
+                    continue;
+                }
+                auto ground = fallback;
+                for (const auto [dx, dy] : offsets) {
+                    if (const auto next = neighbour(i, dx, dy, width, height); next && waterBrush(result.grounds[*next])) {
+                        ground = result.grounds[*next];
+                        break;
+                    }
+                }
+                result.grounds[i] = ground;
+                result.atomic[i] = 0;
+                resetStack(i);
+            }
+        }
+        std::map<uint32_t, ExemplarStack> additions;
         if (hasManualBorders && sw >= 3 && sh >= 3 && width >= 3 && height >= 3) {
             // Fill the canvas from matching neighbourhoods and repair bare edges
             // on quilted cells whose original neighbourhood changed.
@@ -3198,7 +3259,6 @@ namespace rme::procedural {
                     borderStencils.try_emplace(pattern, label);
                 }
             }
-            std::map<uint32_t, ExemplarStack> additions;
             const auto addBorder = [&](uint32_t i, uint16_t other, uint8_t side) {
                 const auto ground = result.grounds[i];
                 auto stencil = neighbourhood(result.grounds, i, width);
@@ -3409,7 +3469,6 @@ namespace rme::procedural {
                     }
                 }
             }
-            result.borderAdditions.assign(additions.begin(), additions.end());
         } else {
             placeBuildings();
         }
@@ -3441,6 +3500,48 @@ namespace rme::procedural {
         if (stop.stop_requested()) {
             return std::unexpected(ExampleError::Cancelled);
         }
+        if (!walkwayTrim.empty()) {
+            for (uint32_t i = 0; i < count; ++i) {
+                if (i % 4096 == 0 && stop.stop_requested()) {
+                    return std::unexpected(ExampleError::Cancelled);
+                }
+                if (!provenance[i]) {
+                    continue;
+                }
+                const auto from = provenance[i] - 1;
+                const auto& trim = walkwayTrim[sample.cells[from] - 1];
+                if (!trim.front() || result.grounds[i] != source[from]) {
+                    continue;
+                }
+                // A trim sprite belongs to a deck in the same sample translation. A
+                // deck from a different quilt patch cannot justify keeping it.
+                bool supported = false;
+                for (int dy = -1; dy <= 1 && !supported; ++dy) {
+                    for (int dx = -1; dx <= 1 && !supported; ++dx) {
+                        const auto src = neighbour(from, dx, dy, sw, sh);
+                        const auto dst = neighbour(i, dx, dy, width, height);
+                        supported = src && dst && source[*src] && walkway(*src) && result.atomic[*dst] && provenance[*dst] == *src + 1
+                            && result.grounds[*dst] == source[*src];
+                    }
+                }
+                if (!supported) {
+                    continue;
+                }
+                const auto label = result.labels[i];
+                const auto used
+                    = label ? size_t(std::ranges::find(sample.labels[label - 1].items, 0) - sample.labels[label - 1].items.begin()) : 0;
+                const auto existing = additions.find(i);
+                auto extra = existing == additions.end() ? ExemplarStack {} : existing->second;
+                auto end = std::ranges::find(extra, 0);
+                const auto available = exemplarStackSize - used - size_t(end - extra.begin());
+                if (available) {
+                    const auto length = size_t(std::ranges::find(trim, 0) - trim.begin());
+                    std::copy_n(trim.begin(), std::min(available, length), end);
+                    additions[i] = extra;
+                }
+            }
+        }
+        result.borderAdditions.assign(additions.begin(), additions.end());
         return result;
     } catch (const std::bad_alloc&) {
         return std::unexpected(ExampleError::AllocationFailed);
@@ -3465,6 +3566,8 @@ namespace rme::procedural {
         // Include the sparse border map while its entries are copied into the output grid.
         const auto contacts = std::min(4 * uint64_t(sample.cells.size()), grounds * (grounds - 1));
         const auto borderBytes = borders ? 40 * sample.cells.size() + 112 * cells + 144 * contacts + 96 * grounds : 0;
-        return 72 * cells + 64 * sample.cells.size() + adjacency + borderBytes + 65536 + exemplarGuideWorkingBytes(sample, region);
+        const auto trimBytes = uint64_t(sample.labels.size()) * sizeof(ExemplarStack);
+        return 72 * cells + 64 * sample.cells.size() + adjacency + borderBytes + trimBytes + 65536
+            + exemplarGuideWorkingBytes(sample, region);
     }
 } // namespace rme::procedural
