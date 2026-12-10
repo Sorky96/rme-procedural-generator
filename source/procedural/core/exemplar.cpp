@@ -2597,11 +2597,12 @@ namespace rme::procedural {
                     return ground && !result.atomic[i] && (!preserveContext[ground] || bog(ground)) && !sample.grounds[ground - 1].walkway
                         && !(sealSeaFrame && inSeaFrame(uint32_t(i % width), uint32_t(i / width))) && !inSeaChannel(i);
                 };
-                const auto narrow = [&](std::span<const uint16_t> grounds, size_t i, unsigned axis) {
+                const auto narrow = [&](std::span<const uint16_t> grounds, size_t i, unsigned axis, bool seaOnly) {
                     const auto [dx, dy] = offsets[axis];
+                    const auto phase = [&](uint16_t ground) { return seaOnly ? ground == sea : water(ground); };
                     const auto same = [&](int distance) {
                         const auto j = neighbour(i, dx * distance, dy * distance, width, height);
-                        return !j || !grounds[*j] || water(grounds[*j]) == water(grounds[i]);
+                        return !j || !grounds[*j] || phase(grounds[*j]) == phase(grounds[i]);
                     };
                     const bool back = same(-1), forward = same(1);
                     return !(back && forward) && !(back && same(-2)) && !(forward && same(2));
@@ -2636,14 +2637,14 @@ namespace rme::procedural {
                 };
                 constexpr size_t poolLimit = 12;
                 constexpr size_t shelfLimit = longRun - 1;
-                enum class Edit { Pool, ExtendSea, Round, ShortenRun, BreakRun };
+                enum class Edit { Pool, JoinPool, ExtendSea, Round, ShortenRun, BreakRun };
                 const auto shortensRun = [](Edit edit) { return edit == Edit::ShortenRun || edit == Edit::BreakRun; };
                 const auto reshape = [&](std::span<const size_t> cells, Edit edit, std::optional<unsigned> crossAxis = {}) {
                     const auto first = cells.front();
                     const bool wet = result.grounds[first] == sea;
                     const auto tiles = int(cells.size());
                     const auto nextArea = wet ? area - tiles : area + tiles;
-                    if (nextArea < minimumArea || nextArea > maximumArea || (edit == Edit::ExtendSea && wet)) {
+                    if (nextArea < minimumArea || nextArea > maximumArea || ((edit == Edit::ExtendSea || edit == Edit::JoinPool) && wet)) {
                         return false;
                     }
                     struct Edge {
@@ -2677,6 +2678,31 @@ namespace rme::procedural {
                         || ((edit == Edit::ExtendSea || edit == Edit::ShortenRun) && savedEdges < 0)
                         || (edit == Edit::BreakRun && savedEdges < -2)) {
                         return false;
+                    }
+                    if (edit == Edit::JoinPool) {
+                        // Across a thin divider, join pools without covering their water.
+                        // Confirm the sea neighbours do not already connect around it.
+                        if (opposite < 2 || !splitsShore(first, sea)) {
+                            return false;
+                        }
+                        std::array<size_t, 4> neighbours;
+                        size_t neighbourCount = 0;
+                        for (const auto& edge : outside) {
+                            if (edge.ground == sea) {
+                                const auto [dx, dy] = offsets[edge.direction];
+                                neighbours[neighbourCount++] = *neighbour(first, dx, dy, width, height);
+                            }
+                        }
+                        const auto waterSides = std::span(neighbours).first(neighbourCount);
+                        std::array<size_t, 63> members;
+                        const auto liveGround = [&](size_t i) { return result.grounds[i]; };
+                        if (!std::ranges::any_of(waterSides, [&](size_t i) {
+                                const auto pool = std::span(members).first(enclosedFragment(liveGround, i, sea, width, height, members));
+                                return !pool.empty()
+                                    && std::ranges::any_of(waterSides, [&](size_t side) { return !std::ranges::contains(pool, side); });
+                            })) {
+                            return false;
+                        }
                     }
                     // For a single-cell edit, the old runs through its four sides are distinct.
                     // Prefer cuts that retire a long segment instead of nibbling along its end.
@@ -2714,16 +2740,21 @@ namespace rme::procedural {
                             return false;
                         }
                         for (const auto cell : cells) {
-                            if (water(result.grounds[cell]) != water(candidate)) {
-                                // Measure across the shelf. Check both snapshots so repeated
-                                // edits cannot shave a broad feature down to an eligible tip.
+                            // Measure across the shelf. Check both snapshots so repeated
+                            // edits cannot shave a broad feature down to an eligible tip.
+                            const auto fitsWidth = [&](bool seaOnly) {
+                                const auto phase = [&](uint16_t ground) { return seaOnly ? ground == sea : water(ground); };
                                 const auto thin = [&](unsigned axis) {
-                                    return water(before[cell]) == water(result.grounds[cell]) && narrow(before, cell, axis)
-                                        && narrow(result.grounds, cell, axis);
+                                    return phase(before[cell]) == phase(result.grounds[cell]) && narrow(before, cell, axis, seaOnly)
+                                        && narrow(result.grounds, cell, axis, seaOnly);
                                 };
-                                if (!(crossAxis ? thin(*crossAxis) : thin(0) || thin(1))) {
-                                    return false;
-                                }
+                                return crossAxis ? thin(*crossAxis) : thin(0) || thin(1);
+                            };
+                            // Swamp keeps the water class but can still cover an open sea pool.
+                            // A run break moves a single edge cell and keeps the sea connected.
+                            if ((water(result.grounds[cell]) != water(candidate) && !fitsWidth(false))
+                                || (wet && !shortensRun(edit) && !fitsWidth(true))) {
+                                return false;
                             }
                         }
                         if (!std::ranges::all_of(outside, [&](const auto& edge) {
@@ -2735,7 +2766,7 @@ namespace rme::procedural {
                         for (const auto cell : cells) {
                             const auto ground = result.grounds[cell];
                             if ((edit != Edit::Pool && water(ground) && splitsShore(cell, ground))
-                                || (water(ground) != water(candidate) && splitsShore(cell, ground, true))) {
+                                || (edit != Edit::JoinPool && water(ground) != water(candidate) && splitsShore(cell, ground, true))) {
                                 break;
                             }
                             result.grounds[cell] = candidate;
@@ -2808,7 +2839,7 @@ namespace rme::procedural {
                             break;
                         }
                         const bool wet = ground == sea;
-                        if (!editable(i) || (edit == Edit::ExtendSea && wet)) {
+                        if (!editable(i) || ((edit == Edit::ExtendSea || edit == Edit::JoinPool) && wet)) {
                             continue;
                         }
                         if (!std::ranges::any_of(offsets, [&](const auto& direction) {
@@ -2817,7 +2848,7 @@ namespace rme::procedural {
                             })) {
                             continue;
                         }
-                        if (reshape(std::span(&i, 1), edit) || shortensRun(edit)) {
+                        if (reshape(std::span(&i, 1), edit) || shortensRun(edit) || edit == Edit::JoinPool) {
                             continue;
                         }
                         for (unsigned axis = 0; axis < 2; ++axis) {
@@ -2840,6 +2871,7 @@ namespace rme::procedural {
                         }
                     }
                 };
+                sweep(Edit::JoinPool);
                 sweep(Edit::ExtendSea);
                 sweep(Edit::ShortenRun);
                 sweep(Edit::BreakRun);
