@@ -3391,8 +3391,8 @@ namespace rme::procedural {
                 size_t excess = outputSingles - std::min(outputSingles, target);
                 // A cell that only touches the canvas and soil can trade ground without changing other borders.
                 // A sampled object part next to the cell keeps the border pieces of its sampled edge.
-                const auto open = [&](size_t i) {
-                    if (!interior(i, width, count) || !canReplaceStack(i)) {
+                const auto clearable = [&](size_t i) {
+                    if (!interior(i, width, count) || !writable(i)) {
                         return false;
                     }
                     for (const auto row : {i - width, i, i + width}) {
@@ -3403,6 +3403,7 @@ namespace rme::procedural {
                     const auto stencil = neighbourhood(result.grounds, i, width);
                     return std::ranges::all_of(stencil, [&](auto g) { return g == canvas || g == soil; });
                 };
+                const auto open = [&](size_t i) { return clearable(i) && canReplaceStack(i); };
                 const auto order = [&](size_t i) { return at(seed, x0 + uint32_t(i % width), y0 + uint32_t(i / width), z); };
                 constexpr uint32_t neighbourhoodSide = 24;
                 std::vector<size_t> traded;
@@ -3478,10 +3479,10 @@ namespace rme::procedural {
                 const uint32_t bucketsX = (width + bucketSide - 1) / bucketSide, bucketsY = (height + bucketSide - 1) / bucketSide;
                 std::vector<std::vector<uint64_t>> seen(size_t(bucketsX) * bucketsY);
                 const auto bucketOf = [&](size_t i) { return size_t(i / width / bucketSide) * bucketsX + i % width / bucketSide; };
-                const auto nearby = [&](size_t bucket, uint64_t shape) {
+                const auto nearby = [&](size_t bucket, uint64_t shape, uint32_t radius) {
                     const auto bx = uint32_t(bucket % bucketsX), by = uint32_t(bucket / bucketsX);
-                    for (auto y = by ? by - 1 : 0; y <= std::min(by + 1, bucketsY - 1); ++y) {
-                        for (auto x = bx ? bx - 1 : 0; x <= std::min(bx + 1, bucketsX - 1); ++x) {
+                    for (auto y = by - std::min(by, radius); y <= std::min(by + radius, bucketsY - 1); ++y) {
+                        for (auto x = bx - std::min(bx, radius); x <= std::min(bx + radius, bucketsX - 1); ++x) {
                             if (std::ranges::contains(seen[size_t(y) * bucketsX + x], shape)) {
                                 return true;
                             }
@@ -3489,6 +3490,52 @@ namespace rme::procedural {
                     }
                     return false;
                 };
+                // Fall back to the sample's unbordered stacks when item metadata isn't supplied.
+                std::vector<uint8_t> plainItems;
+                if (!borderShapes) {
+                    plainItems.resize(1u << 16);
+                    for (const auto& entry : sample.labels) {
+                        if (!entry.manualBorder) {
+                            for (const auto id : entry.items) {
+                                plainItems[id] = id != 0;
+                            }
+                        }
+                    }
+                }
+                std::vector<ExemplarStack> objects(sample.labels.size() + 1), borders(objects.size());
+                std::map<std::tuple<uint16_t, bool, ExemplarStack>, uint16_t> undecorated;
+                for (size_t label = 1; label < objects.size(); ++label) {
+                    const auto& entry = sample.labels[label - 1];
+                    auto object = objects[label].begin(), border = borders[label].begin();
+                    for (const auto id : entry.items) {
+                        if (!id) {
+                            break;
+                        }
+                        if (borderShapes ? (*borderShapes)[id] == ExemplarBorderShape::Item : plainItems[id] != 0) {
+                            *object++ = id;
+                        } else {
+                            *border++ = id;
+                        }
+                    }
+                    if (!objects[label].front() && !entry.blocking) {
+                        undecorated.try_emplace({entry.ground, entry.manualBorder, entry.items}, uint16_t(label));
+                    }
+                }
+                std::vector<uint16_t> plainLabel(objects.size());
+                for (size_t label = 1; label < objects.size(); ++label) {
+                    if (!objects[label].front()) {
+                        continue;
+                    }
+                    const auto& entry = sample.labels[label - 1];
+                    if (!borders[label].front()) {
+                        plainLabel[label] = baseLabel[entry.ground];
+                    } else if (const auto found = undecorated.find({entry.ground, entry.manualBorder, borders[label]});
+                               found != undecorated.end()) {
+                        plainLabel[label] = found->second;
+                    }
+                }
+                const auto objectAt = [&](size_t i) { return objects[result.labels[i]].front() != 0; };
+                constexpr std::array diagonalOffsets {std::pair {-1, -1}, std::pair {1, -1}, std::pair {-1, 1}, std::pair {1, 1}};
                 const auto shapeOf = [&](std::span<const size_t> cells, size_t removed, size_t added) {
                     std::array<uint32_t, largestShape> codes {};
                     size_t n = 0;
@@ -3507,16 +3554,38 @@ namespace rme::procedural {
                     for (size_t k = 0; k < n; ++k) {
                         hash = (hash ^ codes[k]) * 1099511628211ull;
                     }
-                    return hash;
+                    return std::tuple {hash, left, top};
                 };
-                const auto connectedWithout = [&](std::span<const size_t> cells, size_t removed) {
+                std::vector<size_t> attached;
+                const auto shapeKeys = [&](auto shape, const auto& use) {
+                    const auto [hash, left, top] = shape;
+                    if (attached.empty()) {
+                        return use(hash, count);
+                    }
+                    for (const auto i : attached) {
+                        const auto x = uint32_t(i % width) - left, y = uint32_t(i / width) - top;
+                        const auto offset = ((hash ^ x) * 1099511628211ull ^ y) * 1099511628211ull;
+                        for (const auto id : objects[result.labels[i]]) {
+                            if (!id) {
+                                break;
+                            }
+                            if (use((offset ^ id) * 1099511628211ull, i)) {
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                };
+                const auto connectedWithout = [&](std::span<const size_t> cells, size_t removed, bool decorated) {
                     std::array<size_t, largestShape> reached {};
                     size_t found = 0;
                     reached[found++] = cells[0] == removed ? cells[1] : cells[0];
                     for (size_t k = 0; k < found; ++k) {
                         for (const auto i : cells) {
                             const auto gap = std::max(i, reached[k]) - std::min(i, reached[k]);
-                            if (i != removed && (gap == width || (gap == 1 && std::max(i, reached[k]) % width))
+                            const bool diagonal = decorated && (gap == width - 1 || gap == width + 1)
+                                && std::max(i % width, reached[k] % width) - std::min(i % width, reached[k] % width) == 1;
+                            if (i != removed && (diagonal || gap == width || (gap == 1 && std::max(i, reached[k]) % width))
                                 && std::ranges::find(reached.begin(), reached.begin() + found, i) == reached.begin() + found) {
                                 reached[found++] = i;
                             }
@@ -3526,70 +3595,145 @@ namespace rme::procedural {
                 };
                 std::vector<uint8_t> visited(count);
                 std::vector<size_t> part;
-                for (size_t start = 0; start < count; ++start) {
-                    if (start % 4096 == 0 && stop.stop_requested()) {
-                        break;
-                    }
-                    if (result.grounds[start] != soil || visited[start]) {
-                        continue;
-                    }
-                    part.assign(1, start);
-                    visited[start] = 1;
-                    for (size_t k = 0; k < part.size(); ++k) {
-                        for (const auto [dx, dy] : offsets) {
-                            if (const auto next = neighbour(part[k], dx, dy, width, height);
-                                next && result.grounds[*next] == soil && !visited[*next]) {
-                                visited[*next] = 1;
-                                part.push_back(*next);
-                            }
-                        }
-                    }
-                    if (part.size() < smallestShape || part.size() > largestShape) {
-                        continue;
-                    }
-                    const auto bucket = bucketOf(start);
-                    auto shape = shapeOf(part, count, count);
-                    const auto random = order(start);
-                    for (unsigned tried = 0, k = 0; nearby(bucket, shape) && tried < attempts && k < part.size(); ++k) {
-                        const auto removed = part[(k + random) % part.size()];
-                        if (!open(removed) || !connectedWithout(part, removed)) {
-                            continue;
-                        }
-                        for (size_t j = 0; j < part.size() * offsets.size() && tried < attempts; ++j) {
-                            const auto from = part[(j / offsets.size() + (random >> 16)) % part.size()];
-                            const auto [dx, dy] = offsets[(j + (random >> 32)) % offsets.size()];
-                            const auto added = from == removed ? std::nullopt : neighbour(from, dx, dy, width, height);
-                            if (!added || result.grounds[*added] != canvas || !open(*added)) {
-                                continue;
-                            }
-                            // Touching soil outside this patch would merge two patches.
-                            const auto stencil = neighbourhood(result.grounds, *added, width);
-                            const std::array around {*added - width - 1, *added - width,     *added - width + 1, *added - 1,        *added,
-                                                     *added + 1,         *added + width - 1, *added + width,     *added + width + 1};
-                            bool merges = false;
-                            for (size_t c = 0; c < around.size(); ++c) {
-                                merges |= stencil[c] == soil && std::ranges::find(part, around[c]) == part.end();
-                            }
-                            if (merges) {
-                                continue;
-                            }
-                            ++tried;
-                            const auto reshaped = shapeOf(part, removed, *added);
-                            if (nearby(bucket, reshaped)) {
-                                continue;
-                            }
-                            result.grounds[removed] = canvas;
-                            result.grounds[*added] = soil;
-                            resetStack(removed);
-                            resetStack(*added);
-                            traded.insert(traded.end(), {removed, *added});
-                            visited[*added] = 1;
-                            shape = reshaped;
+                const auto varyPatches = [&](bool decorated) {
+                    for (size_t start = 0; start < count; ++start) {
+                        if (start % 4096 == 0 && stop.stop_requested()) {
                             break;
                         }
+                        if (result.grounds[start] != soil || visited[start]) {
+                            continue;
+                        }
+                        part.assign(1, start);
+                        visited[start] = 1;
+                        for (size_t k = 0; k < part.size(); ++k) {
+                            const auto visit = [&](int dx, int dy) {
+                                if (const auto next = neighbour(part[k], dx, dy, width, height);
+                                    next && result.grounds[*next] == soil && !visited[*next]) {
+                                    visited[*next] = 1;
+                                    part.push_back(*next);
+                                }
+                            };
+                            for (const auto [dx, dy] : offsets) {
+                                visit(dx, dy);
+                            }
+                            if (decorated) {
+                                for (const auto [dx, dy] : diagonalOffsets) {
+                                    visit(dx, dy);
+                                }
+                            }
+                        }
+                        if (part.size() < (decorated ? 3 : smallestShape) || part.size() > largestShape) {
+                            continue;
+                        }
+                        attached.clear();
+                        if (decorated) {
+                            for (const auto i : part) {
+                                if (!interior(i, width, count)) {
+                                    continue;
+                                }
+                                for (const auto row : {i - width, i, i + width}) {
+                                    for (const auto j : {row - 1, row, row + 1}) {
+                                        if (objectAt(j) && !std::ranges::contains(attached, j)) {
+                                            attached.push_back(j);
+                                        }
+                                    }
+                                }
+                            }
+                            if (attached.empty()) {
+                                continue;
+                            }
+                        }
+                        const auto bucket = bucketOf(start);
+                        const auto radius = decorated ? 2u : 1u;
+                        auto shape = shapeOf(part, count, count);
+                        const auto repeated
+                            = [&](auto key) { return shapeKeys(key, [&](uint64_t hash, size_t) { return nearby(bucket, hash, radius); }); };
+                        const auto canMove = [&](size_t i) {
+                            if (!open(i)) {
+                                return false;
+                            }
+                            if (decorated) {
+                                for (const auto row : {i - width, i, i + width}) {
+                                    if (objectAt(row - 1) || objectAt(row) || objectAt(row + 1)) {
+                                        return false;
+                                    }
+                                }
+                            }
+                            return true;
+                        };
+                        const auto sides = [&](size_t i, size_t removed) {
+                            return std::ranges::count_if(offsets, [&](const auto& step) {
+                                const auto j = neighbour(i, step.first, step.second, width, height);
+                                return j && *j != removed && result.grounds[*j] == soil;
+                            });
+                        };
+                        const auto random = order(start);
+                        bool duplicate = repeated(shape);
+                        for (unsigned tried = 0, k = 0; duplicate && tried < attempts && k < part.size(); ++k) {
+                            const auto removed = part[(k + random) % part.size()];
+                            if (!canMove(removed) || !connectedWithout(part, removed, decorated)) {
+                                continue;
+                            }
+                            for (size_t j = 0; j < part.size() * offsets.size() && tried < attempts; ++j) {
+                                const auto from = part[(j / offsets.size() + (random >> 16)) % part.size()];
+                                const auto [dx, dy] = offsets[(j + (random >> 32)) % offsets.size()];
+                                const auto added = from == removed ? std::nullopt : neighbour(from, dx, dy, width, height);
+                                if (!added || result.grounds[*added] != canvas || !canMove(*added)) {
+                                    continue;
+                                }
+                                // Touching soil outside this patch would merge two patches.
+                                const auto stencil = neighbourhood(result.grounds, *added, width);
+                                const std::array around {*added - width - 1, *added - width, *added - width + 1,
+                                                         *added - 1,         *added,         *added + 1,
+                                                         *added + width - 1, *added + width, *added + width + 1};
+                                bool merges = false;
+                                for (size_t c = 0; c < around.size(); ++c) {
+                                    merges |= stencil[c] == soil && std::ranges::find(part, around[c]) == part.end();
+                                }
+                                if (merges || (decorated && sides(*added, removed) > sides(removed, count))) {
+                                    continue;
+                                }
+                                ++tried;
+                                const auto reshaped = shapeOf(part, removed, *added);
+                                if (repeated(reshaped)) {
+                                    continue;
+                                }
+                                result.grounds[removed] = canvas;
+                                result.grounds[*added] = soil;
+                                resetStack(removed);
+                                resetStack(*added);
+                                traded.insert(traded.end(), {removed, *added});
+                                visited[*added] = 1;
+                                shape = reshaped;
+                                duplicate = false;
+                                break;
+                            }
+                        }
+                        // A locked shape can use the sample's undecorated stack in place
+                        // of a repeated object. Its ground and ordered border pieces stay intact.
+                        if (decorated && duplicate) {
+                            shapeKeys(shape, [&](uint64_t hash, size_t i) {
+                                if (const auto plain = plainLabel[result.labels[i]];
+                                    plain && !result.atomic[i] && writable(i) && nearby(bucket, hash, radius)) {
+                                    result.labels[i] = plain;
+                                }
+                                return false;
+                            });
+                        }
+                        shapeKeys(shape, [&](uint64_t hash, size_t) {
+                            seen[bucket].push_back(hash);
+                            return false;
+                        });
                     }
-                    seen[bucket].push_back(shape);
+                };
+                varyPatches(false);
+                // Decorated motifs can include diagonal dirt links. Count these as one patch,
+                // using the object and its relative position as part of the shape.
+                for (auto& bucket : seen) {
+                    bucket.clear();
                 }
+                std::ranges::fill(visited, 0);
+                varyPatches(true);
                 // The sampled soil border reaches two cells into the canvas, and a quilted stack keeps
                 // its outer pieces while its own neighbourhood is unchanged. Clear those pieces around
                 // moved cells; the repair below borders the cells next to soil from their new stencil.
