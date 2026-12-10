@@ -2150,7 +2150,7 @@ namespace rme::procedural {
             waterBrushes += learnedShore[ground].area && sample.grounds[ground - 1].brush;
         }
         const bool mixedWater = waterBrushes > 1;
-        const auto splitsShore = [&](size_t i, uint16_t ground) {
+        const auto splitsShore = [&](size_t i, uint16_t ground, bool sameMedium = false) {
             // Even bits are cardinal neighbours. A continuous 8-cell ring path
             // keeps those neighbours connected when the centre changes ground.
             constexpr std::array ring {std::pair {1, 0},  std::pair {1, 1},   std::pair {0, 1},  std::pair {-1, 1},
@@ -2159,7 +2159,11 @@ namespace rme::procedural {
             for (size_t j = 0; j < ring.size(); ++j) {
                 const auto [dx, dy] = ring[j];
                 const auto next = neighbour(i, dx, dy, width, height);
-                same |= unsigned(next && result.grounds[*next] == ground) << j;
+                same |= unsigned(
+                            next && result.grounds[*next]
+                            && (sameMedium ? water(result.grounds[*next]) == water(ground) : result.grounds[*next] == ground)
+                        )
+                    << j;
             }
             constexpr unsigned cardinal = 0x55;
             const auto start = same & cardinal;
@@ -2169,27 +2173,27 @@ namespace rme::procedural {
             }
             return (connected & start) != start;
         };
+        const auto shoreEdge
+            = [&](std::span<const uint16_t> grounds, size_t i, int dx, int dy, uint32_t w, uint32_t h, uint16_t shore, bool wet) {
+                  const auto next = neighbour(i, dx, dy, w, h);
+                  return next && grounds[i] && grounds[*next] && (grounds[i] == shore) == wet && (grounds[*next] == shore) != wet;
+              };
+        const auto countRun = [&](std::span<const uint16_t> grounds, size_t i, int dx, int dy, uint32_t w, uint32_t h, uint16_t shore,
+                                  bool wet, int step, int limit) {
+            int run = 0;
+            while (run < limit) {
+                const int distance = (run + 1) * step;
+                const auto next = neighbour(i, dy * distance, dx * distance, w, h);
+                if (!next || !shoreEdge(grounds, *next, dx, dy, w, h, shore, wet)) {
+                    break;
+                }
+                ++run;
+            }
+            return run;
+        };
         if (hasWater) {
             constexpr int longestMeasuredRun = 24;
             std::vector<int> runLimit(stride, 4);
-            const auto shoreEdge
-                = [&](std::span<const uint16_t> grounds, size_t i, int dx, int dy, uint32_t w, uint32_t h, uint16_t shore, bool wet) {
-                      const auto next = neighbour(i, dx, dy, w, h);
-                      return next && grounds[i] && grounds[*next] && (grounds[i] == shore) == wet && (grounds[*next] == shore) != wet;
-                  };
-            const auto countRun = [&](std::span<const uint16_t> grounds, size_t i, int dx, int dy, uint32_t w, uint32_t h, uint16_t shore,
-                                      bool wet, int step, int limit) {
-                int run = 0;
-                while (run < limit) {
-                    const int distance = (run + 1) * step;
-                    const auto next = neighbour(i, dy * distance, dx * distance, w, h);
-                    if (!next || !shoreEdge(grounds, *next, dx, dy, w, h, shore, wet)) {
-                        break;
-                    }
-                    ++run;
-                }
-                return run;
-            };
             for (const auto i : occupied) {
                 if (stop.stop_requested()) {
                     return std::unexpected(ExampleError::Cancelled);
@@ -2572,137 +2576,283 @@ namespace rme::procedural {
                 }
             }
         }
-        if (mixedWater) {
+        const auto refineSeaShore = [&] {
+            if (!mixedWater) {
+                return;
+            }
             const auto openSea = std::ranges::find(sample.grounds, "sea", &ExemplarGround::name);
             if (openSea != sample.grounds.end()) {
                 const auto sea = uint16_t(openSea - sample.grounds.begin() + 1);
-                const auto& original = learnedShore[sea];
                 auto [area, edges] = shoreDensity(result.grounds, width, height)[sea];
-                const auto grounded = count - std::ranges::count(result.grounds, 0);
-                const auto roundingBudget = uint32_t(grounded / 100);
-                const auto minimumArea = area - std::min(area, roundingBudget);
-                const auto maximumArea = area + roundingBudget;
-                // A sea-to-swamp change leaves the inland depth bands alone. Limit the
-                // net changes across the broader land/water boundary more tightly.
-                const int landBudget = int(grounded / 250);
+                const auto before = result.grounds;
+                const auto grounded = count - std::ranges::count(before, 0);
+                const auto seaBudget = uint32_t(grounded * 3 / 1000);
+                const auto minimumArea = area - std::min(area, seaBudget);
+                const auto maximumArea = area + seaBudget;
+                const int landBudget = int(grounded / 800);
                 int landChange = 0;
-                const auto rough = [&] { return uint64_t(edges) * original.area > uint64_t(original.edges) * area; };
+                const auto bog = [&](uint16_t ground) { return ground != sea && water(ground) && sample.grounds[ground - 1].brush; };
                 const auto editable = [&](size_t i) {
                     const auto ground = result.grounds[i];
-                    return ground && !result.atomic[i] && !preserveContext[ground] && !sample.grounds[ground - 1].walkway
+                    return ground && !result.atomic[i] && (!preserveContext[ground] || bog(ground)) && !sample.grounds[ground - 1].walkway
                         && !(sealSeaFrame && inSeaFrame(uint32_t(i % width), uint32_t(i / width))) && !inSeaChannel(i);
                 };
-                const auto splitsWater = [&](size_t i) {
-                    const auto ground = result.grounds[i];
-                    return water(ground) && splitsShore(i, ground);
+                const auto narrow = [&](std::span<const uint16_t> grounds, size_t i, unsigned axis) {
+                    const auto [dx, dy] = offsets[axis];
+                    const auto same = [&](int distance) {
+                        const auto j = neighbour(i, dx * distance, dy * distance, width, height);
+                        return !j || !grounds[*j] || water(grounds[*j]) == water(grounds[i]);
+                    };
+                    const bool back = same(-1), forward = same(1);
+                    return !(back && forward) && !(back && same(-2)) && !(forward && same(2));
                 };
-                // A two-tile shelf can survive the one-cell filter: cutting either half on its
-                // own may leave as much shoreline as before. Judge it on its outside edges.
-                const auto round = [&](size_t first, std::optional<size_t> second) {
-                    const auto current = result.grounds[first];
-                    const bool wet = current == sea;
-                    using Edge = std::pair<uint16_t, unsigned>;
-                    std::array<Edge, 6> boundary {};
-                    size_t size = 0, opposite = 0;
-                    const auto collectEdges = [&](size_t cell, std::optional<size_t> other) {
+                constexpr int longRun = 6;
+                struct Runs {
+                    uint32_t total = 0, longRuns = 0, longEdges = 0;
+                };
+                const auto shoreRuns = [&](std::span<const uint16_t> grounds, uint32_t w, uint32_t h) {
+                    Runs runs;
+                    for (size_t i = 0; i < grounds.size() && !stop.stop_requested(); ++i) {
+                        if (grounds[i] != sea) {
+                            continue;
+                        }
+                        for (const auto [dx, dy] : offsets) {
+                            if (shoreEdge(grounds, i, dx, dy, w, h, sea, true) && !countRun(grounds, i, dx, dy, w, h, sea, true, -1, 1)) {
+                                const auto length = 1 + countRun(grounds, i, dx, dy, w, h, sea, true, 1, int(std::max(w, h)));
+                                ++runs.total;
+                                runs.longRuns += length >= longRun;
+                                runs.longEdges += length >= longRun ? length : 0;
+                            }
+                        }
+                    }
+                    return runs;
+                };
+                const auto sampleRuns = shoreRuns(source, sw, sh);
+                const auto sampleEdges = learnedShore[sea].edges;
+                auto runs = shoreRuns(result.grounds, width, height);
+                const auto tooStraight = [&] {
+                    return uint64_t(runs.longRuns) * sampleRuns.total > uint64_t(sampleRuns.longRuns) * runs.total
+                        || uint64_t(runs.longEdges) * sampleEdges > uint64_t(sampleRuns.longEdges) * edges;
+                };
+                constexpr size_t poolLimit = 12;
+                constexpr size_t shelfLimit = longRun - 1;
+                enum class Edit { Pool, ExtendSea, Round, ShortenRun, BreakRun };
+                const auto shortensRun = [](Edit edit) { return edit == Edit::ShortenRun || edit == Edit::BreakRun; };
+                const auto reshape = [&](std::span<const size_t> cells, Edit edit, std::optional<unsigned> crossAxis = {}) {
+                    const auto first = cells.front();
+                    const bool wet = result.grounds[first] == sea;
+                    const auto tiles = int(cells.size());
+                    const auto nextArea = wet ? area - tiles : area + tiles;
+                    if (nextArea < minimumArea || nextArea > maximumArea || (edit == Edit::ExtendSea && wet)) {
+                        return false;
+                    }
+                    struct Edge {
+                        size_t cell;
+                        uint16_t ground;
+                        unsigned direction;
+                    };
+                    std::array<Edge, poolLimit * offsets.size()> boundary;
+                    size_t size = 0;
+                    int opposite = 0;
+                    int waterTiles = 0;
+                    for (const auto cell : cells) {
+                        waterTiles += water(result.grounds[cell]);
                         for (unsigned direction = 0; direction < offsets.size(); ++direction) {
                             const auto [dx, dy] = offsets[direction];
                             const auto next = neighbour(cell, dx, dy, width, height);
                             if (!next || !result.grounds[*next]) {
                                 return false;
                             }
-                            if (next != other) {
-                                const auto ground = result.grounds[*next];
-                                boundary[size++] = {ground, direction};
-                                opposite += (ground == sea) != wet;
+                            const auto ground = result.grounds[*next];
+                            if (std::ranges::contains(cells, *next)) {
+                                continue;
                             }
-                        }
-                        return true;
-                    };
-                    const int tiles = 1 + second.has_value();
-                    if ((wet ? area < minimumArea + tiles : area + tiles > maximumArea) || !collectEdges(first, second)
-                        || (second && !collectEdges(*second, first)) || 2 * opposite <= size || splitsWater(first)) {
-                        return false;
-                    }
-                    if (wet) {
-                        // Keep the surroundings of small pools pinned by a footprint.
-                        std::array<size_t, fragmentLimit + 2> pool {};
-                        const auto liveGround = [&](size_t i) { return result.grounds[i]; };
-                        const auto poolSize = enclosedFragment(liveGround, first, sea, width, height, pool);
-                        if (std::ranges::any_of(std::span(pool).first(poolSize), [&](size_t i) { return result.atomic[i]; })) {
-                            return false;
+                            boundary[size++] = {cell, ground, direction};
+                            opposite += (ground == sea) != wet;
                         }
                     }
                     const auto outside = std::span(boundary).first(size);
-                    const int waterTiles = water(current) + (second && water(result.grounds[*second]));
-                    uint16_t replacement = 0;
-                    int bestLandChange = 0;
-                    std::pair<bool, size_t> bestScore {};
-                    for (const auto& edge : outside) {
-                        const auto candidate = edge.first;
-                        const auto& terrain = sample.grounds[candidate - 1];
-                        // Extend adjacent water brushes with a sampled ground pair.
-                        // The border pass below rebuilds their manual shoreline stacks.
-                        if ((candidate == sea) == wet || !baseLabel[candidate] || terrain.walkway
-                            || (preserveContext[candidate] && !(water(candidate) && terrain.brush))
-                            || (second && !allowed(candidate, candidate, *second == first + 1 ? 0 : 1))) {
-                            continue;
+                    const auto savedEdges = 2 * opposite - int(size);
+                    if ((edit == Edit::Round && savedEdges <= 0)
+                        || ((edit == Edit::ExtendSea || edit == Edit::ShortenRun) && savedEdges < 0)
+                        || (edit == Edit::BreakRun && savedEdges < -2)) {
+                        return false;
+                    }
+                    // For a single-cell edit, the old runs through its four sides are distinct.
+                    // Prefer cuts that retire a long segment instead of nibbling along its end.
+                    int retiredEdges = 0, retiredRuns = 0, runChange = 0;
+                    if (shortensRun(edit)) {
+                        for (const auto& [cell, ground, direction] : outside) {
+                            if ((ground == sea) == wet) {
+                                continue;
+                            }
+                            const auto [dx, dy] = offsets[direction];
+                            const auto back = countRun(result.grounds, cell, dx, dy, width, height, sea, wet, -1, longRun);
+                            const auto forward = countRun(result.grounds, cell, dx, dy, width, height, sea, wet, 1, longRun);
+                            runChange += int(back > 0) + int(forward > 0) - 1;
+                            if (1 + back + forward >= longRun) {
+                                retiredEdges += 1 + (back < longRun ? back : 0) + (forward < longRun ? forward : 0);
+                                retiredRuns += 1 - int(back >= longRun) - int(forward >= longRun);
+                            }
+                        }
+                        if (retiredEdges < (savedEdges < 0 ? longRun - 1 : 1)) {
+                            return false;
+                        }
+                    }
+                    std::array<uint16_t, poolLimit> prior;
+                    for (size_t i = 0; i < cells.size(); ++i) {
+                        prior[i] = result.grounds[cells[i]];
+                    }
+                    const auto tryGround = [&](uint16_t candidate) -> bool {
+                        if ((candidate == sea) == wet || !baseLabel[candidate] || sample.grounds[candidate - 1].walkway
+                            || (preserveContext[candidate] && !bog(candidate))
+                            || (cells.size() > 1 && (!allowed(candidate, candidate, 0) || !allowed(candidate, candidate, 1)))) {
+                            return false;
                         }
                         const int delta = waterTiles - (water(candidate) ? tiles : 0);
-                        const auto votes = size_t(std::ranges::count(outside, candidate, &Edge::first));
-                        const auto score = std::pair {delta == 0, votes};
-                        if (score > bestScore && std::abs(landChange + delta) <= landBudget
-                            && std::ranges::all_of(outside, [&](const auto& edge) {
-                                   return allowed(candidate, edge.first, edge.second);
-                               })) {
-                            replacement = candidate;
-                            bestLandChange = delta;
-                            bestScore = score;
+                        if (std::abs(landChange + delta) > landBudget || (edit == Edit::BreakRun && savedEdges < 0 && delta != 0)) {
+                            return false;
+                        }
+                        for (const auto cell : cells) {
+                            if (water(result.grounds[cell]) != water(candidate)) {
+                                // Measure across the shelf. Check both snapshots so repeated
+                                // edits cannot shave a broad feature down to an eligible tip.
+                                const auto thin = [&](unsigned axis) {
+                                    return water(before[cell]) == water(result.grounds[cell]) && narrow(before, cell, axis)
+                                        && narrow(result.grounds, cell, axis);
+                                };
+                                if (!(crossAxis ? thin(*crossAxis) : thin(0) || thin(1))) {
+                                    return false;
+                                }
+                            }
+                        }
+                        if (!std::ranges::all_of(outside, [&](const auto& edge) {
+                                return allowed(candidate, edge.ground, edge.direction);
+                            })) {
+                            return false;
+                        }
+                        size_t changed = 0;
+                        for (const auto cell : cells) {
+                            const auto ground = result.grounds[cell];
+                            if ((edit != Edit::Pool && water(ground) && splitsShore(cell, ground))
+                                || (water(ground) != water(candidate) && splitsShore(cell, ground, true))) {
+                                break;
+                            }
+                            result.grounds[cell] = candidate;
+                            ++changed;
+                        }
+                        int newRuns = 0;
+                        bool growsStraight = false;
+                        if (changed == cells.size()) {
+                            for (const auto& [cell, ground, direction] : outside) {
+                                if ((ground == sea) != wet) {
+                                    continue;
+                                }
+                                const auto [dx, dy] = offsets[direction];
+                                const auto back = countRun(result.grounds, cell, dx, dy, width, height, sea, !wet, -1, longRun - 1);
+                                const auto forward
+                                    = countRun(result.grounds, cell, dx, dy, width, height, sea, !wet, 1, longRun - 1 - back);
+                                growsStraight |= back + forward == longRun - 1;
+                                newRuns += 1 - int(back > 0) - int(forward > 0);
+                            }
+                        }
+                        if (changed != cells.size() || growsStraight) {
+                            for (size_t i = 0; i < changed; ++i) {
+                                result.grounds[cells[i]] = prior[i];
+                            }
+                            return false;
+                        }
+                        for (const auto cell : cells) {
+                            resetStack(cell);
+                        }
+                        area = nextArea;
+                        edges -= savedEdges;
+                        landChange += delta;
+                        if (shortensRun(edit)) {
+                            runs.longEdges -= retiredEdges;
+                            runs.longRuns -= retiredRuns;
+                            runs.total += runChange + newRuns;
+                        }
+                        return true;
+                    };
+                    if (!wet) {
+                        return tryGround(sea);
+                    }
+                    // Changing one water brush into another can retire an enclosed sea
+                    // pocket without filling any water or moving the inland depth bands.
+                    for (uint32_t candidate = 1; candidate < stride; ++candidate) {
+                        if (bog(uint16_t(candidate)) && tryGround(uint16_t(candidate))) {
+                            return true;
                         }
                     }
-                    if (!replacement) {
-                        return false;
-                    }
-                    result.grounds[first] = replacement;
-                    if (second && splitsWater(*second)) {
-                        result.grounds[first] = current;
-                        return false;
-                    }
-                    resetStack(first);
-                    if (second) {
-                        result.grounds[*second] = replacement;
-                        resetStack(*second);
-                    }
-                    area = wet ? area - tiles : area + tiles;
-                    edges -= uint32_t(2 * opposite - size);
-                    landChange += bestLandChange;
-                    return true;
+                    return std::ranges::any_of(outside, [&](const auto& edge) { return tryGround(edge.ground); });
                 };
-                constexpr int shelfPasses = 6;
-                for (int pass = 0; pass < shelfPasses && rough(); ++pass) {
-                    bool changed = false;
-                    for (size_t i = 0; i < count && rough() && !stop.stop_requested(); ++i) {
-                        if (!editable(i)) {
+                const auto liveGround = [&](size_t i) { return result.grounds[i]; };
+                for (size_t i = 0; i < count && !stop.stop_requested(); ++i) {
+                    if (result.grounds[i] != sea || i < width || result.grounds[i - width] == sea || !editable(i)) {
+                        continue;
+                    }
+                    std::array<size_t, poolLimit> members;
+                    const auto pool = std::span(members).first(enclosedFragment(liveGround, i, sea, width, height, members));
+                    if (!pool.empty() && i == *std::ranges::min_element(pool) && std::ranges::all_of(pool, editable)) {
+                        reshape(pool, Edit::Pool);
+                    }
+                }
+                const auto sweep = [&](Edit edit) {
+                    if (shortensRun(edit)) {
+                        runs = shoreRuns(result.grounds, width, height);
+                    }
+                    for (size_t i = 0; i < count && !stop.stop_requested(); ++i) {
+                        const auto ground = result.grounds[i];
+                        if (shortensRun(edit) && !tooStraight()) {
+                            break;
+                        }
+                        const bool wet = ground == sea;
+                        if (!editable(i) || (edit == Edit::ExtendSea && wet)) {
                             continue;
                         }
-                        if (round(i, std::nullopt)) {
-                            changed = true;
+                        if (!std::ranges::any_of(offsets, [&](const auto& direction) {
+                                const auto [dx, dy] = direction;
+                                return shoreEdge(result.grounds, i, dx, dy, width, height, sea, wet);
+                            })) {
                             continue;
                         }
-                        for (const auto [dx, dy] : std::span(offsets).first<2>()) {
-                            if (const auto next = neighbour(i, dx, dy, width, height);
-                                next && (result.grounds[i] == sea) == (result.grounds[*next] == sea) && editable(*next) && round(i, next)) {
-                                changed = true;
+                        if (reshape(std::span(&i, 1), edit) || shortensRun(edit)) {
+                            continue;
+                        }
+                        for (unsigned axis = 0; axis < 2; ++axis) {
+                            const auto [dx, dy] = offsets[axis];
+                            std::array<size_t, shelfLimit> shelf {i};
+                            size_t length = 1;
+                            for (; length < shelf.size(); ++length) {
+                                const auto j = neighbour(shelf[length - 1], dx, dy, width, height);
+                                if (!j || (result.grounds[*j] == sea) != (ground == sea) || !editable(*j)) {
+                                    break;
+                                }
+                                shelf[length] = *j;
+                            }
+                            while (length > 1 && !reshape(std::span(shelf).first(length), edit, 1 - axis)) {
+                                --length;
+                            }
+                            if (length > 1) {
                                 break;
                             }
                         }
                     }
-                    if (!changed || stop.stop_requested()) {
-                        break;
-                    }
+                };
+                sweep(Edit::ExtendSea);
+                sweep(Edit::ShortenRun);
+                sweep(Edit::BreakRun);
+                sweep(Edit::ExtendSea);
+                sweep(Edit::Round);
+                // Expansion makes room in the sea-area budget for breaking runs
+                // that remain after rounding.
+                for (int pass = 0; pass < 2 && !stop.stop_requested(); ++pass) {
+                    sweep(Edit::ExtendSea);
+                    sweep(Edit::BreakRun);
                 }
             }
-        }
+        };
         std::vector<uint8_t> buildingOnlyLabel;
         const auto placeBuildings = [&] {
             // Keep the original quilt and its coast repair intact. Replace the loose
@@ -3035,7 +3185,11 @@ namespace rme::procedural {
             }
         }
         std::map<uint32_t, ExemplarStack> additions;
-        if (hasManualBorders && sw >= 3 && sh >= 3 && width >= 3 && height >= 3) {
+        const bool repairManualBorders = hasManualBorders && sw >= 3 && sh >= 3 && width >= 3 && height >= 3;
+        if (!repairManualBorders) {
+            refineSeaShore();
+        }
+        if (repairManualBorders) {
             // Fill the canvas from matching neighbourhoods and repair bare edges
             // on quilted cells whose original neighbourhood changed.
             const auto neighbourhood = [](std::span<const uint16_t> grounds, size_t i, size_t row) {
@@ -3176,6 +3330,9 @@ namespace rme::procedural {
                     break;
                 }
             }
+            // Trim unsupported quilt tips before refining sea shores so that repairs
+            // cannot rejoin a straight run. Rebuild the border stacks below.
+            refineSeaShore();
             // In a mostly uniform dry sample, the overlapping quilt can copy the same
             // isolated dirt cells much more often than it copies the larger patches.
             const auto soil = classFill[classIndex(GuideClass::Dirt)];

@@ -8,6 +8,7 @@
 #include <iostream>
 #include <iterator>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -27,7 +28,49 @@ namespace {
         size_t pools;
     };
 
-    void checkShore(const ExampleGrid& grid, size_t side, uint16_t sea, const ShoreLimits& limits, const std::string& context)
+    struct StraightShore {
+        size_t runs = 0, longRuns = 0, edges = 0, longEdges = 0;
+    };
+
+    StraightShore measureStraightShore(std::span<const uint16_t> grounds, size_t width, size_t height, uint16_t sea)
+    {
+        StraightShore result;
+        const auto scan = [&](size_t lines, size_t length, size_t pitch, size_t step) {
+            for (size_t line = 0; line + 1 < lines; ++line) {
+                int previous = 0;
+                size_t run = 0;
+                for (size_t i = 0; i <= length; ++i) {
+                    int edge = 0;
+                    if (i < length) {
+                        const auto cell = line * pitch + i * step;
+                        const auto a = grounds[cell], b = grounds[cell + pitch];
+                        if (a && b) {
+                            edge = int(a == sea) - int(b == sea);
+                        }
+                    }
+                    if (edge != previous && run) {
+                        ++result.runs;
+                        result.edges += run;
+                        if (run >= 6) {
+                            ++result.longRuns;
+                            result.longEdges += run;
+                        }
+                        run = 0;
+                    }
+                    run += edge != 0;
+                    previous = edge;
+                }
+            }
+        };
+        scan(height, width, width, 1);
+        scan(width, height, 1, width);
+        return result;
+    }
+
+    void checkShore(
+        const ExampleGrid& grid, size_t side, uint16_t sea, const ShoreLimits& limits, const StraightShore& sample,
+        const std::string& context
+    )
     {
         std::vector<uint8_t> visited(grid.grounds.size());
         std::vector<size_t> pool;
@@ -65,6 +108,15 @@ namespace {
             edgeDensity <= limits.edgesPerSeaCell && smallPools <= limits.smallPools && pools <= limits.pools,
             std::format("{} has {:.4f} edges per sea tile, {} pools up to 4 tiles and {} under 64", context, edgeDensity, smallPools, pools)
         );
+        const auto straight = measureStraightShore(grid.grounds, side, side, sea);
+        require(
+            uint64_t(straight.longRuns) * sample.runs <= uint64_t(sample.longRuns) * straight.runs
+                && uint64_t(straight.longEdges) * sample.edges <= uint64_t(sample.longEdges) * straight.edges,
+            std::format(
+                "{} has {:.2f}% of sea shore runs and {:.2f}% of sea shore edges in runs of six or more tiles", context,
+                100.0 * straight.longRuns / straight.runs, 100.0 * straight.longEdges / straight.edges
+            )
+        );
     }
 
     void checkProfile(
@@ -81,6 +133,15 @@ namespace {
         const auto sea = std::ranges::find(sample.grounds, seaName, &ExemplarGround::name);
         require(sea != sample.grounds.end(), std::format("Missing primary water ground in {}", path.string()));
         const auto seaGround = uint16_t(sea - sample.grounds.begin() + 1);
+        StraightShore sampleShore;
+        if (shoreLimits) {
+            std::vector<uint16_t> source;
+            source.reserve(sample.cells.size());
+            for (const auto label : sample.cells) {
+                source.push_back(label ? sample.labels[label - 1].ground : 0);
+            }
+            sampleShore = measureStraightShore(source, sample.width, sample.height, seaGround);
+        }
         constexpr uint16_t rawMountainGround = 19146;
         size_t rawMountainCount = 0;
         for (const auto seed : {1729, 1730, 2026}) {
@@ -92,7 +153,7 @@ namespace {
             const double share = double(std::ranges::count(grid->grounds, seaGround)) / grid->grounds.size();
             require(share >= minimumSeaShare && share <= maximumSeaShare, std::format("{} has {:.2f}% sea", context, 100 * share));
             if (shoreLimits) {
-                checkShore(*grid, side, seaGround, *shoreLimits, context);
+                checkShore(*grid, side, seaGround, *shoreLimits, sampleShore, context);
             }
 
             size_t exposed = 0;
@@ -118,7 +179,7 @@ try {
     require(argc == 2, "Expected the learned profile fixture directory");
     const std::filesystem::path fixtures = argv[1];
     checkProfile(fixtures / "swamp-simple-coast.profile", 48, 0.35, 0.48);
-    checkProfile(fixtures / "swamp-island.profile", 256, 0.25, 0.32, ShoreLimits {0.473, 30, 55});
+    checkProfile(fixtures / "swamp-island.profile", 256, 0.25, 0.32, ShoreLimits {0.50, 30, 53});
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
