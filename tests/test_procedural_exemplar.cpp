@@ -395,6 +395,83 @@ namespace {
         require(copies * 5 <= patches.size(), "quilt stamped identical dirt patches next to each other");
     }
 
+    void repeatedDecoratedDirt()
+    {
+        constexpr uint32_t sampleSide = 96, side = 256;
+        constexpr uint64_t seed = 1730;
+        constexpr uint16_t skull = 300, bone = 301, groupedSkull = 302, border = 303;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"sand", 100, true, uint8_t(StyleKind::Grass)},
+             {"water", 101, true, uint8_t(StyleKind::Water)},
+             {"dirt", 102, true, uint8_t(StyleKind::Dirt)}},
+            {{1}, {2}, {3}, {3, {skull}}, {3, {bone}}, {3, {groupedSkull, border}, false, true}, {1, {border}, false, true}},
+            std::vector<uint16_t>(sampleSide * sampleSide, 2),
+            std::vector<uint32_t>(sampleSide * sampleSide)
+        };
+        for (uint32_t y = 10; y < sampleSide - 10; ++y) {
+            for (uint32_t x = 10; x < sampleSide - 10; ++x) {
+                sample.cells[y * sampleSide + x] = 1;
+            }
+        }
+        for (uint32_t y = 15; y < sampleSide - 15; y += 10) {
+            for (uint32_t x = 15; x < sampleSide - 15; x += 10) {
+                const auto i = y * sampleSide + x;
+                sample.cells[i] = 4;
+                sample.cells[i - 1] = 7;
+                sample.cells[i + sampleSide + 1] = 3;
+                if (y == 45) {
+                    sample.cells[i] = 6;
+                    sample.cells[i + sampleSide + 1] = 5;
+                    sample.groups[i] = sample.groups[i + sampleSide + 1] = i + 1;
+                }
+                // The two arms meet at diagonal links, with the skull in the left arm.
+                for (const auto offset : {sampleSide, 2 * sampleSide + 2, sampleSide + 3, 3u}) {
+                    sample.cells[i + offset] = 3;
+                }
+            }
+        }
+        const GenerationRegion region {1000, 1000, 7, side, side};
+        require(buildExemplarGuide(sample, region, seed).zonesLand, "decorated dirt fixture did not enable zoning");
+        const auto grid = synthesizeExample(sample, region, seed).value();
+        const auto itemAt = [&](size_t i) {
+            const auto label = grid.labels[i];
+            return label ? sample.labels[label - 1].items.front() : 0;
+        };
+        std::vector<std::tuple<uint64_t, uint32_t, uint32_t>> motifs;
+        size_t repeats = 0, footprints = 0;
+        for (uint32_t y = 3; y + 4 < side; ++y) {
+            for (uint32_t x = 3; x + 4 < side; ++x) {
+                const auto i = y * side + x;
+                if (itemAt(i) == groupedSkull) {
+                    require(
+                        itemAt(i + side + 1) == bone && grid.grounds[i] == 3 && grid.grounds[i + side + 1] == 3,
+                        "decorated dirt pass split a sampled footprint"
+                    );
+                    ++footprints;
+                }
+                if (itemAt(i) != skull) {
+                    continue;
+                }
+                uint64_t shape = 0;
+                for (auto ny = y - 3; ny <= y + 3; ++ny) {
+                    for (auto nx = x - 3; nx <= x + 3; ++nx) {
+                        shape = (shape << 1) | (grid.grounds[ny * side + nx] == 3);
+                    }
+                }
+                repeats += std::ranges::any_of(motifs, [&](const auto& other) {
+                    const auto& [otherShape, ox, oy] = other;
+                    return shape == otherShape && std::max(x, ox) - std::min(x, ox) < 48 && y - oy < 48;
+                });
+                motifs.emplace_back(shape, x, y);
+            }
+        }
+        require(footprints >= 10, "quilt lost its decorated footprints");
+        require(motifs.size() >= 30, "quilt lost its decorated dirt patches");
+        require(repeats * 2 < motifs.size(), "quilt stamped identical decorated dirt patches next to each other");
+    }
+
     void nestedClumps()
     {
         constexpr int size = 128;
@@ -1814,6 +1891,7 @@ try {
     macroGuide();
     islandZoning();
     repeatedDirtSpecks();
+    repeatedDecoratedDirt();
     nestedClumps();
     synthesis(sample);
     geometry();
