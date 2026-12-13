@@ -1749,6 +1749,59 @@ namespace {
         require(decorated == expected, "a corner sprite hid the missing east border under a plant");
     }
 
+    void dirtEdgesAtRockJunctions()
+    {
+        constexpr uint16_t sand = 1, dirt = 2, rock = 3, edged = 4, rockEdge = 5, east = 300, north = 301;
+        constexpr int sampleSide = 96;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"sand", 100, true, uint8_t(StyleKind::Shore)},
+             {"dirt", 101, true, uint8_t(StyleKind::Dirt)},
+             {"rock", 102, true, uint8_t(StyleKind::Rock)}},
+            {{sand}, {dirt}, {rock}, {sand, {east}, false, true}, {sand, {north}, false, true}},
+            std::vector<uint16_t>(sampleSide * sampleSide, sand)
+        };
+        for (int y = 0; y < sampleSide; ++y) {
+            for (int x = 0; x < sampleSide; ++x) {
+                const int edge = sampleSide / 2 + y % 15 / 5;
+                auto& cell = sample.cells[y * sampleSide + x];
+                if (y % 12 == 0 && x < edge) {
+                    cell = rock;
+                } else if (x >= edge) {
+                    cell = dirt;
+                } else if (y % 12 == 1) {
+                    cell = rockEdge;
+                } else if (x == edge - 1) {
+                    cell = edged;
+                }
+            }
+        }
+        ExemplarBorderShapes shapes;
+        shapes.fill(ExemplarBorderShape::Item);
+        shapes[east] = ExemplarBorderShape::East;
+        shapes[north] = ExemplarBorderShape::North;
+        constexpr uint32_t side = 192;
+        const auto grid = synthesizeExample(sample, {1000, 1000, 7, side, side}, 1729, {}, {}, {}, false, &shapes).value();
+        size_t junctions = 0;
+        for (uint32_t y = 1; y + 1 < side; ++y) {
+            for (uint32_t x = 1; x + 1 < side; ++x) {
+                const auto cell = y * side + x;
+                if (grid.labels[cell] != rockEdge || grid.grounds[cell + 1] != dirt || grid.grounds[cell - side] != rock) {
+                    continue;
+                }
+                ++junctions;
+                const auto extra
+                    = std::ranges::lower_bound(grid.borderAdditions, cell, {}, &decltype(grid.borderAdditions)::value_type::first);
+                require(
+                    extra != grid.borderAdditions.end() && extra->first == cell && extra->second == ExemplarStack {east},
+                    "rock border hid a missing dirt edge at a three-ground junction"
+                );
+            }
+        }
+        require(junctions > 0, "fixture generated no sand, dirt and rock junction");
+    }
+
     void buildingEdges()
     {
         constexpr int sampleSide = 64;
@@ -1927,6 +1980,7 @@ try {
     mixedEdges();
     objectEdges(true);
     objectEdges(false);
+    dirtEdgesAtRockJunctions();
     decoratedEdgeDirection();
     buildingEdges();
     lakeFragments();

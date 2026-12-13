@@ -4217,9 +4217,17 @@ namespace rme::procedural {
                         }
                         const auto& items = sample.labels[label - 1].items;
                         const auto itemsEnd = std::ranges::find(items, 0);
-                        if (std::ranges::none_of(items.begin(), itemsEnd, [&](auto id) {
-                                return (*borderShapes)[id] == ExemplarBorderShape::Item;
-                            })) {
+                        const bool decorated = std::ranges::any_of(items.begin(), itemsEnd, [&](auto id) {
+                            return (*borderShapes)[id] == ExemplarBorderShape::Item;
+                        });
+                        // A mountain border can occupy a junction's stack even when the dirt edge is bare.
+                        // Use the sand/dirt contact learned from two-ground stencils for that side too.
+                        const bool dirtJunction = !decorated && dryNatural(ground) && std::ranges::any_of(offsets, [&](const auto& offset) {
+                            const auto next = neighbour(i, offset.first, offset.second, width, height);
+                            return next && result.grounds[*next]
+                                && sample.grounds[result.grounds[*next] - 1].naturalClass == uint8_t(StyleKind::Rock);
+                        });
+                        if (!decorated && !dirtJunction) {
                             continue;
                         }
                         std::array<uint16_t, offsets.size()> neighbours {};
@@ -4232,6 +4240,12 @@ namespace rme::procedural {
                         for (size_t side = 0; side < offsets.size(); ++side) {
                             const auto other = neighbours[side];
                             if (!other || other == ground) {
+                                continue;
+                            }
+                            if (dirtJunction
+                                && (!dryNatural(other)
+                                    || (sample.grounds[ground - 1].naturalClass != uint8_t(StyleKind::Dirt)
+                                        && sample.grounds[other - 1].naturalClass != uint8_t(StyleKind::Dirt)))) {
                                 continue;
                             }
                             const auto found = contacts.find({ground, other});
