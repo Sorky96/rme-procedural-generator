@@ -173,6 +173,7 @@ struct GroundPlan {
     std::vector<uint16_t> exampleLabels;
     std::vector<uint8_t> exampleAtomic;
     std::vector<std::pair<uint32_t, ExemplarStack>> exampleBorders;
+    std::optional<std::pair<uint16_t, uint16_t>> examplePlateauGrounds;
     // Sampled walkway borders are supplied by exampleBorders only.
     std::vector<uint16_t> exampleWalkwayTrim;
 };

@@ -1351,6 +1351,23 @@ namespace {
             }
         }
         require(cliffs >= 20 && paired, "plateau lost its sampled cliff walls");
+        // The west side uses a standalone cliff piece, whereas the south side also has grouped pieces.
+        sample.labels.push_back({2, {302}, true, true});
+        for (int y = 88; y < 95; ++y) {
+            sample.cells[y * sampleSide + 55] = 8;
+        }
+        const auto edged = synthesizeExample(sample, region, seed).value();
+        size_t westCliffs = 0;
+        for (size_t y = 1; y + 1 < side; ++y) {
+            for (size_t x = 1; x + 1 < side; ++x) {
+                const auto i = y * side + x;
+                if (edged.labels[i] == 8 && edged.atomic[i]) {
+                    require(edged.grounds[i + 1] == 3, "a west cliff lost its summit contact");
+                    ++westCliffs;
+                }
+            }
+        }
+        require(westCliffs >= 20, "straight west cliff edges lost their sampled piece");
     }
 
     // Count straight runs of at least six cells along which ground a meets ground b.

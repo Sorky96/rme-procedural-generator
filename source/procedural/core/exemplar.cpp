@@ -379,29 +379,62 @@ namespace rme::procedural {
             const int offsetX = int(topX / plateau.size()) - sampleX;
             const int offsetY = int(topY / plateau.size()) - sampleY;
 
-            // The learner can group its cliff border with a neighbouring rock sprite. Reuse
-            // the whole group only where its sampled ground neighbourhood still matches.
-            std::vector<uint32_t> rimGroups;
-            if (!sample.groups.empty()) {
-                for (const auto i : plateau) {
-                    for (const auto [dx, dy] : sides) {
-                        const auto j = *step(i, dx, dy, sw, sh);
-                        if (source[j] == mountain && sample.groups[j] && sample.labels[sample.cells[j] - 1].manualBorder) {
-                            rimGroups.push_back(sample.groups[j]);
-                        }
+            // Some cliff sprites occupy a single tile and others are grouped with a neighbouring rock.
+            // Learn the single-tile pieces from the summit outline, where a bare edge is directional too.
+            constexpr std::array diagonals {std::pair {1, 1}, std::pair {-1, 1}, std::pair {-1, -1}, std::pair {1, -1}};
+            const auto summitMask = [&](std::span<const uint16_t> terrain, uint32_t i, int w, int h) {
+                unsigned mask = 0;
+                for (size_t side = 0; side < sides.size(); ++side) {
+                    const auto [dx, dy] = sides[side];
+                    const auto [cx, cy] = diagonals[side];
+                    if (const auto j = step(i, dx, dy, w, h); j && terrain[*j] == ground) {
+                        mask |= 1u << side;
+                    }
+                    if (const auto j = step(i, cx, cy, w, h); j && terrain[*j] == ground) {
+                        mask |= 1u << (side + 4);
                     }
                 }
-                std::ranges::sort(rimGroups);
-                rimGroups.erase(std::ranges::unique(rimGroups).begin(), rimGroups.end());
-                std::erase_if(rimGroups, [&](uint32_t root) {
-                    for (auto member = root; member; member = nextMember[member - 1]) {
-                        if (source[member - 1] != mountain) {
-                            return true;
-                        }
+                return mask;
+            };
+            std::vector<uint32_t> rimGroups;
+            std::map<std::pair<unsigned, uint16_t>, uint32_t> rimVotes;
+            for (const auto i : plateau) {
+                for (const auto [dx, dy] : sides) {
+                    const auto j = *step(i, dx, dy, sw, sh);
+                    if (source[j] != mountain) {
+                        continue;
                     }
-                    return false;
-                });
+                    const auto label = sample.cells[j];
+                    const auto& stack = sample.labels[label - 1];
+                    if (!sample.groups.empty() && sample.groups[j]) {
+                        if (stack.manualBorder) {
+                            rimGroups.push_back(sample.groups[j]);
+                        }
+                    } else {
+                        const auto mask = summitMask(source, j, sw, sh);
+                        const auto piece = stack.manualBorder && stack.items[0] && !stack.items[1] ? label : uint16_t(0);
+                        ++rimVotes[{mask, piece}];
+                    }
+                }
             }
+            std::array<std::pair<uint16_t, uint32_t>, 256> rimPatterns {};
+            for (const auto& [key, count] : rimVotes) {
+                const auto [mask, label] = key;
+                if (count > rimPatterns[mask].second) {
+                    rimPatterns[mask] = {label, count};
+                }
+            }
+            // Reuse a group only where the whole footprint's sampled ground neighbourhood still matches.
+            std::ranges::sort(rimGroups);
+            rimGroups.erase(std::ranges::unique(rimGroups).begin(), rimGroups.end());
+            std::erase_if(rimGroups, [&](uint32_t root) {
+                for (auto member = root; member; member = nextMember[member - 1]) {
+                    if (source[member - 1] != mountain) {
+                        return true;
+                    }
+                }
+                return false;
+            });
             const auto rimFits = [&](uint32_t root, int tx, int ty, bool quilted) {
                 const int dx = tx - int((root - 1) % sw), dy = ty - int((root - 1) / sw);
                 for (auto member = root; member; member = nextMember[member - 1]) {
@@ -738,6 +771,9 @@ namespace rme::procedural {
                     break;
                 }
             }
+            if (!summits.empty()) {
+                result.plateauGrounds.emplace(mountain, ground);
+            }
             for (const auto j : summits) {
                 if (result.grounds[j] != ground) {
                     continue;
@@ -752,6 +788,29 @@ namespace rme::procedural {
                         if (stampRim(root, x, y)) {
                             break;
                         }
+                    }
+                }
+            }
+            for (const auto j : summits) {
+                if (result.grounds[j] != ground) {
+                    continue;
+                }
+                for (const auto [dx, dy] : sides) {
+                    const auto k = j + dy * width + dx;
+                    if (result.grounds[k] != mountain || result.atomic[k]) {
+                        continue;
+                    }
+                    auto mask = summitMask(result.grounds, k, width, height);
+                    const auto cardinal = mask & 0x0f;
+                    if (!rimPatterns[mask].second && std::has_single_bit(cardinal)) {
+                        // An unseen bend can take the straight piece for the same side.
+                        const auto side = std::countr_zero(cardinal);
+                        mask = cardinal | (1u << (side + 4)) | (1u << ((side + 3) % 4 + 4));
+                    }
+                    if (const auto label = rimPatterns[mask].first) {
+                        result.labels[k] = label;
+                        result.atomic[k] = 1;
+                        provenance[k] = 0;
                     }
                 }
             }

@@ -219,6 +219,10 @@ uint64_t hashPreviewSource(const GenerationSnapshot& snapshot, const GroundPlan&
                 }
             }
         }
+        if (plan.examplePlateauGrounds) {
+            hashField(hash, plan.examplePlateauGrounds->first, 2);
+            hashField(hash, plan.examplePlateauGrounds->second, 2);
+        }
         if (!plan.exampleWalkwayTrim.empty()) {
             hashField(hash, plan.exampleWalkwayTrim.size());
             for (const auto id : plan.exampleWalkwayTrim) {
@@ -592,7 +596,7 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
             }
             previous = cell + 1;
         }
-    } else if (!plan.exampleLabels.empty() || !plan.exampleAtomic.empty() || !plan.exampleBorders.empty()
+    } else if (!plan.exampleLabels.empty() || !plan.exampleAtomic.empty() || !plan.exampleBorders.empty() || plan.examplePlateauGrounds
                || !plan.exampleWalkwayTrim.empty()) {
         co_return std::unexpected(PreviewError::InvalidPlan);
     }
@@ -1051,6 +1055,63 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 		constexpr auto slice = std::chrono::milliseconds(8);
 		auto deadline = Clock::now() + slice;
         std::bitset<1u << 16> shoreBorders;
+        std::bitset<1u << 16> cliffPieces;
+        std::bitset<1u << 16> missingCliffPieces;
+        uint16_t massifItem = 0, summitItem = 0;
+        if (exemplar && plan.examplePlateauGrounds) {
+            const auto [massif, summit] = *plan.examplePlateauGrounds;
+            if (!massif || !summit || massif == summit || massif > exemplar->grounds.size() || summit > exemplar->grounds.size()) {
+                co_return std::unexpected(PreviewError::InvalidPlan);
+            }
+            massifItem = exemplar->grounds[massif - 1].item;
+            summitItem = exemplar->grounds[summit - 1].item;
+            const auto brushOf = [](uint16_t id) {
+                auto* brush = g_item_definitions.get(id).editorData().brush;
+                return brush ? brush->as<GroundBrush>() : nullptr;
+            };
+            auto* massifBrush = brushOf(massifItem);
+            auto* summitBrush = brushOf(summitItem);
+            if (massifBrush && massifBrush->hasOptionalBorder() && summitBrush && massifBrush != summitBrush) {
+                const auto* contact = GroundBrush::getBrushTo(massifBrush, summitBrush);
+                if (contact && !contact->outer && contact->autoborder) {
+                    for (const auto id : contact->autoborder->tiles) {
+                        if (id && id < cliffPieces.size()) {
+                            cliffPieces.set(id);
+                            missingCliffPieces.set(id, std::ranges::binary_search(exemplar->bareBorders, id));
+                        }
+                    }
+                    // Legacy profiles could suppress a brush piece without keeping its sampled occurrences.
+                    for (const auto& label : exemplar->labels) {
+                        if (label.ground == massif) {
+                            for (const auto id : label.items) {
+                                missingCliffPieces.reset(id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        const bool allowCliffFallback = missingCliffPieces.any();
+        const auto onSummitRim = [&](int x, int y) {
+            if (x < 1 || y < 1 || x + 1 >= int(r.width) || y + 1 >= int(r.height)) {
+                return false;
+            }
+            const auto cell = size_t(y) * r.width + x;
+            if (plan.items[cell] != massifItem) {
+                return false;
+            }
+            bool besideSummit = false;
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const auto neighbour = plan.items[size_t(y + dy) * r.width + x + dx];
+                    if (neighbour != massifItem && neighbour != summitItem) {
+                        return false;
+                    }
+                    besideSummit |= (dx == 0 || dy == 0) && neighbour == summitItem;
+                }
+            }
+            return besideSummit;
+        };
         if (exemplar) {
             for (const auto& ground : exemplar->grounds) {
                 if (!ground.brush || ground.naturalClass != uint8_t(StyleKind::Water)) {
@@ -1154,15 +1215,28 @@ PreparationSteps<std::expected<TerrainPreview, PreviewError>> DrawOperations::pr
 				GroundBorderCalculator::calculate(result.buffer_.get(), tile, true);
                 if (exemplar && (!exemplar->bareBorders.empty() || !plan.exampleWalkwayTrim.empty())) {
                     std::span<const uint16_t> learned;
+                    const ExemplarLabel* sampled = nullptr;
                     const int localX = position.x - r.x, localY = position.y - r.y;
                     if (localX >= 0 && uint32_t(localX) < r.width && localY >= 0 && uint32_t(localY) < r.height) {
                         const auto cell = size_t(localY) * r.width + size_t(localX);
-                        if (const auto label = plan.exampleLabels[cell]; label && !plan.exampleAtomic[cell]) {
-                            learned = exemplar->labels[label - 1].items;
+                        if (const auto label = plan.exampleLabels[cell]) {
+                            sampled = &exemplar->labels[label - 1];
+                            if (!plan.exampleAtomic[cell]) {
+                                learned = sampled->items;
+                            }
                         }
                     }
                     std::erase_if(tile->items, [&](const auto& item) {
                         const auto id = uint16_t(item->getID());
+                        if (allowCliffFallback && cliffPieces[id] && onSummitRim(localX, localY)) {
+                            // Keep an existing sampled footprint in preference to the automatic wall.
+                            if (sampled && (sampled->manualBorder || sampled->blocking)) {
+                                return !std::ranges::contains(sampled->items, id);
+                            }
+                            if (missingCliffPieces[id]) {
+                                return false;
+                            }
+                        }
                         return item->isBorder()
                             && (walkwayTrim(id)
                                 || (std::ranges::binary_search(exemplar->bareBorders, id)
