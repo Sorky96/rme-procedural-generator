@@ -1188,7 +1188,7 @@ namespace {
         require(stranded == 0, "a rim rock was left inside solid mountain");
     }
 
-    void enclosedRockPlateau()
+    Exemplar rockPlateauSample()
     {
         constexpr int sampleSide = 128;
         Exemplar sample {
@@ -1216,13 +1216,11 @@ namespace {
             }
         }
         sample.groups.resize(sample.cells.size());
-        size_t learned = 0;
         for (int x = 56; x <= 83; ++x) {
             const int north = 88 + (x % 8) / 3;
             const int south = 95 + (x % 7) / 3;
             for (int y = north; y < south; ++y) {
                 sample.cells[y * sampleSide + x] = 3;
-                ++learned;
             }
             const auto rim = uint32_t(south * sampleSide + x);
             sample.cells[rim] = 6;
@@ -1231,6 +1229,14 @@ namespace {
                 sample.groups[rim] = sample.groups[rim + sampleSide] = rim + 1;
             }
         }
+        return sample;
+    }
+
+    void enclosedRockPlateau()
+    {
+        auto sample = rockPlateauSample();
+        const auto learned = size_t(std::ranges::count(sample.cells, 3));
+        const auto sampleSide = sample.width;
         constexpr uint32_t side = 256;
         constexpr uint64_t seed = 1729;
         const GenerationRegion region {1000, 1000, 7, side, side};
@@ -1368,6 +1374,37 @@ namespace {
             }
         }
         require(westCliffs >= 20, "straight west cliff edges lost their sampled piece");
+    }
+
+    void legacyCliffsStayOnSummits()
+    {
+        auto sample = rockPlateauSample();
+        constexpr uint16_t plateau = 3, legacyCliff = 8;
+        sample.labels.push_back({2, {302}, true, false});
+        for (int x = 56; x <= 83; ++x) {
+            const int y = 87 + (x % 8) / 3;
+            sample.cells[y * sample.width + x] = legacyCliff;
+        }
+        sample.cells[87 * sample.width + 55] = legacyCliff; // Meets the summit only diagonally.
+        constexpr uint32_t side = 256;
+        const GenerationRegion region {1000, 1000, 7, side, side};
+        for (const auto seed : {1729, 1730, 2026}) {
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            require(grid.plateauGrounds.has_value(), "fixture generated no plateau");
+            for (size_t i = 0; i < grid.labels.size(); ++i) {
+                if (grid.labels[i] != legacyCliff) {
+                    continue;
+                }
+                const auto x = int(i % side), y = int(i / side);
+                bool besideSummit = false;
+                for (int dy = std::max(-1, -y); dy <= std::min(1, int(side) - 1 - y); ++dy) {
+                    for (int dx = std::max(-1, -x); dx <= std::min(1, int(side) - 1 - x); ++dx) {
+                        besideSummit |= grid.grounds[(y + dy) * side + x + dx] == plateau;
+                    }
+                }
+                require(besideSummit, "quilted cliff was left outside a summit where the brush draws another wall");
+            }
+        }
     }
 
     // Count straight runs of at least six cells along which ground a meets ground b.
@@ -1975,6 +2012,7 @@ try {
     massifs();
     strandedRims();
     enclosedRockPlateau();
+    legacyCliffsStayOnSummits();
     longChannels();
     edgedPatches();
     mixedEdges();

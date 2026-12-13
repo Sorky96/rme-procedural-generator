@@ -4038,6 +4038,35 @@ namespace rme::procedural {
                 }
             }
 
+            if (result.plateauGrounds) {
+                const auto [mountain, summit] = *result.plateauGrounds;
+                constexpr std::array rimOffsets {std::pair {-1, -1}, std::pair {0, -1}, std::pair {1, -1}, std::pair {-1, 0},
+                                                 std::pair {1, 0},   std::pair {-1, 1}, std::pair {0, 1},  std::pair {1, 1}};
+                const auto besideSummit = [&](std::span<const uint16_t> grounds, size_t i, uint32_t w, uint32_t h) {
+                    return std::ranges::any_of(rimOffsets, [&](const auto& offset) {
+                        const auto next = neighbour(i, offset.first, offset.second, w, h);
+                        return next && grounds[*next] == summit;
+                    });
+                };
+                // A legacy profile can classify a cliff sprite as blocking decor. Stack repair can
+                // then leave its quilted copy on the massif's outer edge after the summit is moved.
+                constexpr uint8_t summitContact = 1, otherContext = 2;
+                std::vector<uint8_t> cliffContexts(sample.labels.size() + 1);
+                for (const auto i : occupied) {
+                    const auto label = sample.cells[i];
+                    const auto& stack = sample.labels[label - 1];
+                    if (source[i] == mountain && stack.blocking && !stack.manualBorder && stack.items.front()) {
+                        cliffContexts[label] |= besideSummit(source, i, sw, sh) ? summitContact : otherContext;
+                    }
+                }
+                for (size_t i = 0; i < result.labels.size(); ++i) {
+                    if (cliffContexts[result.labels[i]] == summitContact && !result.atomic[i]
+                        && !besideSummit(result.grounds, i, width, height)) {
+                        resetStack(i);
+                    }
+                }
+            }
+
             // A bare cardinal edge may survive stack replacement when the border belongs on a wall or
             // an object, or when another ground dominated the stencil. Learn which pairs need repair
             // from both sides of each sampled edge.
