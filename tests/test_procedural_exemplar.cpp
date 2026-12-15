@@ -519,6 +519,86 @@ namespace {
         require(stones > 0, "soil cleanup removed all blocking decorations");
     }
 
+    void decoratedTipsAvoidRock()
+    {
+        constexpr uint32_t sampleSide = 96, side = 256;
+        constexpr uint16_t sand = 1, dirt = 3, rock = 4, shell = 5, edge = 6;
+        constexpr size_t sampledPatch = 10;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"sand", 100, true, uint8_t(StyleKind::Grass)},
+             {"water", 101, true, uint8_t(StyleKind::Water)},
+             {"dirt", 102, true, uint8_t(StyleKind::Dirt)},
+             {"rock", 103, true, uint8_t(StyleKind::Rock)}},
+            {{sand}, {2}, {dirt}, {rock}, {sand, {300}}, {sand, {301}, false, true}},
+            std::vector<uint16_t>(sampleSide * sampleSide, 2)
+        };
+        for (uint32_t y = 10; y < sampleSide - 10; ++y) {
+            for (uint32_t x = 10; x < sampleSide - 10; ++x) {
+                sample.cells[y * sampleSide + x] = sand;
+            }
+        }
+        // A square patch with a one-wide tip beside a shell and a border piece on its
+        // east side. The rock blob sits two columns past the tip, so no dirt cell in
+        // the sample touches it.
+        for (uint32_t y = 16; y + 16 < sampleSide; y += 12) {
+            for (uint32_t x = 14; x + 16 < sampleSide; x += 12) {
+                for (const auto dy : {0u, 1u, 2u}) {
+                    for (const auto dx : {0u, 1u, 2u}) {
+                        sample.cells[(y + dy) * sampleSide + x + dx] = dirt;
+                    }
+                }
+                sample.cells[(y - 1) * sampleSide + x + 1] = dirt;
+                sample.cells[(y - 1) * sampleSide + x] = shell;
+                sample.cells[(y + 1) * sampleSide + x + 3] = edge;
+                for (const auto [dx, dy] : {std::pair {3u, 2u}, std::pair {4u, 2u}, std::pair {3u, 3u}, std::pair {4u, 3u}}) {
+                    sample.cells[(y - dy) * sampleSide + x + dx] = rock;
+                }
+            }
+        }
+        const GenerationRegion region {1000, 1000, 7, side, side};
+        constexpr uint64_t seed = 2026;
+        require(buildExemplarGuide(sample, region, seed).zonesLand, "rock tip fixture did not enable zoning");
+        const auto grid = synthesizeExample(sample, region, seed).value();
+        size_t touching = 0, patches = 0, oversized = 0, cells = 0;
+        std::vector<uint8_t> visited(grid.grounds.size());
+        for (uint32_t y = 1; y + 1 < side; ++y) {
+            for (uint32_t x = 1; x + 1 < side; ++x) {
+                const auto i = size_t(y) * side + x;
+                if (grid.grounds[i] != dirt) {
+                    continue;
+                }
+                bool besideRock = false;
+                for (const auto row : {i - side, i, i + side}) {
+                    besideRock |= grid.grounds[row - 1] == rock || grid.grounds[row] == rock || grid.grounds[row + 1] == rock;
+                }
+                touching += besideRock;
+                if (visited[i]) {
+                    continue;
+                }
+                std::vector<size_t> part {i};
+                visited[i] = 1;
+                for (size_t k = 0; k < part.size(); ++k) {
+                    for (const auto next : {part[k] - 1, part[k] + 1, part[k] - side, part[k] + side}) {
+                        if (next < grid.grounds.size() && grid.grounds[next] == dirt && !visited[next]) {
+                            visited[next] = 1;
+                            part.push_back(next);
+                        }
+                    }
+                }
+                ++patches;
+                oversized += part.size() > sampledPatch;
+                cells += part.size();
+            }
+        }
+        require(patches >= 50, "quilt lost the tipped dirt patches");
+        // Quilt seams can leave a rare contact. Widening each decorated tip into a
+        // square would push dirt against the rock and grow most patches.
+        require(touching * 100 <= cells, "dirt widened against rock the sample keeps apart");
+        require(oversized * 10 <= patches, "decorated dirt tips grew their patches");
+    }
+
     void nestedClumps()
     {
         constexpr int size = 128;
@@ -2046,6 +2126,7 @@ try {
     islandZoning();
     repeatedDirtSpecks();
     repeatedDecoratedDirt();
+    decoratedTipsAvoidRock();
     nestedClumps();
     synthesis(sample);
     geometry();
