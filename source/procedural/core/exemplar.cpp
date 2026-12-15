@@ -1577,10 +1577,7 @@ namespace rme::procedural {
         std::vector<uint16_t> touched;
         touched.reserve(windowSide * windowSide * 2);
         for (int by = -int(y0 % patchSide); by < int(height); by += patchSide) {
-            // Sparse island windows can include unmapped cells. Stagger the rows so
-            // gaps do not leave provisional class fill along the same vertical cut.
-            const auto shift = guide.zonesLand && guide.sparseCoast ? (y0 + by) / patchSide : 0u;
-            for (int bx = -int((x0 + shift) % patchSide); bx < int(width); bx += patchSide) {
+            for (int bx = -int(x0 % patchSide); bx < int(width); bx += patchSide) {
                 if (stop.stop_requested()) {
                     return std::unexpected(ExampleError::Cancelled);
                 }

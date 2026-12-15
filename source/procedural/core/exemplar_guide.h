@@ -16,7 +16,6 @@ namespace rme::procedural {
         std::vector<uint8_t> depth;
         std::vector<uint8_t> seaChannels; // Fixed water between archipelago islands. Empty for other guides.
         bool zonesLand = false;
-        bool sparseCoast = false; // The sample's land bounds exceed its mapped area.
         bool guidesWater = false;
         bool guidesRock = false;
         uint32_t seaMarginX = 0, seaMarginY = 0;
