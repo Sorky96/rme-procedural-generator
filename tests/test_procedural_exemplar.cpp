@@ -351,6 +351,20 @@ namespace {
         const auto grid = synthesizeExample(sample, region, seed).value();
         const auto [dirt, singles] = countDirt(grid.grounds, side);
         require(dirt > 500, "quilt lost its dirt patches");
+        // The sample's larger patches are broad. Growing isolated specks should
+        // not turn them into straight, one-cell-wide lines.
+        size_t strips = 0;
+        for (const auto [step, normal] : {std::pair {1u, side}, std::pair {side, 1u}}) {
+            const auto thin
+                = [&](size_t i) { return grid.grounds[i] == 3 && grid.grounds[i - normal] != 3 && grid.grounds[i + normal] != 3; };
+            for (size_t y = 1; y + 1 < side; ++y) {
+                for (size_t x = 1; x + 1 < side; ++x) {
+                    const auto i = y * side + x;
+                    strips += thin(i) && thin(i - step) && thin(i + step);
+                }
+            }
+        }
+        require(strips == 0, "quilt grew straight dirt strips");
         require(singles * sampleDirt <= sampleSingles * dirt, "quilt overproduced isolated dirt cells");
         // A patch of four or more cells with an identical copy close by looks stamped.
         std::vector<std::tuple<std::vector<uint32_t>, uint32_t, uint32_t>> patches;

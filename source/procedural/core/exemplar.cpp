@@ -3856,6 +3856,45 @@ namespace rme::procedural {
             placeRockPlateau(
                 sample, source, classFill[classIndex(GuideClass::Rock)], region, seed, stop, result, provenance, baseLabel, nextMember
             );
+            // Growing specks into patches and stamping buildings can both leave straight,
+            // one-cell-wide dirt runs. Widen them into adjacent plain terrain before
+            // matching border stacks, keeping the dirt connected and footprints intact.
+            if (guide.zonesLand && soil) {
+                const auto thin = [&](size_t i, size_t normal) {
+                    return result.grounds[i] == soil && result.grounds[i - normal] && result.grounds[i + normal]
+                        && groundClass[result.grounds[i - normal]] != GuideClass::Dirt
+                        && groundClass[result.grounds[i + normal]] != GuideClass::Dirt;
+                };
+                for (uint32_t y = 1; y + 1 < height && !stop.stop_requested(); ++y) {
+                    for (uint32_t x = 1; x + 1 < width; ++x) {
+                        const auto i = size_t(y) * width + x;
+                        if (result.grounds[i] != soil) {
+                            continue;
+                        }
+                        for (const auto [step, normal] : {std::pair {1u, width}, std::pair {width, 1u}}) {
+                            if (!thin(i, normal) || !thin(i - step, normal) || !thin(i + step, normal)) {
+                                continue;
+                            }
+                            // Prefer the middle, but the only open ground beside a building
+                            // may be at one end. Alternate sides by position to avoid a bias.
+                            auto first = i - normal, second = i + normal;
+                            if (at(seed, x0 + x, y0 + y, z) % 2) {
+                                std::swap(first, second);
+                            }
+                            for (const auto j : {first, second, first + step, second + step, first - step, second - step}) {
+                                const auto ground = result.grounds[j];
+                                const auto kind = groundClass[ground];
+                                if ((kind == GuideClass::Grass || kind == GuideClass::Shore) && writable(j) && canReplaceStack(j)
+                                    && !sample.grounds[ground - 1].blocking && !sample.grounds[ground - 1].walkway && !conflicts(j, soil)) {
+                                    result.grounds[j] = soil;
+                                    resetStack(j);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             // A part of a sampled object keeps its items. Where it lands at a new edge, it takes the sampled stack
             // that adds a matching stack's border pieces to those items. Items the sample shows in a stack without
             // border pieces count as the object's; the rest of a bordered stack counts as its border.
