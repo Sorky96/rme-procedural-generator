@@ -226,7 +226,7 @@ class IntakeTests(unittest.TestCase):
         directory = manifest.parent.parent / 'matrix'
         directory.mkdir()
         index = directory / 'index.i53'
-        index.write_text('i53-index/1 g4-natural-v1\n10.98 ' + frozen['assets']['otb'] + ' ' + frozen['assets']['dat'] + '\n' +
+        index.write_text(m.copy.INDEX_HEADER + '\n10.98 ' + frozen['assets']['otb'] + ' ' + frozen['assets']['dat'] + '\n' +
                          '\n'.join(a + ' ' + frozen['referenceAudit'][a]['maps'][a]['mapSha256'] + ' semantic ' +
                                    m.i55.sha(self.root / m.g4.BUNDLES[0] / a / 'run/keymap.tsv') + ' 100'
                                    for a in ('M06', 'M19')))
@@ -254,6 +254,10 @@ class IntakeTests(unittest.TestCase):
             self.assertEqual(result['blind'], 'NOT READ')
             self.assertFalse(result['countsTowardI55'])
             self.assertFalse(result['eligibleQuantitativeEvidence'])
+        legacy = directory / 'legacy.i53'
+        legacy.write_text(index.read_text().replace(m.copy.INDEX_HEADER, 'i53-index/1 g4-natural-v1'))
+        with self.assertRaisesRegex(ValueError, 'assets/projection'):
+            m.check_generator_inputs(frozen, self.data['profiles'], legacy)
         inputs.pop('familyManifest')
         (directory / 'manifest.json').write_text(json.dumps({'inputs': inputs}))
         with self.assertRaises(KeyError):
@@ -286,7 +290,7 @@ class IntakeTests(unittest.TestCase):
             p = Path(self.data['profiles']) / f'{style}.profile'
             matrix['inputs'][style] = {'path': str(p), 'sha256': m.i55.sha(p)}
         index = Path(matrix['inputs']['index']['path'])
-        lines = ['i53-index/1 g4-natural-v1', f"10.98 {frozen['assets']['otb']} {frozen['assets']['dat']}"]
+        lines = [m.copy.INDEX_HEADER, f"10.98 {frozen['assets']['otb']} {frozen['assets']['dat']}"]
         for alias in ('M06', 'M19'):
             sha = frozen['referenceAudit'][alias]['maps'][alias]['mapSha256']
             keymap = m.i55.sha(self.root / m.g4.BUNDLES[0] / alias / 'run/keymap.tsv')
