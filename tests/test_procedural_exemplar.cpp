@@ -385,6 +385,13 @@ namespace {
                     }
                 }
             }
+            if (part.size() >= 3) {
+                const auto hasSquare = [&](size_t i) {
+                    return i % side + 1 < side && i + side + 1 < grid.grounds.size() && grid.grounds[i + 1] == 3
+                        && grid.grounds[i + side] == 3 && grid.grounds[i + side + 1] == 3;
+                };
+                require(std::ranges::any_of(part, hasSquare), "quilt grew a dirt patch only one cell thick");
+            }
             if (part.size() < 4) {
                 continue;
             }
