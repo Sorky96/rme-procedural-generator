@@ -131,7 +131,7 @@ namespace rme::procedural {
             Histogram landDepth, waterDepth, rockDepth, rockByDepth;
             uint32_t landArea = 0, rockArea = 0, occupiedArea = 0, seaMargin = 0, minLandWidth = 1;
             int32_t landShare = 0, rockShare = 0;
-            bool islands = false, water = false, rock = false;
+            bool islands = false, water = false, rock = false, sparseCoast = false;
         };
 
         Histogram histogram(
@@ -206,14 +206,25 @@ namespace rme::procedural {
                 if (shape.islands) {
                     std::array<uint32_t, maxDepth + 1> ridgeDepths {};
                     uint32_t ridges = 0;
+                    uint32_t left = w, right = 0, top = h, bottom = 0;
                     for (uint32_t i = 0; i < classes.size(); ++i) {
+                        if (medium(classes[i]) != GuideClass::Land) {
+                            continue;
+                        }
+                        left = std::min(left, i % w);
+                        right = std::max(right, i % w);
+                        top = std::min(top, i / w);
+                        bottom = std::max(bottom, i / w);
                         const auto depth = field.depth[i];
-                        if (medium(classes[i]) == GuideClass::Land && depth > 1 && depth < maxDepth
+                        if (depth > 1 && depth < maxDepth
                             && std::ranges::all_of(neighbours(i, w, h), [&](uint32_t next) { return field.depth[next] <= depth; })) {
                             ++ridges;
                             ++ridgeDepths[depth];
                         }
                     }
+                    // If the land bounds exceed the entire mapped area, even a coast that
+                    // spans the output cannot match the sample's low bounding-box fill.
+                    shape.sparseCoast = (right - left + 1) * (bottom - top + 1) > shape.occupiedArea;
                     // Measure the narrow end of the inland ridges, ignoring pointed one-tile tips.
                     uint32_t ridge = 1;
                     for (uint32_t tally = 0; tally * 4 < ridges;) {
@@ -655,8 +666,10 @@ namespace rme::procedural {
             const double share = double(shape.landShare) / one;
             // Leave room for a rounded island even when the sample has a narrow or incomplete sea ring.
             const double margin = std::min(double(shape.seaMargin) / sampleSide, (1 - std::sqrt(share)) / 5);
+            // Give sparse coasts room to extend towards each side while cutting back
+            // the corners. The rank cut still sets the same land quota.
             const double interior = 1 - 2 * margin;
-            const double rounding = std::clamp((share / (interior * interior) - 0.63) * 2.5, 0.0, 1.0);
+            const double rounding = shape.sparseCoast ? -0.625 : std::clamp((share / (interior * interior) - 0.63) * 2.5, 0.0, 1.0);
             IslandCoast best {margin, rounding, 0.05, IslandCoast::noiseSpan / 4};
             int32_t bestError = std::numeric_limits<int32_t>::max();
             for (const uint32_t periods : {4u, 6u, 8u}) {
@@ -933,6 +946,7 @@ namespace rme::procedural {
         }
         field.compute(classes, w, h, false);
         guide.zonesLand = zoned;
+        guide.sparseCoast = singleIsland && shape.sparseCoast;
         guide.guidesWater = shape.water;
         guide.guidesRock = shape.rock;
         if (coast) {

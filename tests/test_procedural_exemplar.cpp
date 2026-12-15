@@ -300,6 +300,51 @@ namespace {
         require(coast > 300 && sand * 10 >= coast * 9, "quilt lost the sand ring");
     }
 
+    void sparseIslandCoast()
+    {
+        // A diamond with a narrow sea frame. Unmapped corners are outside the sample.
+        constexpr int side = 129;
+        Exemplar sample {
+            side,
+            side,
+            {{"sand", 100, true, uint8_t(StyleKind::Shore)},
+             {"water", 101, true, uint8_t(StyleKind::Water)},
+             {"grass", 102, true, uint8_t(StyleKind::Grass)}},
+            {{1}, {2}, {3}},
+            std::vector<uint16_t>(side * side)
+        };
+        for (int y = 0; y < side; ++y) {
+            for (int x = 0; x < side; ++x) {
+                const int radius = std::abs(x - side / 2) + std::abs(y - side / 2);
+                sample.cells[y * side + x] = radius <= 18 ? 3 : radius <= 49 ? 1 : radius <= 64 ? 2 : 0;
+            }
+        }
+        constexpr uint32_t extent = 256;
+        const GenerationRegion region {1000, 1000, 7, extent, extent};
+        double fill = 0;
+        for (const auto seed : {1729, 1730, 2026}) {
+            const auto guide = buildExemplarGuide(sample, region, seed);
+            require(guide.zonesLand, "sparse island did not enable zoning");
+            uint32_t left = extent, right = 0, top = extent, bottom = 0, land = 0;
+            for (uint32_t y = 0; y < extent; ++y) {
+                for (uint32_t x = 0; x < extent; ++x) {
+                    if (guide.classes[y * extent + x] != GuideClass::Water) {
+                        ++land;
+                        left = std::min(left, x);
+                        right = std::max(right, x);
+                        top = std::min(top, y);
+                        bottom = std::max(bottom, y);
+                    }
+                }
+            }
+            require(land > extent * extent * 0.58 && land < extent * extent * 0.60, "sparse island land share drifted");
+            fill += double(land) / ((right - left + 1) * (bottom - top + 1));
+        }
+        // A circular coast fills about 79% of its bounds. Leave room for the sea
+        // frame while keeping the result distinctly below that compact shape.
+        require(fill / 3 < 0.76, "sparse island was rounded into a compact mass");
+    }
+
     void repeatedDirtSpecks()
     {
         constexpr uint32_t sampleSide = 96;
@@ -1997,6 +2042,7 @@ try {
     guideGating(sample);
     macroGuide();
     islandZoning();
+    sparseIslandCoast();
     repeatedDirtSpecks();
     repeatedDecoratedDirt();
     nestedClumps();
