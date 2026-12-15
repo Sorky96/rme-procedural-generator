@@ -491,6 +491,32 @@ namespace {
         require(footprints >= 10, "quilt lost its decorated footprints");
         require(motifs.size() >= 30, "quilt lost its decorated dirt patches");
         require(repeats * 2 < motifs.size(), "quilt stamped identical decorated dirt patches next to each other");
+
+        // The same blocking decoration occurs with and without a soil border.
+        // On uninterrupted sand only the decoration should survive.
+        constexpr uint16_t stone = 304;
+        sample.labels.push_back({1, {stone}, true});
+        sample.labels.push_back({1, {border, stone}, true, true});
+        for (uint32_t y = 20; y < sampleSide - 10; y += 10) {
+            sample.cells[y * sampleSide + 20] = 8;
+            sample.cells[y * sampleSide + 40] = 9;
+        }
+        const auto decorated = synthesizeExample(sample, region, seed).value();
+        size_t stones = 0;
+        for (size_t i = side; i + side < decorated.labels.size(); ++i) {
+            if (i % side == 0 || i % side + 1 == side || (decorated.labels[i] != 8 && decorated.labels[i] != 9)) {
+                continue;
+            }
+            bool besideDirt = false;
+            for (const auto row : {i - side, i, i + side}) {
+                besideDirt |= decorated.grounds[row - 1] == 3 || decorated.grounds[row] == 3 || decorated.grounds[row + 1] == 3;
+            }
+            if (!besideDirt) {
+                require(decorated.labels[i] == 8, "stranded soil border survived under a blocking decoration");
+                ++stones;
+            }
+        }
+        require(stones > 0, "soil cleanup removed all blocking decorations");
     }
 
     void nestedClumps()

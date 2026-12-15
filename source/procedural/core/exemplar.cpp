@@ -3801,12 +3801,12 @@ namespace rme::procedural {
                 // stack keeps its decor when the sample shows that decor on the canvas alone.
                 // Otherwise the decor goes with the stranded border pieces.
                 std::vector<uint16_t> decor;
-                std::map<ExemplarStack, uint16_t> plainStacks;
+                std::map<std::pair<ExemplarStack, bool>, uint16_t> plainStacks;
                 for (size_t label = 1; label <= sample.labels.size(); ++label) {
                     if (const auto& entry = sample.labels[label - 1]; !entry.manualBorder) {
                         decor.insert(decor.end(), entry.items.begin(), std::ranges::find(entry.items, 0));
-                        if (entry.ground == canvas && !entry.blocking) {
-                            plainStacks.try_emplace(entry.items, uint16_t(label));
+                        if (entry.ground == canvas) {
+                            plainStacks.try_emplace({entry.items, entry.blocking}, uint16_t(label));
                         }
                     }
                 }
@@ -3820,7 +3820,7 @@ namespace rme::procedural {
                     std::ranges::copy_if(sample.labels[label - 1].items, kept.begin(), [&](auto id) {
                         return id && std::ranges::binary_search(decor, id);
                     });
-                    const auto found = plainStacks.find(kept);
+                    const auto found = plainStacks.find({kept, false});
                     return found == plainStacks.end() ? baseLabel[canvas] : found->second;
                 };
                 // Some sample borders form decorative fragments on plain sand. Learn which
@@ -3843,10 +3843,12 @@ namespace rme::procedural {
                 strippedSoilBorder.resize(objects.size());
                 for (size_t label = 1; label < objects.size(); ++label) {
                     const auto& entry = sample.labels[label - 1];
-                    if (entry.ground != canvas || entry.blocking || !entry.manualBorder || !borders[label].front()) {
+                    if (entry.ground != canvas || !entry.manualBorder || !borders[label].front()) {
                         continue;
                     }
-                    const auto plain = plainStacks.find(objects[label]);
+                    // A blocking decoration can lose its trim only if its ordered
+                    // items and collision match an unbordered sample on this ground.
+                    const auto plain = plainStacks.find({objects[label], entry.blocking});
                     if (plain == plainStacks.end()) {
                         continue;
                     }
@@ -3900,15 +3902,46 @@ namespace rme::procedural {
             placeRockPlateau(
                 sample, source, classFill[classIndex(GuideClass::Rock)], region, seed, stop, result, provenance, baseLabel, nextMember
             );
+            std::vector<uint16_t> decorItems;
+            for (const auto& label : sample.labels) {
+                if (!label.manualBorder) {
+                    decorItems.insert(decorItems.end(), label.items.begin(), std::ranges::find(label.items, 0));
+                }
+            }
+            std::ranges::sort(decorItems);
+            decorItems.erase(std::ranges::unique(decorItems).begin(), decorItems.end());
             // Growing specks into patches and stamping buildings can both leave straight,
             // one-cell-wide dirt runs. Widen them into adjacent plain terrain before
             // matching border stacks, keeping the dirt connected and footprints intact.
             if (guide.zonesLand && soil) {
-                const auto canWiden = [&](size_t i) {
+                const auto decorated = [&](size_t i) {
+                    const auto label = result.labels[i];
+                    return result.atomic[i] || (label && std::ranges::any_of(sample.labels[label - 1].items, [&](auto id) {
+                                                    return id
+                                                        && (borderShapes ? (*borderShapes)[id] == ExemplarBorderShape::Item
+                                                                         : std::ranges::binary_search(decorItems, id));
+                                                }));
+                };
+                const auto canWiden = [&](size_t i, bool entrance = false) {
                     const auto ground = result.grounds[i];
                     const auto kind = groundClass[ground];
-                    return (kind == GuideClass::Grass || kind == GuideClass::Shore) && writable(i) && canReplaceStack(i)
-                        && !sample.grounds[ground - 1].blocking && !sample.grounds[ground - 1].walkway && !conflicts(i, soil);
+                    if ((kind != GuideClass::Grass && kind != GuideClass::Shore) || !writable(i) || !canReplaceStack(i)
+                        || sample.grounds[ground - 1].blocking || sample.grounds[ground - 1].walkway) {
+                        return false;
+                    }
+                    // A stamped path may face sand or a cliff on a side the sample
+                    // never shows. Relax only these dry contacts, never a shoreline.
+                    for (unsigned direction = 0; direction < offsets.size(); ++direction) {
+                        const auto [dx, dy] = offsets[direction];
+                        if (const auto next = neighbour(i, dx, dy, width, height)) {
+                            const auto other = result.grounds[*next];
+                            if (!allowed(soil, other, direction)
+                                && !(entrance && (groundClass[other] == GuideClass::Shore || groundClass[other] == GuideClass::Rock))) {
+                                return false;
+                            }
+                        }
+                    }
+                    return true;
                 };
                 const auto thin = [&](size_t i, size_t normal) {
                     return result.grounds[i] == soil && result.grounds[i - normal] && result.grounds[i + normal]
@@ -3975,9 +4008,16 @@ namespace rme::procedural {
                         const auto north = i - width, south = i + width;
                         const auto west = i - 1, east = i + 1;
                         const bool underRock = groundClass[result.grounds[north]] == GuideClass::Rock;
-                        if (!underRock && dirt(north) + dirt(south) + dirt(west) + dirt(east) < 2) {
+                        // Include decorated tips and stamped entrances, leaving isolated
+                        // sample specks alone so widening does not flood the canvas.
+                        const auto neighbours = dirt(north) + dirt(south) + dirt(west) + dirt(east);
+                        const bool entrance = result.atomic[i] && !provenance[i];
+                        if (!underRock && !entrance && neighbours < 2
+                            && (!neighbours
+                                || !(decorated(i) || decorated(north) || decorated(south) || decorated(west) || decorated(east)))) {
                             continue;
                         }
+                        const auto approach = [&](size_t j) { return dirt(j) || canWiden(j, entrance); };
                         // Complete the fullest square touching this cell. A bend needs
                         // only its inside corner, a straight segment needs two cells.
                         std::array<size_t, 3> best {};
@@ -3986,12 +4026,24 @@ namespace rme::procedural {
                             for (const auto col : {west, east}) {
                                 const auto corner = row == north ? col - width : col + width;
                                 const auto n = size_t(!dirt(row)) + !dirt(col) + !dirt(corner);
-                                if (n < missing
-                                    && (!n
-                                        || ((dirt(row) || canWiden(row)) && (dirt(col) || canWiden(col))
-                                            && (dirt(corner) || canWiden(corner))))) {
+                                if (n < missing && approach(row) && approach(col) && approach(corner)) {
                                     best = {row, col, corner};
                                     missing = n;
+                                }
+                            }
+                        }
+                        // A cliff can block half a stamped doorway. Continue the
+                        // two-wide approach along its face on the open side.
+                        if (entrance && missing > best.size() && neighbours == 1) {
+                            for (const auto j : {north, south, west, east}) {
+                                const auto step = j == north || j == south ? 1u : width;
+                                const auto toward = dirt(i - step) ? j - step : j + step;
+                                const auto away = toward == j - step ? j + step : j - step;
+                                if ((dirt(i - step) || dirt(i + step)) && groundClass[result.grounds[toward]] == GuideClass::Rock
+                                    && approach(j) && approach(away)) {
+                                    best = {i, j, away};
+                                    missing = 2;
+                                    break;
                                 }
                             }
                         }
@@ -4009,14 +4061,6 @@ namespace rme::procedural {
             // A part of a sampled object keeps its items. Where it lands at a new edge, it takes the sampled stack
             // that adds a matching stack's border pieces to those items. Items the sample shows in a stack without
             // border pieces count as the object's; the rest of a bordered stack counts as its border.
-            std::vector<uint16_t> decorItems;
-            for (const auto& label : sample.labels) {
-                if (!label.manualBorder) {
-                    decorItems.insert(decorItems.end(), label.items.begin(), std::ranges::find(label.items, 0));
-                }
-            }
-            std::ranges::sort(decorItems);
-            decorItems.erase(std::ranges::unique(decorItems).begin(), decorItems.end());
             const auto split = [&](uint16_t label) {
                 std::pair<ExemplarStack, ExemplarStack> parts {};
                 auto& [items, borders] = parts;
