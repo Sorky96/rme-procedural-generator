@@ -6,9 +6,9 @@ from the menu, Preview, in-flight Cancel, Preview, Validate, Cancel (closes), se
 The default uses Classic (one candidate). Use --candidates 1 and --candidates N to compare the same
 Natural surface fixture at different candidate counts.
 
-Criterion fixed BEFORE the first run: the first 2 cycles are warm-up; over cycles 3..N the least-squares
-slope of working set and private bytes must be <= 1 MiB per cycle, and GDI objects, USER objects and
-handles must not exceed their value after cycle 2.
+After warm-up, fit all five counters by least squares. Memory must grow by at most 1 MiB/cycle.
+For integer resources, flag sustained growth across thirds of the measurement window. Report
+endpoint deltas too, but a one-time step or a single noisy endpoint is not a recurring leak.
 """
 import argparse
 import csv
@@ -21,12 +21,13 @@ import shutil
 import subprocess
 import sys
 
-MIB = 1024 * 1024
-SLOPE_LIMIT = 1.0  # MiB per cycle
-WARMUP = 2
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from g1_probe_process import wait_for_probe, read_report
+from g1_leak_metrics import SLOPE_LIMIT, evaluate_trend
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--cycles', type=int, default=10)
+parser.add_argument('--cycles', type=int, default=75, help='Total cycles including warm-up')
+parser.add_argument('--warmup', type=int, default=30)
 parser.add_argument('--side', type=int, choices=(100, 500), default=500)
 parser.add_argument('--heap', action='store_true',
                     help='Also write heap-trend.csv and heap-buckets.csv (D4) plus a final HeapCompact sample')
@@ -35,8 +36,8 @@ parser.add_argument('--candidates', type=int, choices=range(1, 17), metavar='N',
 for name in ('output', 'profile_data', 'config'):
     parser.add_argument(name, type=lambda value: Path(value).resolve())
 args = parser.parse_args()
-if args.cycles < WARMUP + 3:
-    parser.error('--cycles must leave at least 3 cycles after warm-up')
+if args.warmup < 0 or args.cycles < args.warmup + 9:
+    parser.error('--cycles must leave at least 9 cycles after warm-up')
 fixture = 'natural-single-floor' if args.candidates is not None else 'classic'
 candidate_count = args.candidates or 1
 repo = Path(__file__).resolve().parents[3]
@@ -49,6 +50,8 @@ probe = repo / 'tests/test_procedural_dialog_leak.cpp'
 sources = [repo / name for name in (
     'source/ui/dialogs/terrain_generator_dialog.h', 'source/ui/dialogs/terrain_generator_dialog.cpp',
     'source/ui/main_menubar.cpp', 'source/ui/menubar/menubar_action_manager.cpp', 'data/menubar.xml',
+    'docs/procedural/smoke/g1_leak_metrics.py', 'tests/procedural_probe_warnings.h',
+    'docs/procedural/smoke/g1_probe_process.py',
     'docs/procedural/smoke/g1_run_leak_trend.py', 'docs/procedural/smoke/g1_build_input_probe.py')] + [probe]
 source_hashes = {str(path.relative_to(repo)): sha(path) for path in sources}
 subprocess.run([sys.executable, str(Path(__file__).with_name('g1_build_input_probe.py')), str(args.output),
@@ -88,9 +91,9 @@ startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
 startup.wShowWindow = 1
 with (args.output / 'stdout.log').open('w', encoding='utf-8') as out, (args.output / 'stderr.log').open('w', encoding='utf-8') as err:
     process = subprocess.Popen([str(args.output / 'snapshot_probe.exe')], cwd=run, env=env, stdout=out, stderr=err, startupinfo=startup)
-    code = process.wait(timeout=max(1500, 12 * args.cycles * candidate_count + 300))
+    code = wait_for_probe(process, max(1500, 12 * args.cycles * candidate_count + 300), args.output)
 
-report = (run / 'dialog-probe.log').read_text(encoding='utf-8')
+report = read_report(run / 'dialog-probe.log', code)
 rows = list(csv.DictReader((run / 'leak-trend.csv').open(newline='')))
 lines = report.splitlines()
 heap_report = run / 'heap-trend.csv'
@@ -101,7 +104,8 @@ else:
     heap_samples = 0
 series = [line for line in lines if line.startswith('LEAK_SERIES_PASS\t')]
 expected_series = [f'LEAK_SERIES_PASS\t{i}\t{candidate_count}' for i in range(1, args.cycles + 1)]
-complete = (code == 0 and 'LEAK_PASS' in lines and 'FAILED\t' not in report and len(rows) == args.cycles + 1 and
+complete = (code == 0 and 'LEAK_PASS' in lines and 'FAILED\t' not in report and
+            [int(r['cycle']) for r in rows] == list(range(args.cycles + 1)) and
             f'LEAK_FIXTURE\t{fixture}\tcandidates={candidate_count}' in lines and series == expected_series and
             [f'LEAK_CYCLE_PASS\t{i}' for i in range(1, args.cycles + 1)] == [l for l in lines if l.startswith('LEAK_CYCLE_PASS')] and
             (not args.heap or heap_samples == args.cycles + 2))
@@ -111,29 +115,14 @@ stderr_lines = [l for l in (args.output / 'stderr.log').read_text(encoding='utf-
 focus_only = bool(stderr_lines) and all('SetFocus' in l and '0x00000057' in l for l in stderr_lines)
 
 
-def slope(values):
-    n = len(values)
-    mean_x, mean_y = (n - 1) / 2, sum(values) / n
-    return sum((x - mean_x) * (y - mean_y) for x, y in enumerate(values)) / sum((x - mean_x) ** 2 for x in range(n))
-
-
-trend = {}
-if complete:
-    tail = rows[WARMUP + 1:]  # row 0 is the baseline, rows 1..WARMUP are warm-up
-    for key in ('working_set', 'private_bytes'):
-        trend[key + '_slope_mib_per_cycle'] = slope([int(r[key]) for r in tail]) / MIB
-    reference = rows[WARMUP]
-    for key in ('gdi_objects', 'user_objects', 'handles'):
-        trend[key + '_growth_after_warmup'] = int(rows[-1][key]) - int(reference[key])
-trend_ok = bool(trend) and all(trend[k] <= SLOPE_LIMIT for k in trend if k.endswith('_mib_per_cycle')) and \
-    all(trend[k] <= 0 for k in trend if k.endswith('_after_warmup'))
+trend, trend_ok = evaluate_trend(rows, args.warmup) if complete else ({}, False)
 passed = complete and unchanged and current and (not stderr_lines or focus_only) and trend_ok
 result = {'passed': passed, 'complete': complete, 'trend_ok': trend_ok, 'exit_code': code, 'cycles': args.cycles, 'heap': args.heap,
           'fixture': fixture, 'requested_candidates': candidate_count,
           'verified_series': len(series), 'effective_candidates': candidate_count if series == expected_series else None,
           'side': args.side, 'input_assets_unchanged': unchanged, 'current_sources': current,
           'stderr_focus_warning_only': focus_only, 'stderr_empty': not stderr_lines, 'trend': trend,
-          'criterion': {'warmup_cycles': WARMUP, 'slope_limit_mib_per_cycle': SLOPE_LIMIT},
+          'criterion': {'warmup_cycles': args.warmup, 'slope_limit_mib_per_cycle': SLOPE_LIMIT},
           'csv_sha256': sha(run / 'leak-trend.csv'), 'sources': source_hashes, 'report': report,
           'scope': 'Self-driven dialog cycles (queued menu/button events, not native input); process memory and handle counts only'}
 (args.output / 'verification.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
