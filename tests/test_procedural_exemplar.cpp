@@ -1068,7 +1068,7 @@ namespace {
         }
     }
 
-    void restoredTerrainUnderBuildings()
+    Exemplar buildingYards()
     {
         // Every sampled house stands on a dirt yard inside grass. The terrain restored under
         // a quilted house that is not stamped again must continue the yard, not paste grass.
@@ -1102,6 +1102,12 @@ namespace {
                 }
             }
         }
+        return sample;
+    }
+
+    void restoredTerrainUnderBuildings()
+    {
+        const auto sample = buildingYards();
         constexpr uint32_t side = 192;
         const GenerationRegion region {1000, 1000, 7, side, side};
         size_t enclosed = 0, floors = 0;
@@ -1140,6 +1146,51 @@ namespace {
         // Pasting the guide's class fill enclosed 448 grass cells here; regrowing the yard leaves 37.
         require(floors > 0, "yard fixture placed no buildings");
         require(enclosed < 120, "restored terrain pasted grass blocks into building yards");
+    }
+
+    void buildingShoreTransitions()
+    {
+        auto sample = buildingYards();
+        // Give the first house a sand wall in grass. All three other houses
+        // have dirt walls. No wall touches the opposite terrain in the sample.
+        constexpr uint16_t sand = 1, grass = 3, dirt = 4, dirtWall = 6, sandEdge = 7, sandWall = 8;
+        sample.labels.push_back({sand, {300}, false, true});
+        sample.labels.push_back({sand, {201}, true});
+        for (size_t i = 0; i + 1 < sample.cells.size(); ++i) {
+            if (sample.cells[i] == sand && sample.cells[i + 1] == grass) {
+                sample.cells[i] = sandEdge;
+            }
+        }
+        for (int y = 27; y < 37; ++y) {
+            for (int x = 24; x < 34; ++x) {
+                auto& cell = sample.cells[y * sample.width + x];
+                if (cell == dirt) {
+                    cell = grass;
+                } else if (cell == dirtWall) {
+                    cell = sandWall;
+                }
+            }
+        }
+        constexpr uint32_t side = 192;
+        const GenerationRegion region {1000, 1000, 7, side, side};
+        size_t contacts = 0;
+        for (const uint64_t seed : {1729, 1730, 2026}) {
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            require(
+                std::ranges::count(grid.labels, sandWall) == 24 && std::ranges::count(grid.labels, dirtWall) == 72,
+                "shore repair lost stamped walls"
+            );
+            for (size_t i = side; i + side < grid.grounds.size(); ++i) {
+                if (grid.grounds[i] == dirt) {
+                    for (const auto j : {i - 1, i + 1, i - side, i + side}) {
+                        contacts += grid.grounds[j] == sand;
+                    }
+                }
+            }
+        }
+        // Stamping and backfill left 29 contacts. Some dirt cannot be trimmed
+        // without narrowing a path, but most edges can take the grass transition.
+        require(contacts <= 14, "building yards left unlearned dirt-sand edges");
     }
 
     void seamStacks()
@@ -2135,6 +2186,7 @@ try {
     walkwayTrimRequiresDeck();
     recoverUnlearnedBuildings();
     restoredTerrainUnderBuildings();
+    buildingShoreTransitions();
     seamStacks();
     rawGroundContext();
     massifs();

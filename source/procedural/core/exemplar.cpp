@@ -4027,6 +4027,57 @@ namespace rme::procedural {
                     }
                 }
             }
+            const auto inSquare = [&](size_t i, std::optional<size_t> excluded = {}) {
+                for (const auto dy : {-1, 1}) {
+                    for (const auto dx : {-1, 1}) {
+                        const auto row = neighbour(i, 0, dy, width, height), col = neighbour(i, dx, 0, width, height);
+                        const auto corner = neighbour(i, dx, dy, width, height);
+                        if (row && col && corner && row != excluded && col != excluded && corner != excluded && result.grounds[*row] == soil
+                            && result.grounds[*col] == soil && result.grounds[*corner] == soil) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            };
+            // Stamped yards and the terrain grown back under discarded buildings can
+            // meet the shore on a side the sample never shows. Keep paths intact
+            // where possible and put grass on the open side before matching borders.
+            if (guide.zonesLand && soil && canvas && !sample.grounds[canvas - 1].blocking) {
+                const auto replaceWithGrass = [&](size_t i) {
+                    if (!writable(i) || !canReplaceStack(i) || sample.grounds[result.grounds[i] - 1].blocking
+                        || sample.grounds[result.grounds[i] - 1].walkway || conflicts(i, canvas)) {
+                        return false;
+                    }
+                    // Never turn a full patch into a thin path along a stamped edge.
+                    if (result.grounds[i] == soil && inSquare(i)) {
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            for (int dx = -1; dx <= 1; ++dx) {
+                                const auto j = neighbour(i, dx, dy, width, height);
+                                if (j && *j != i && result.grounds[*j] == soil && inSquare(*j) && !inSquare(*j, i)) {
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+                    result.grounds[i] = canvas;
+                    resetStack(i);
+                    return true;
+                };
+                for (size_t i = 0; i < count && !stop.stop_requested(); ++i) {
+                    if (result.grounds[i] != soil) {
+                        continue;
+                    }
+                    for (unsigned direction = 0; direction < offsets.size(); ++direction) {
+                        const auto [dx, dy] = offsets[direction];
+                        const auto next = neighbour(i, dx, dy, width, height);
+                        if (next && groundClass[result.grounds[*next]] == GuideClass::Shore
+                            && !allowed(soil, result.grounds[*next], direction) && !replaceWithGrass(*next) && replaceWithGrass(i)) {
+                            break;
+                        }
+                    }
+                }
+            }
             std::vector<uint16_t> decorItems;
             for (const auto& label : sample.labels) {
                 if (!label.manualBorder) {
@@ -4228,19 +4279,6 @@ namespace rme::procedural {
                             visit(*next);
                         }
                     }
-                };
-                const auto inSquare = [&](size_t i) {
-                    for (const auto dy : {-1, 1}) {
-                        for (const auto dx : {-1, 1}) {
-                            const auto row = neighbour(i, 0, dy, width, height), col = neighbour(i, dx, 0, width, height);
-                            const auto corner = neighbour(i, dx, dy, width, height);
-                            if (row && col && corner && result.grounds[*row] == soil && result.grounds[*col] == soil
-                                && result.grounds[*corner] == soil) {
-                                return true;
-                            }
-                        }
-                    }
-                    return false;
                 };
                 // The plain ground most open sides of a cell show, if it fits all of them.
                 const auto surrounding = [&](size_t i) {
