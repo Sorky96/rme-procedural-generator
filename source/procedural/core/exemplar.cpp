@@ -2945,6 +2945,7 @@ namespace rme::procedural {
             }
         };
         std::vector<uint8_t> buildingOnlyLabel;
+        std::vector<uint8_t> buildingCells;
         const auto placeBuildings = [&] {
             // Keep the original quilt and its coast repair intact. Replace the loose
             // building material only after they have finished shaping the terrain.
@@ -3193,6 +3194,12 @@ namespace rme::procedural {
                         result.grounds[j] = source[i];
                         result.labels[j] = sample.cells[i];
                         result.atomic[j] = 1;
+                        if (guide.zonesLand && classFill[classIndex(GuideClass::Shore)]) {
+                            if (buildingCells.empty()) {
+                                buildingCells.resize(count);
+                            }
+                            buildingCells[j] = 1;
+                        }
                         // The matching pass must keep a stamped building's original stack.
                         provenance[j] = 0;
                         for (int dy = -1; dy <= 1; ++dy) {
@@ -4359,6 +4366,104 @@ namespace rme::procedural {
                                             provenance[k] = 0;
                                         }
                                         matchStack(k, kx, ky);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Measure the shore before trimming it. Otherwise each removed tip can
+                // expose another and erode a broad beach all the way back to the sea.
+                if (!buildingCells.empty() && canvas && !sample.grounds[canvas - 1].blocking) {
+                    const auto shore = [&](size_t i) { return groundClass[result.grounds[i]] == GuideClass::Shore; };
+                    const auto broad = [&](size_t i) {
+                        for (const auto dy : {-1, 0, 1}) {
+                            for (const auto dx : {-1, 0, 1}) {
+                                const auto centre = neighbour(i, dx, dy, width, height);
+                                if (centre && *centre >= width && *centre + width < count && *centre % width && *centre % width + 1 < width
+                                    && std::ranges::all_of(
+                                        neighbourhood(result.grounds, *centre, width),
+                                        [&](auto g) { return groundClass[g] == GuideClass::Shore; }
+                                    )) {
+                                    return true;
+                                }
+                            }
+                        }
+                        return false;
+                    };
+                    // Include the end of a two-cell spur across a one-cell grass gap.
+                    constexpr int reach = 3;
+                    constexpr size_t pocketLimit = 512;
+                    std::vector<uint8_t> visited(count);
+                    std::vector<size_t> component;
+                    std::vector<std::pair<size_t, uint16_t>> fills;
+                    for (size_t start = 0; start < count && !stop.stop_requested(); ++start) {
+                        if (visited[start] || !shore(start)) {
+                            continue;
+                        }
+                        component.clear();
+                        component.push_back(start);
+                        visited[start] = 1;
+                        bool coastal = false;
+                        for (size_t n = 0; n < component.size(); ++n) {
+                            cardinal(component[n], [&](size_t j) {
+                                coastal |= water(result.grounds[j]);
+                                if (shore(j) && !visited[j]) {
+                                    visited[j] = 1;
+                                    component.push_back(j);
+                                }
+                            });
+                        }
+                        for (const auto i : component) {
+                            const auto& terrain = sample.grounds[result.grounds[i] - 1];
+                            if (!writable(i) || decorated(i) || (result.labels[i] && sample.labels[result.labels[i] - 1].blocking)
+                                || terrain.blocking || terrain.walkway || i < width || i + width >= count || !(i % width)
+                                || i % width + 1 == width || ((coastal || component.size() > pocketLimit) && broad(i))) {
+                                continue;
+                            }
+                            bool near = false, wet = false, rock = false;
+                            int grass = 0, dirt = 0;
+                            for (int dy = -reach; dy <= reach; ++dy) {
+                                for (int dx = -reach; dx <= reach; ++dx) {
+                                    if (const auto j = neighbour(i, dx, dy, width, height)) {
+                                        near |= buildingCells[*j] != 0;
+                                        const auto g = result.grounds[*j];
+                                        wet |= water(g);
+                                        rock |= groundClass[g] == GuideClass::Rock;
+                                        grass += g == canvas;
+                                        dirt += g == soil;
+                                    }
+                                }
+                            }
+                            if (!near || wet || (!grass && !dirt)) {
+                                continue;
+                            }
+                            if (dirt > grass && !rock && inSquare(i) && !conflicts(i, soil)) {
+                                fills.emplace_back(i, soil);
+                            } else if (grass && !conflicts(i, canvas)) {
+                                fills.emplace_back(i, canvas);
+                            }
+                        }
+                    }
+                    for (const auto& [i, ground] : fills) {
+                        result.grounds[i] = ground;
+                        resetStack(i);
+                    }
+                    // Rematch only bare terrain. A matching stencil can contain a
+                    // decoration, which would add an object to a previously open path.
+                    for (const auto& fill : fills) {
+                        const auto i = fill.first;
+                        for (const auto row : {i - width, i, i + width}) {
+                            for (const auto j : {row - 1, row, row + 1}) {
+                                const auto x = uint32_t(j % width), y = uint32_t(j / width);
+                                const auto g = result.grounds[j];
+                                if (x && y && x + 1 < width && y + 1 < height && (g == canvas || g == soil || shore(j)) && writable(j)
+                                    && !decorated(j)) {
+                                    provenance[j] = 0;
+                                    matchStack(j, x, y);
+                                    if (decorated(j)) {
+                                        resetStack(j);
                                     }
                                 }
                             }

@@ -1173,6 +1173,7 @@ namespace {
         }
         constexpr uint32_t side = 192;
         const GenerationRegion region {1000, 1000, 7, side, side};
+        size_t tips = 0;
         size_t contacts = 0;
         for (const uint64_t seed : {1729, 1730, 2026}) {
             const auto grid = synthesizeExample(sample, region, seed).value();
@@ -1181,6 +1182,20 @@ namespace {
                 "shore repair lost stamped walls"
             );
             for (size_t i = side; i + side < grid.grounds.size(); ++i) {
+                if (grid.grounds[i] == sand && !grid.atomic[i] && i / side >= 3 && i / side + 3 < side && i % side >= 3
+                    && i % side + 3 < side) {
+                    bool building = false, wet = false;
+                    for (int dy = -3; dy <= 3; ++dy) {
+                        for (int dx = -3; dx <= 3; ++dx) {
+                            const auto j = size_t(int(i) + dy * int(side) + dx);
+                            building |= grid.atomic[j] != 0;
+                            wet |= grid.grounds[j] == 2;
+                        }
+                    }
+                    const auto neighbours = int(grid.grounds[i - 1] == sand) + int(grid.grounds[i + 1] == sand)
+                        + int(grid.grounds[i - side] == sand) + int(grid.grounds[i + side] == sand);
+                    tips += building && !wet && neighbours <= 2;
+                }
                 if (grid.grounds[i] == dirt) {
                     for (const auto j : {i - 1, i + 1, i - side, i + side}) {
                         contacts += grid.grounds[j] == sand;
@@ -1190,6 +1205,8 @@ namespace {
         }
         // Stamping and backfill left 29 contacts. Some dirt cannot be trimmed
         // without narrowing a path, but most edges can take the grass transition.
+        // Before trimming, 26 inland sand tips remained beside the stamped houses.
+        require(tips <= 12, "bare inland sand tips survived beside building footprints");
         require(contacts <= 14, "building yards left unlearned dirt-sand edges");
     }
 
