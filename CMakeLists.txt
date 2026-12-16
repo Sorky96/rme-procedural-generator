@@ -168,11 +168,17 @@ target_link_libraries(rme PRIVATE ${LUA_LIBRARIES})
 
 set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT "rme")
 
+enable_testing()
+
+# Register the procedural editor sources before copying the application's source list.
+add_subdirectory(source/procedural)
+
 # --- Unit test for universal rotator ---
-set(TEST_ROTATOR_SRC ${rme_SRC})
+get_target_property(TEST_ROTATOR_SRC rme SOURCES)
 list(REMOVE_ITEM TEST_ROTATOR_SRC "${CMAKE_CURRENT_SOURCE_DIR}/source/app/application.cpp")
 
-add_executable(test_universal_rotator ${rme_H} ${TEST_ROTATOR_SRC} ${RME_PROTO_SRCS} ${RME_PROTO_HDRS} tests/test_universal_rotator.cpp)
+add_executable(test_universal_rotator ${TEST_ROTATOR_SRC} tests/test_universal_rotator.cpp)
+target_link_libraries(test_universal_rotator PRIVATE rme_procedural_core)
 set_target_properties(test_universal_rotator PROPERTIES CXX_STANDARD 23)
 set_target_properties(test_universal_rotator PROPERTIES CXX_STANDARD_REQUIRED ON)
 target_compile_definitions(test_universal_rotator PRIVATE WXWIN_COMPATIBILITY_3_3 NANOVG_GL3)
@@ -230,7 +236,6 @@ target_link_libraries(test_universal_rotator PRIVATE cpr::cpr)
 target_link_libraries(test_universal_rotator PRIVATE WebP::webp)
 target_link_libraries(test_universal_rotator PRIVATE ${LUA_LIBRARIES})
 
-enable_testing()
 add_test(NAME test_universal_rotator COMMAND test_universal_rotator)
 
 add_executable(test_lua_object_registry tests/test_lua_object_registry.cpp)
@@ -258,6 +263,3 @@ add_executable(test_recovery_marker tests/test_recovery_marker.cpp)
 target_compile_features(test_recovery_marker PRIVATE cxx_std_23)
 target_include_directories(test_recovery_marker PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/source)
 add_test(NAME test_recovery_marker COMMAND test_recovery_marker)
-
-# Procedural G1-A: semantic core has no dependency on the editor or GUI.
-add_subdirectory(source/procedural)

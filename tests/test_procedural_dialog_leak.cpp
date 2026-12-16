@@ -16,6 +16,7 @@
 #include "ui/main_frame.h"
 #include "ui/main_menubar.h"
 #include "util/common.h"
+#include "procedural_probe_warnings.h"
 
 #include <wx/button.h>
 #include <wx/checkbox.h>
@@ -444,55 +445,55 @@ private:
 
 class LeakProbeModule final : public wxModule {
 public:
-	bool OnInit() override {
-		if (std::filesystem::is_regular_file(".g1-dialog-leak")) {
-			wxTheApp->Bind(wxEVT_IDLE, &LeakProbeModule::idle, this);
-		}
-		return true;
-	}
-	void OnExit() override { probe.reset(); }
+    bool OnInit() override
+    {
+        if (std::filesystem::is_regular_file(".g1-dialog-leak")) {
+            startup = std::make_unique<StartupTimer>();
+            return startup->Start(100);
+        }
+        return true;
+    }
+
+    void OnExit() override
+    {
+        startup.reset();
+    }
 
 private:
-	void idle(wxIdleEvent& event) {
-		event.Skip();
-		dismissStartupWarnings();
-		if (!g_gui.root ||!wxApp::IsMainLoopRunning() || !g_gui.root->IsEnabled() || probe) return;
-		// The application's own startup map may still be replaced; wait until the editor is stable.
-		Editor* current = g_gui.GetCurrentEditor();
-		if (current != lastEditor) {
-			lastEditor = current;
-			editorSince = Clock::now();
-			return;
-		}
-		if (!current || Clock::now() - editorSince < std::chrono::seconds(2)) return;
-		try {
-			probe = std::make_unique<LeakProbe>();
-		} catch (const std::exception& error) {
-			std::ofstream("dialog-probe.log") << "FAILED\t" << error.what() << '\n';
-			std::_Exit(8);
-		}
-	}
+    // Idle events can stop after a modal warning closes, before the editor has settled.
+    class StartupTimer final : public wxTimer {
+    public:
+        void Notify() override
+        {
+            if (dismissStartupWarningsDialog() || !g_gui.root || !wxApp::IsMainLoopRunning() || !g_gui.root->IsEnabled()) {
+                return;
+            }
+            Editor* current = g_gui.GetCurrentEditor();
+            if (current != lastEditor) {
+                lastEditor = current;
+                editorSince = Clock::now();
+                return;
+            }
+            if (!current || Clock::now() - editorSince < std::chrono::seconds(2)) {
+                return;
+            }
+            Stop();
+            try {
+                probe = std::make_unique<LeakProbe>();
+            } catch (const std::exception& error) {
+                std::ofstream("dialog-probe.log") << "FAILED\t" << error.what() << '\n';
+                std::_Exit(8);
+            }
+        }
 
-	// The startup "Warnings" dialog is modal and disables the main window, so nothing else would run.
-	// It is dismissed here and recorded; the other probes rely on the operator closing it.
-	void dismissStartupWarnings() {
-		if (probe || dismissed) return;
-		for (auto* window : wxTopLevelWindows) {
-			auto* dialog = dynamic_cast<wxDialog*>(window);
-			if (dialog && dialog->IsModal() && dialog->GetTitle() == "Warnings") {
-				std::ofstream("warnings-dialog-dismissed.txt") << "Startup Warnings dialog closed by the probe" << std::endl;
-				dismissed = true;
-				dialog->EndModal(wxID_OK);
-				return;
-			}
-		}
-	}
+    private:
+        std::unique_ptr<LeakProbe> probe;
+        Editor* lastEditor = nullptr;
+        Clock::time_point editorSince;
+    };
 
-	std::unique_ptr<LeakProbe> probe;
-	bool dismissed = false;
-	Editor* lastEditor = nullptr;
-	Clock::time_point editorSince;
-	wxDECLARE_DYNAMIC_CLASS(LeakProbeModule);
+    std::unique_ptr<StartupTimer> startup;
+    wxDECLARE_DYNAMIC_CLASS(LeakProbeModule);
 };
 wxIMPLEMENT_DYNAMIC_CLASS(LeakProbeModule, wxModule);
 }

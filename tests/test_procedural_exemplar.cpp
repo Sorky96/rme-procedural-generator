@@ -351,6 +351,20 @@ namespace {
         const auto grid = synthesizeExample(sample, region, seed).value();
         const auto [dirt, singles] = countDirt(grid.grounds, side);
         require(dirt > 500, "quilt lost its dirt patches");
+        // The sample's larger patches are broad. Growing isolated specks should
+        // not turn them into straight, one-cell-wide lines.
+        size_t strips = 0;
+        for (const auto [step, normal] : {std::pair {1u, side}, std::pair {side, 1u}}) {
+            const auto thin
+                = [&](size_t i) { return grid.grounds[i] == 3 && grid.grounds[i - normal] != 3 && grid.grounds[i + normal] != 3; };
+            for (size_t y = 1; y + 1 < side; ++y) {
+                for (size_t x = 1; x + 1 < side; ++x) {
+                    const auto i = y * side + x;
+                    strips += thin(i) && thin(i - step) && thin(i + step);
+                }
+            }
+        }
+        require(strips == 0, "quilt grew straight dirt strips");
         require(singles * sampleDirt <= sampleSingles * dirt, "quilt overproduced isolated dirt cells");
         // A patch of four or more cells with an identical copy close by looks stamped.
         std::vector<std::tuple<std::vector<uint32_t>, uint32_t, uint32_t>> patches;
@@ -370,6 +384,13 @@ namespace {
                         part.push_back(ny * side + nx);
                     }
                 }
+            }
+            if (part.size() >= 3) {
+                const auto hasSquare = [&](size_t i) {
+                    return i % side + 1 < side && i + side + 1 < grid.grounds.size() && grid.grounds[i + 1] == 3
+                        && grid.grounds[i + side] == 3 && grid.grounds[i + side + 1] == 3;
+                };
+                require(std::ranges::any_of(part, hasSquare), "quilt grew a dirt patch only one cell thick");
             }
             if (part.size() < 4) {
                 continue;
@@ -470,6 +491,112 @@ namespace {
         require(footprints >= 10, "quilt lost its decorated footprints");
         require(motifs.size() >= 30, "quilt lost its decorated dirt patches");
         require(repeats * 2 < motifs.size(), "quilt stamped identical decorated dirt patches next to each other");
+
+        // The same blocking decoration occurs with and without a soil border.
+        // On uninterrupted sand only the decoration should survive.
+        constexpr uint16_t stone = 304;
+        sample.labels.push_back({1, {stone}, true});
+        sample.labels.push_back({1, {border, stone}, true, true});
+        for (uint32_t y = 20; y < sampleSide - 10; y += 10) {
+            sample.cells[y * sampleSide + 20] = 8;
+            sample.cells[y * sampleSide + 40] = 9;
+        }
+        const auto decorated = synthesizeExample(sample, region, seed).value();
+        size_t stones = 0;
+        for (size_t i = side; i + side < decorated.labels.size(); ++i) {
+            if (i % side == 0 || i % side + 1 == side || (decorated.labels[i] != 8 && decorated.labels[i] != 9)) {
+                continue;
+            }
+            bool besideDirt = false;
+            for (const auto row : {i - side, i, i + side}) {
+                besideDirt |= decorated.grounds[row - 1] == 3 || decorated.grounds[row] == 3 || decorated.grounds[row + 1] == 3;
+            }
+            if (!besideDirt) {
+                require(decorated.labels[i] == 8, "stranded soil border survived under a blocking decoration");
+                ++stones;
+            }
+        }
+        require(stones > 0, "soil cleanup removed all blocking decorations");
+    }
+
+    void decoratedTipsAvoidRock()
+    {
+        constexpr uint32_t sampleSide = 96, side = 256;
+        constexpr uint16_t sand = 1, dirt = 3, rock = 4, shell = 5, edge = 6;
+        constexpr size_t sampledPatch = 10;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"sand", 100, true, uint8_t(StyleKind::Grass)},
+             {"water", 101, true, uint8_t(StyleKind::Water)},
+             {"dirt", 102, true, uint8_t(StyleKind::Dirt)},
+             {"rock", 103, true, uint8_t(StyleKind::Rock)}},
+            {{sand}, {2}, {dirt}, {rock}, {sand, {300}}, {sand, {301}, false, true}},
+            std::vector<uint16_t>(sampleSide * sampleSide, 2)
+        };
+        for (uint32_t y = 10; y < sampleSide - 10; ++y) {
+            for (uint32_t x = 10; x < sampleSide - 10; ++x) {
+                sample.cells[y * sampleSide + x] = sand;
+            }
+        }
+        // A square patch with a one-wide tip beside a shell and a border piece on its
+        // east side. The rock blob sits two columns past the tip, so no dirt cell in
+        // the sample touches it.
+        for (uint32_t y = 16; y + 16 < sampleSide; y += 12) {
+            for (uint32_t x = 14; x + 16 < sampleSide; x += 12) {
+                for (const auto dy : {0u, 1u, 2u}) {
+                    for (const auto dx : {0u, 1u, 2u}) {
+                        sample.cells[(y + dy) * sampleSide + x + dx] = dirt;
+                    }
+                }
+                sample.cells[(y - 1) * sampleSide + x + 1] = dirt;
+                sample.cells[(y - 1) * sampleSide + x] = shell;
+                sample.cells[(y + 1) * sampleSide + x + 3] = edge;
+                for (const auto [dx, dy] : {std::pair {3u, 2u}, std::pair {4u, 2u}, std::pair {3u, 3u}, std::pair {4u, 3u}}) {
+                    sample.cells[(y - dy) * sampleSide + x + dx] = rock;
+                }
+            }
+        }
+        const GenerationRegion region {1000, 1000, 7, side, side};
+        constexpr uint64_t seed = 2026;
+        require(buildExemplarGuide(sample, region, seed).zonesLand, "rock tip fixture did not enable zoning");
+        const auto grid = synthesizeExample(sample, region, seed).value();
+        size_t touching = 0, patches = 0, oversized = 0, cells = 0;
+        std::vector<uint8_t> visited(grid.grounds.size());
+        for (uint32_t y = 1; y + 1 < side; ++y) {
+            for (uint32_t x = 1; x + 1 < side; ++x) {
+                const auto i = size_t(y) * side + x;
+                if (grid.grounds[i] != dirt) {
+                    continue;
+                }
+                bool besideRock = false;
+                for (const auto row : {i - side, i, i + side}) {
+                    besideRock |= grid.grounds[row - 1] == rock || grid.grounds[row] == rock || grid.grounds[row + 1] == rock;
+                }
+                touching += besideRock;
+                if (visited[i]) {
+                    continue;
+                }
+                std::vector<size_t> part {i};
+                visited[i] = 1;
+                for (size_t k = 0; k < part.size(); ++k) {
+                    for (const auto next : {part[k] - 1, part[k] + 1, part[k] - side, part[k] + side}) {
+                        if (next < grid.grounds.size() && grid.grounds[next] == dirt && !visited[next]) {
+                            visited[next] = 1;
+                            part.push_back(next);
+                        }
+                    }
+                }
+                ++patches;
+                oversized += part.size() > sampledPatch;
+                cells += part.size();
+            }
+        }
+        require(patches >= 50, "quilt lost the tipped dirt patches");
+        // Quilt seams can leave a rare contact. Widening each decorated tip into a
+        // square would push dirt against the rock and grow most patches.
+        require(touching * 100 <= cells, "dirt widened against rock the sample keeps apart");
+        require(oversized * 10 <= patches, "decorated dirt tips grew their patches");
     }
 
     void nestedClumps()
@@ -941,7 +1068,7 @@ namespace {
         }
     }
 
-    void restoredTerrainUnderBuildings()
+    Exemplar buildingYards()
     {
         // Every sampled house stands on a dirt yard inside grass. The terrain restored under
         // a quilted house that is not stamped again must continue the yard, not paste grass.
@@ -975,6 +1102,12 @@ namespace {
                 }
             }
         }
+        return sample;
+    }
+
+    void restoredTerrainUnderBuildings()
+    {
+        const auto sample = buildingYards();
         constexpr uint32_t side = 192;
         const GenerationRegion region {1000, 1000, 7, side, side};
         size_t enclosed = 0, floors = 0;
@@ -1013,6 +1146,68 @@ namespace {
         // Pasting the guide's class fill enclosed 448 grass cells here; regrowing the yard leaves 37.
         require(floors > 0, "yard fixture placed no buildings");
         require(enclosed < 120, "restored terrain pasted grass blocks into building yards");
+    }
+
+    void buildingShoreTransitions()
+    {
+        auto sample = buildingYards();
+        // Give the first house a sand wall in grass. All three other houses
+        // have dirt walls. No wall touches the opposite terrain in the sample.
+        constexpr uint16_t sand = 1, grass = 3, dirt = 4, dirtWall = 6, sandEdge = 7, sandWall = 8;
+        sample.labels.push_back({sand, {300}, false, true});
+        sample.labels.push_back({sand, {201}, true});
+        for (size_t i = 0; i + 1 < sample.cells.size(); ++i) {
+            if (sample.cells[i] == sand && sample.cells[i + 1] == grass) {
+                sample.cells[i] = sandEdge;
+            }
+        }
+        for (int y = 27; y < 37; ++y) {
+            for (int x = 24; x < 34; ++x) {
+                auto& cell = sample.cells[y * sample.width + x];
+                if (cell == dirt) {
+                    cell = grass;
+                } else if (cell == dirtWall) {
+                    cell = sandWall;
+                }
+            }
+        }
+        constexpr uint32_t side = 192;
+        const GenerationRegion region {1000, 1000, 7, side, side};
+        size_t tips = 0;
+        size_t contacts = 0;
+        for (const uint64_t seed : {1729, 1730, 2026}) {
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            require(
+                std::ranges::count(grid.labels, sandWall) == 24 && std::ranges::count(grid.labels, dirtWall) == 72,
+                "shore repair lost stamped walls"
+            );
+            for (size_t i = side; i + side < grid.grounds.size(); ++i) {
+                if (grid.grounds[i] == sand && !grid.atomic[i] && i / side >= 3 && i / side + 3 < side && i % side >= 3
+                    && i % side + 3 < side) {
+                    bool building = false, wet = false;
+                    for (int dy = -3; dy <= 3; ++dy) {
+                        for (int dx = -3; dx <= 3; ++dx) {
+                            const auto j = size_t(int(i) + dy * int(side) + dx);
+                            building |= grid.atomic[j] != 0;
+                            wet |= grid.grounds[j] == 2;
+                        }
+                    }
+                    const auto neighbours = int(grid.grounds[i - 1] == sand) + int(grid.grounds[i + 1] == sand)
+                        + int(grid.grounds[i - side] == sand) + int(grid.grounds[i + side] == sand);
+                    tips += building && !wet && neighbours <= 2;
+                }
+                if (grid.grounds[i] == dirt) {
+                    for (const auto j : {i - 1, i + 1, i - side, i + side}) {
+                        contacts += grid.grounds[j] == sand;
+                    }
+                }
+            }
+        }
+        // Stamping and backfill left 29 contacts. Some dirt cannot be trimmed
+        // without narrowing a path, but most edges can take the grass transition.
+        // Before trimming, 26 inland sand tips remained beside the stamped houses.
+        require(tips <= 12, "bare inland sand tips survived beside building footprints");
+        require(contacts <= 14, "building yards left unlearned dirt-sand edges");
     }
 
     void seamStacks()
@@ -1188,7 +1383,7 @@ namespace {
         require(stranded == 0, "a rim rock was left inside solid mountain");
     }
 
-    void enclosedRockPlateau()
+    Exemplar rockPlateauSample()
     {
         constexpr int sampleSide = 128;
         Exemplar sample {
@@ -1216,13 +1411,11 @@ namespace {
             }
         }
         sample.groups.resize(sample.cells.size());
-        size_t learned = 0;
         for (int x = 56; x <= 83; ++x) {
             const int north = 88 + (x % 8) / 3;
             const int south = 95 + (x % 7) / 3;
             for (int y = north; y < south; ++y) {
                 sample.cells[y * sampleSide + x] = 3;
-                ++learned;
             }
             const auto rim = uint32_t(south * sampleSide + x);
             sample.cells[rim] = 6;
@@ -1231,6 +1424,14 @@ namespace {
                 sample.groups[rim] = sample.groups[rim + sampleSide] = rim + 1;
             }
         }
+        return sample;
+    }
+
+    void enclosedRockPlateau()
+    {
+        auto sample = rockPlateauSample();
+        const auto learned = size_t(std::ranges::count(sample.cells, 3));
+        const auto sampleSide = sample.width;
         constexpr uint32_t side = 256;
         constexpr uint64_t seed = 1729;
         const GenerationRegion region {1000, 1000, 7, side, side};
@@ -1351,6 +1552,54 @@ namespace {
             }
         }
         require(cliffs >= 20 && paired, "plateau lost its sampled cliff walls");
+        // The west side uses a standalone cliff piece, whereas the south side also has grouped pieces.
+        sample.labels.push_back({2, {302}, true, true});
+        for (int y = 88; y < 95; ++y) {
+            sample.cells[y * sampleSide + 55] = 8;
+        }
+        const auto edged = synthesizeExample(sample, region, seed).value();
+        size_t westCliffs = 0;
+        for (size_t y = 1; y + 1 < side; ++y) {
+            for (size_t x = 1; x + 1 < side; ++x) {
+                const auto i = y * side + x;
+                if (edged.labels[i] == 8 && edged.atomic[i]) {
+                    require(edged.grounds[i + 1] == 3, "a west cliff lost its summit contact");
+                    ++westCliffs;
+                }
+            }
+        }
+        require(westCliffs >= 20, "straight west cliff edges lost their sampled piece");
+    }
+
+    void legacyCliffsStayOnSummits()
+    {
+        auto sample = rockPlateauSample();
+        constexpr uint16_t plateau = 3, legacyCliff = 8;
+        sample.labels.push_back({2, {302}, true, false});
+        for (int x = 56; x <= 83; ++x) {
+            const int y = 87 + (x % 8) / 3;
+            sample.cells[y * sample.width + x] = legacyCliff;
+        }
+        sample.cells[87 * sample.width + 55] = legacyCliff; // Meets the summit only diagonally.
+        constexpr uint32_t side = 256;
+        const GenerationRegion region {1000, 1000, 7, side, side};
+        for (const auto seed : {1729, 1730, 2026}) {
+            const auto grid = synthesizeExample(sample, region, seed).value();
+            require(grid.plateauGrounds.has_value(), "fixture generated no plateau");
+            for (size_t i = 0; i < grid.labels.size(); ++i) {
+                if (grid.labels[i] != legacyCliff) {
+                    continue;
+                }
+                const auto x = int(i % side), y = int(i / side);
+                bool besideSummit = false;
+                for (int dy = std::max(-1, -y); dy <= std::min(1, int(side) - 1 - y); ++dy) {
+                    for (int dx = std::max(-1, -x); dx <= std::min(1, int(side) - 1 - x); ++dx) {
+                        besideSummit |= grid.grounds[(y + dy) * side + x + dx] == plateau;
+                    }
+                }
+                require(besideSummit, "quilted cliff was left outside a summit where the brush draws another wall");
+            }
+        }
     }
 
     // Count straight runs of at least six cells along which ground a meets ground b.
@@ -1732,6 +1981,59 @@ namespace {
         require(decorated == expected, "a corner sprite hid the missing east border under a plant");
     }
 
+    void dirtEdgesAtRockJunctions()
+    {
+        constexpr uint16_t sand = 1, dirt = 2, rock = 3, edged = 4, rockEdge = 5, east = 300, north = 301;
+        constexpr int sampleSide = 96;
+        Exemplar sample {
+            sampleSide,
+            sampleSide,
+            {{"sand", 100, true, uint8_t(StyleKind::Shore)},
+             {"dirt", 101, true, uint8_t(StyleKind::Dirt)},
+             {"rock", 102, true, uint8_t(StyleKind::Rock)}},
+            {{sand}, {dirt}, {rock}, {sand, {east}, false, true}, {sand, {north}, false, true}},
+            std::vector<uint16_t>(sampleSide * sampleSide, sand)
+        };
+        for (int y = 0; y < sampleSide; ++y) {
+            for (int x = 0; x < sampleSide; ++x) {
+                const int edge = sampleSide / 2 + y % 15 / 5;
+                auto& cell = sample.cells[y * sampleSide + x];
+                if (y % 12 == 0 && x < edge) {
+                    cell = rock;
+                } else if (x >= edge) {
+                    cell = dirt;
+                } else if (y % 12 == 1) {
+                    cell = rockEdge;
+                } else if (x == edge - 1) {
+                    cell = edged;
+                }
+            }
+        }
+        ExemplarBorderShapes shapes;
+        shapes.fill(ExemplarBorderShape::Item);
+        shapes[east] = ExemplarBorderShape::East;
+        shapes[north] = ExemplarBorderShape::North;
+        constexpr uint32_t side = 192;
+        const auto grid = synthesizeExample(sample, {1000, 1000, 7, side, side}, 1729, {}, {}, {}, false, &shapes).value();
+        size_t junctions = 0;
+        for (uint32_t y = 1; y + 1 < side; ++y) {
+            for (uint32_t x = 1; x + 1 < side; ++x) {
+                const auto cell = y * side + x;
+                if (grid.labels[cell] != rockEdge || grid.grounds[cell + 1] != dirt || grid.grounds[cell - side] != rock) {
+                    continue;
+                }
+                ++junctions;
+                const auto extra
+                    = std::ranges::lower_bound(grid.borderAdditions, cell, {}, &decltype(grid.borderAdditions)::value_type::first);
+                require(
+                    extra != grid.borderAdditions.end() && extra->first == cell && extra->second == ExemplarStack {east},
+                    "rock border hid a missing dirt edge at a three-ground junction"
+                );
+            }
+        }
+        require(junctions > 0, "fixture generated no sand, dirt and rock junction");
+    }
+
     void buildingEdges()
     {
         constexpr int sampleSide = 64;
@@ -1892,6 +2194,7 @@ try {
     islandZoning();
     repeatedDirtSpecks();
     repeatedDecoratedDirt();
+    decoratedTipsAvoidRock();
     nestedClumps();
     synthesis(sample);
     geometry();
@@ -1900,16 +2203,19 @@ try {
     walkwayTrimRequiresDeck();
     recoverUnlearnedBuildings();
     restoredTerrainUnderBuildings();
+    buildingShoreTransitions();
     seamStacks();
     rawGroundContext();
     massifs();
     strandedRims();
     enclosedRockPlateau();
+    legacyCliffsStayOnSummits();
     longChannels();
     edgedPatches();
     mixedEdges();
     objectEdges(true);
     objectEdges(false);
+    dirtEdgesAtRockJunctions();
     decoratedEdgeDirection();
     buildingEdges();
     lakeFragments();

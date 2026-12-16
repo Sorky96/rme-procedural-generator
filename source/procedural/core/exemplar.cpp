@@ -379,29 +379,62 @@ namespace rme::procedural {
             const int offsetX = int(topX / plateau.size()) - sampleX;
             const int offsetY = int(topY / plateau.size()) - sampleY;
 
-            // The learner can group its cliff border with a neighbouring rock sprite. Reuse
-            // the whole group only where its sampled ground neighbourhood still matches.
-            std::vector<uint32_t> rimGroups;
-            if (!sample.groups.empty()) {
-                for (const auto i : plateau) {
-                    for (const auto [dx, dy] : sides) {
-                        const auto j = *step(i, dx, dy, sw, sh);
-                        if (source[j] == mountain && sample.groups[j] && sample.labels[sample.cells[j] - 1].manualBorder) {
-                            rimGroups.push_back(sample.groups[j]);
-                        }
+            // Some cliff sprites occupy a single tile and others are grouped with a neighbouring rock.
+            // Learn the single-tile pieces from the summit outline, where a bare edge is directional too.
+            constexpr std::array diagonals {std::pair {1, 1}, std::pair {-1, 1}, std::pair {-1, -1}, std::pair {1, -1}};
+            const auto summitMask = [&](std::span<const uint16_t> terrain, uint32_t i, int w, int h) {
+                unsigned mask = 0;
+                for (size_t side = 0; side < sides.size(); ++side) {
+                    const auto [dx, dy] = sides[side];
+                    const auto [cx, cy] = diagonals[side];
+                    if (const auto j = step(i, dx, dy, w, h); j && terrain[*j] == ground) {
+                        mask |= 1u << side;
+                    }
+                    if (const auto j = step(i, cx, cy, w, h); j && terrain[*j] == ground) {
+                        mask |= 1u << (side + 4);
                     }
                 }
-                std::ranges::sort(rimGroups);
-                rimGroups.erase(std::ranges::unique(rimGroups).begin(), rimGroups.end());
-                std::erase_if(rimGroups, [&](uint32_t root) {
-                    for (auto member = root; member; member = nextMember[member - 1]) {
-                        if (source[member - 1] != mountain) {
-                            return true;
-                        }
+                return mask;
+            };
+            std::vector<uint32_t> rimGroups;
+            std::map<std::pair<unsigned, uint16_t>, uint32_t> rimVotes;
+            for (const auto i : plateau) {
+                for (const auto [dx, dy] : sides) {
+                    const auto j = *step(i, dx, dy, sw, sh);
+                    if (source[j] != mountain) {
+                        continue;
                     }
-                    return false;
-                });
+                    const auto label = sample.cells[j];
+                    const auto& stack = sample.labels[label - 1];
+                    if (!sample.groups.empty() && sample.groups[j]) {
+                        if (stack.manualBorder) {
+                            rimGroups.push_back(sample.groups[j]);
+                        }
+                    } else {
+                        const auto mask = summitMask(source, j, sw, sh);
+                        const auto piece = stack.manualBorder && stack.items[0] && !stack.items[1] ? label : uint16_t(0);
+                        ++rimVotes[{mask, piece}];
+                    }
+                }
             }
+            std::array<std::pair<uint16_t, uint32_t>, 256> rimPatterns {};
+            for (const auto& [key, count] : rimVotes) {
+                const auto [mask, label] = key;
+                if (count > rimPatterns[mask].second) {
+                    rimPatterns[mask] = {label, count};
+                }
+            }
+            // Reuse a group only where the whole footprint's sampled ground neighbourhood still matches.
+            std::ranges::sort(rimGroups);
+            rimGroups.erase(std::ranges::unique(rimGroups).begin(), rimGroups.end());
+            std::erase_if(rimGroups, [&](uint32_t root) {
+                for (auto member = root; member; member = nextMember[member - 1]) {
+                    if (source[member - 1] != mountain) {
+                        return true;
+                    }
+                }
+                return false;
+            });
             const auto rimFits = [&](uint32_t root, int tx, int ty, bool quilted) {
                 const int dx = tx - int((root - 1) % sw), dy = ty - int((root - 1) / sw);
                 for (auto member = root; member; member = nextMember[member - 1]) {
@@ -738,6 +771,9 @@ namespace rme::procedural {
                     break;
                 }
             }
+            if (!summits.empty()) {
+                result.plateauGrounds.emplace(mountain, ground);
+            }
             for (const auto j : summits) {
                 if (result.grounds[j] != ground) {
                     continue;
@@ -752,6 +788,29 @@ namespace rme::procedural {
                         if (stampRim(root, x, y)) {
                             break;
                         }
+                    }
+                }
+            }
+            for (const auto j : summits) {
+                if (result.grounds[j] != ground) {
+                    continue;
+                }
+                for (const auto [dx, dy] : sides) {
+                    const auto k = j + dy * width + dx;
+                    if (result.grounds[k] != mountain || result.atomic[k]) {
+                        continue;
+                    }
+                    auto mask = summitMask(result.grounds, k, width, height);
+                    const auto cardinal = mask & 0x0f;
+                    if (!rimPatterns[mask].second && std::has_single_bit(cardinal)) {
+                        // An unseen bend can take the straight piece for the same side.
+                        const auto side = std::countr_zero(cardinal);
+                        mask = cardinal | (1u << (side + 4)) | (1u << ((side + 3) % 4 + 4));
+                    }
+                    if (const auto label = rimPatterns[mask].first) {
+                        result.labels[k] = label;
+                        result.atomic[k] = 1;
+                        provenance[k] = 0;
                     }
                 }
             }
@@ -2886,6 +2945,7 @@ namespace rme::procedural {
             }
         };
         std::vector<uint8_t> buildingOnlyLabel;
+        std::vector<uint8_t> buildingCells;
         const auto placeBuildings = [&] {
             // Keep the original quilt and its coast repair intact. Replace the loose
             // building material only after they have finished shaping the terrain.
@@ -3134,6 +3194,12 @@ namespace rme::procedural {
                         result.grounds[j] = source[i];
                         result.labels[j] = sample.cells[i];
                         result.atomic[j] = 1;
+                        if (guide.zonesLand && classFill[classIndex(GuideClass::Shore)]) {
+                            if (buildingCells.empty()) {
+                                buildingCells.resize(count);
+                            }
+                            buildingCells[j] = 1;
+                        }
                         // The matching pass must keep a stamped building's original stack.
                         provenance[j] = 0;
                         for (int dy = -1; dy <= 1; ++dy) {
@@ -3370,6 +3436,7 @@ namespace rme::procedural {
             const auto soil = classFill[classIndex(GuideClass::Dirt)];
             const auto canvas = classFill[classIndex(GuideClass::Grass)];
             const auto dryArea = occupied.size() - sourceClassCounts[waterClass];
+            std::vector<std::pair<uint16_t, ExemplarStack>> strippedSoilBorder;
             if (guide.zonesLand && soil && canvas && 10 * sourceCounts[canvas] >= 9 * dryArea) {
                 const auto isolated = [&](std::span<const uint16_t> grounds, size_t i, uint32_t pitch) {
                     return grounds[i - 1] != soil && grounds[i + 1] != soil && grounds[i - pitch] != soil && grounds[i + pitch] != soil;
@@ -3741,12 +3808,12 @@ namespace rme::procedural {
                 // stack keeps its decor when the sample shows that decor on the canvas alone.
                 // Otherwise the decor goes with the stranded border pieces.
                 std::vector<uint16_t> decor;
-                std::map<ExemplarStack, uint16_t> plainStacks;
+                std::map<std::pair<ExemplarStack, bool>, uint16_t> plainStacks;
                 for (size_t label = 1; label <= sample.labels.size(); ++label) {
                     if (const auto& entry = sample.labels[label - 1]; !entry.manualBorder) {
                         decor.insert(decor.end(), entry.items.begin(), std::ranges::find(entry.items, 0));
-                        if (entry.ground == canvas && !entry.blocking) {
-                            plainStacks.try_emplace(entry.items, uint16_t(label));
+                        if (entry.ground == canvas) {
+                            plainStacks.try_emplace({entry.items, entry.blocking}, uint16_t(label));
                         }
                     }
                 }
@@ -3760,9 +3827,54 @@ namespace rme::procedural {
                     std::ranges::copy_if(sample.labels[label - 1].items, kept.begin(), [&](auto id) {
                         return id && std::ranges::binary_search(decor, id);
                     });
-                    const auto found = plainStacks.find(kept);
+                    const auto found = plainStacks.find({kept, false});
                     return found == plainStacks.end() ? baseLabel[canvas] : found->second;
                 };
+                // Some sample borders form decorative fragments on plain sand. Learn which
+                // pieces normally outline soil, independently of rock and shoreline trim.
+                std::map<uint16_t, std::pair<size_t, size_t>> contacts;
+                for (const auto i : occupied) {
+                    if (source[i] != canvas || !interior(i, sw, source.size())) {
+                        continue;
+                    }
+                    const auto besideSoil = std::ranges::contains(neighbourhood(source, i, sw), soil);
+                    for (const auto id : borders[sample.cells[i]]) {
+                        if (!id) {
+                            break;
+                        }
+                        auto& [near, total] = contacts[id];
+                        near += besideSoil;
+                        ++total;
+                    }
+                }
+                strippedSoilBorder.resize(objects.size());
+                for (size_t label = 1; label < objects.size(); ++label) {
+                    const auto& entry = sample.labels[label - 1];
+                    if (entry.ground != canvas || !entry.manualBorder || !borders[label].front()) {
+                        continue;
+                    }
+                    // A blocking decoration can lose its trim only if its ordered
+                    // items and collision match an unbordered sample on this ground.
+                    const auto plain = plainStacks.find({objects[label], entry.blocking});
+                    if (plain == plainStacks.end()) {
+                        continue;
+                    }
+                    // Keep unrelated trim in mixed stacks, including sand details
+                    // beneath a sampled object for which only a plain label exists.
+                    auto& [replacement, trim] = strippedSoilBorder[label];
+                    auto next = trim.begin();
+                    for (const auto id : borders[label]) {
+                        if (!id) {
+                            break;
+                        }
+                        const auto [near, total] = contacts[id];
+                        if (near >= 3 && near * 2 > total) {
+                            replacement = plain->second;
+                        } else {
+                            *next++ = id;
+                        }
+                    }
+                }
                 // Pieces two cells from another ground, such as a mountain, edge that ground.
                 constexpr int reach = 2;
                 const auto soilOnly = [&](size_t i) {
@@ -3797,9 +3909,182 @@ namespace rme::procedural {
             placeRockPlateau(
                 sample, source, classFill[classIndex(GuideClass::Rock)], region, seed, stop, result, provenance, baseLabel, nextMember
             );
-            // A part of a sampled object keeps its items. Where it lands at a new edge, it takes the sampled stack
-            // that adds a matching stack's border pieces to those items. Items the sample shows in a stack without
-            // border pieces count as the object's; the rest of a bordered stack counts as its border.
+            // Growing specks into patches and stamping buildings can both leave straight,
+            // one-cell-wide dirt runs. Widen them into adjacent plain terrain before
+            // matching border stacks, keeping the dirt connected and footprints intact.
+            if (guide.zonesLand && soil) {
+                const auto rockContact = [&](std::span<const uint16_t> grounds, size_t i, uint32_t w, uint32_t h) {
+                    for (const auto dy : {-1, 0, 1}) {
+                        for (const auto dx : {-1, 0, 1}) {
+                            if (const auto next = neighbour(i, dx, dy, w, h);
+                                next && grounds[*next] && groundClass[grounds[*next]] == GuideClass::Rock) {
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                };
+                const bool sampleRockContact
+                    = std::ranges::any_of(occupied, [&](auto i) { return source[i] == soil && rockContact(source, i, sw, sh); });
+                // New soil keeps to contacts the sample shows, including diagonal rock.
+                const auto canWiden = [&](size_t i) {
+                    const auto ground = result.grounds[i];
+                    const auto kind = groundClass[ground];
+                    return (kind == GuideClass::Grass || kind == GuideClass::Shore) && writable(i) && canReplaceStack(i)
+                        && !sample.grounds[ground - 1].blocking && !sample.grounds[ground - 1].walkway && !conflicts(i, soil)
+                        && (sampleRockContact || !rockContact(result.grounds, i, width, height));
+                };
+                const auto thin = [&](size_t i, size_t normal) {
+                    return result.grounds[i] == soil && result.grounds[i - normal] && result.grounds[i + normal]
+                        && groundClass[result.grounds[i - normal]] != GuideClass::Dirt
+                        && groundClass[result.grounds[i + normal]] != GuideClass::Dirt;
+                };
+                for (uint32_t y = 1; y + 1 < height && !stop.stop_requested(); ++y) {
+                    for (uint32_t x = 1; x + 1 < width; ++x) {
+                        const auto i = size_t(y) * width + x;
+                        if (result.grounds[i] != soil) {
+                            continue;
+                        }
+                        // A blocking rock rim is not replaceable. Move it to the canvas
+                        // only if the sample shows the same stack there, keeping its collision.
+                        if (groundClass[result.grounds[i - width]] == GuideClass::Rock && result.grounds[i + width] != soil && canvas
+                            && writable(i) && !result.atomic[i] && !conflicts(i, canvas)) {
+                            auto replacement = canReplaceStack(i) ? baseLabel[canvas] : uint16_t {};
+                            if (!replacement && result.labels[i]) {
+                                const auto& rim = sample.labels[result.labels[i] - 1];
+                                const auto match = std::ranges::find_if(sample.labels, [&](const auto& entry) {
+                                    return entry.ground == canvas && entry.items == rim.items && entry.blocking == rim.blocking
+                                        && entry.manualBorder == rim.manualBorder;
+                                });
+                                if (match != sample.labels.end()) {
+                                    replacement = uint16_t(match - sample.labels.begin() + 1);
+                                }
+                            }
+                            if (replacement) {
+                                result.grounds[i] = canvas;
+                                result.labels[i] = replacement;
+                                provenance[i] = 0;
+                                continue;
+                            }
+                        }
+                        for (const auto [step, normal] : {std::pair {1u, width}, std::pair {width, 1u}}) {
+                            if (!thin(i, normal) || !thin(i - step, normal) || !thin(i + step, normal)) {
+                                continue;
+                            }
+                            // Prefer the middle, but the only open ground beside a building
+                            // may be at one end. Alternate sides by position to avoid a bias.
+                            auto first = i - normal, second = i + normal;
+                            if (at(seed, x0 + x, y0 + y, z) % 2) {
+                                std::swap(first, second);
+                            }
+                            for (const auto j : {first, second, first + step, second + step, first - step, second - step}) {
+                                if (canWiden(j)) {
+                                    result.grounds[j] = soil;
+                                    resetStack(j);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                // A straight run may now have a bend. Complete squares only after
+                // breaking the runs so new cells cannot themselves form a thin line.
+                for (uint32_t y = 1; y + 1 < height && !stop.stop_requested(); ++y) {
+                    for (uint32_t x = 1; x + 1 < width; ++x) {
+                        const auto i = size_t(y) * width + x;
+                        if (result.grounds[i] != soil) {
+                            continue;
+                        }
+                        const auto dirt = [&](size_t j) { return result.grounds[j] == soil; };
+                        const auto north = i - width, south = i + width;
+                        const auto west = i - 1, east = i + 1;
+                        const bool underRock = groundClass[result.grounds[north]] == GuideClass::Rock;
+                        // A stamped doorway widens only where it joins a dirt path the
+                        // quilt laid. Tips and isolated sample specks stay as they are.
+                        const auto path = [&](size_t j) { return dirt(j) && !result.atomic[j]; };
+                        const auto neighbours = dirt(north) + dirt(south) + dirt(west) + dirt(east);
+                        const bool entrance = result.atomic[i] && !provenance[i] && neighbours == 1
+                            && (path(north) || path(south) || path(west) || path(east));
+                        if (!underRock && !entrance && neighbours < 2) {
+                            continue;
+                        }
+                        const auto approach = [&](size_t j) { return dirt(j) || canWiden(j); };
+                        // Complete the fullest square touching this cell. A bend needs
+                        // only its inside corner, a straight segment needs two cells.
+                        std::array<size_t, 3> best {};
+                        size_t missing = best.size() + 1;
+                        for (const auto row : {north, south}) {
+                            for (const auto col : {west, east}) {
+                                const auto corner = row == north ? col - width : col + width;
+                                const auto n = size_t(!dirt(row)) + !dirt(col) + !dirt(corner);
+                                if (n < missing && approach(row) && approach(col) && approach(corner)) {
+                                    best = {row, col, corner};
+                                    missing = n;
+                                }
+                            }
+                        }
+                        if (missing && missing <= best.size()) {
+                            for (const auto j : best) {
+                                if (!dirt(j)) {
+                                    result.grounds[j] = soil;
+                                    resetStack(j);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            const auto inSquare = [&](size_t i, std::optional<size_t> excluded = {}) {
+                for (const auto dy : {-1, 1}) {
+                    for (const auto dx : {-1, 1}) {
+                        const auto row = neighbour(i, 0, dy, width, height), col = neighbour(i, dx, 0, width, height);
+                        const auto corner = neighbour(i, dx, dy, width, height);
+                        if (row && col && corner && row != excluded && col != excluded && corner != excluded && result.grounds[*row] == soil
+                            && result.grounds[*col] == soil && result.grounds[*corner] == soil) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            };
+            // Stamped yards and the terrain grown back under discarded buildings can
+            // meet the shore on a side the sample never shows. Keep paths intact
+            // where possible and put grass on the open side before matching borders.
+            if (guide.zonesLand && soil && canvas && !sample.grounds[canvas - 1].blocking) {
+                const auto replaceWithGrass = [&](size_t i) {
+                    if (!writable(i) || !canReplaceStack(i) || sample.grounds[result.grounds[i] - 1].blocking
+                        || sample.grounds[result.grounds[i] - 1].walkway || conflicts(i, canvas)) {
+                        return false;
+                    }
+                    // Never turn a full patch into a thin path along a stamped edge.
+                    if (result.grounds[i] == soil && inSquare(i)) {
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            for (int dx = -1; dx <= 1; ++dx) {
+                                const auto j = neighbour(i, dx, dy, width, height);
+                                if (j && *j != i && result.grounds[*j] == soil && inSquare(*j) && !inSquare(*j, i)) {
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+                    result.grounds[i] = canvas;
+                    resetStack(i);
+                    return true;
+                };
+                for (size_t i = 0; i < count && !stop.stop_requested(); ++i) {
+                    if (result.grounds[i] != soil) {
+                        continue;
+                    }
+                    for (unsigned direction = 0; direction < offsets.size(); ++direction) {
+                        const auto [dx, dy] = offsets[direction];
+                        const auto next = neighbour(i, dx, dy, width, height);
+                        if (next && groundClass[result.grounds[*next]] == GuideClass::Shore
+                            && !allowed(soil, result.grounds[*next], direction) && !replaceWithGrass(*next) && replaceWithGrass(i)) {
+                            break;
+                        }
+                    }
+                }
+            }
             std::vector<uint16_t> decorItems;
             for (const auto& label : sample.labels) {
                 if (!label.manualBorder) {
@@ -3808,6 +4093,9 @@ namespace rme::procedural {
             }
             std::ranges::sort(decorItems);
             decorItems.erase(std::ranges::unique(decorItems).begin(), decorItems.end());
+            // A part of a sampled object keeps its items. Where it lands at a new edge, it takes the sampled stack
+            // that adds a matching stack's border pieces to those items. Items the sample shows in a stack without
+            // border pieces count as the object's; the rest of a bordered stack counts as its border.
             const auto split = [&](uint16_t label) {
                 std::pair<ExemplarStack, ExemplarStack> parts {};
                 auto& [items, borders] = parts;
@@ -3939,42 +4227,291 @@ namespace rme::procedural {
                            return pick(std::ranges::equal_range(edges, key, {}, patternKey), i, x, y, true);
                        });
             };
+            const auto matchStack = [&](size_t i, uint32_t x, uint32_t y) {
+                const auto ground = result.grounds[i];
+                const auto label = result.labels[i];
+                const bool retainedBorder = manualBorder(label);
+                if (!ground) {
+                    return;
+                }
+                // A quilted stack, decor included, stays wherever its edge is unchanged.
+                const auto stencil = neighbourhood(result.grounds, i, width);
+                const bool enclosed = std::ranges::all_of(stencil, [&](auto next) { return next == ground; });
+                // A quilted object part at an edge of natural ground can only gain border pieces; a placed building
+                // keeps its stacks.
+                if (result.atomic[i]
+                    && (enclosed || !provenance[i] || !label || retainedBorder || sample.grounds[ground - 1].naturalClass == 255
+                        || sample.grounds[ground - 1].walkway)) {
+                    return;
+                }
+                const bool strandedEdge = enclosed && edgeOnly[label];
+                const auto from = provenance[i] - 1;
+                if (provenance[i]
+                    && ((!retainedBorder && enclosed && !strandedEdge)
+                        || (from % sw && from % sw + 1 < sw && from >= sw && from + sw < source.size()
+                            && neighbourhood(source, from, sw) == stencil))) {
+                    return;
+                }
+                if (pick(std::ranges::equal_range(stacks, stencil, {}, stencilOf), i, x, y)
+                    || std::ranges::find(stencil, 0) != stencil.end()) {
+                    return;
+                }
+                if (!pickEdge(stencil, i, x, y) && (retainedBorder || strandedEdge)) {
+                    resetStack(i);
+                }
+            };
             for (uint32_t y = 1; y + 1 < height && !stacks.empty(); ++y) {
                 if (stop.stop_requested()) {
                     return std::unexpected(ExampleError::Cancelled);
                 }
                 for (uint32_t x = 1; x + 1 < width; ++x) {
-                    const auto i = size_t(y) * width + x;
-                    const auto ground = result.grounds[i];
+                    matchStack(size_t(y) * width + x, x, y);
+                }
+            }
+            // A one-wide dirt stub beside an object or doorway reads as a notch. Once the
+            // stacks are known, give a stub without decor back to the ground around it and
+            // match its neighbourhood again. A run longer than the limit is a path.
+            if (guide.zonesLand && soil && !stacks.empty()) {
+                const auto decorated = [&](size_t i) {
                     const auto label = result.labels[i];
-                    const bool retainedBorder = manualBorder(label);
-                    if (!ground) {
-                        continue;
+                    return result.atomic[i] || (label && std::ranges::any_of(sample.labels[label - 1].items, [&](auto id) {
+                                                    return id
+                                                        && (borderShapes ? (*borderShapes)[id] == ExemplarBorderShape::Item
+                                                                         : std::ranges::binary_search(decorItems, id));
+                                                }));
+                };
+                const auto cardinal = [&](size_t i, auto visit) {
+                    for (const auto [dx, dy] : offsets) {
+                        if (const auto next = neighbour(i, dx, dy, width, height)) {
+                            visit(*next);
+                        }
                     }
-                    // A quilted stack, decor included, stays wherever its edge is unchanged.
-                    const auto stencil = neighbourhood(result.grounds, i, width);
-                    const bool enclosed = std::ranges::all_of(stencil, [&](auto next) { return next == ground; });
-                    // A quilted object part at an edge of natural ground can only gain border pieces; a placed building
-                    // keeps its stacks.
-                    if (result.atomic[i]
-                        && (enclosed || !provenance[i] || !label || retainedBorder || sample.grounds[ground - 1].naturalClass == 255
-                            || sample.grounds[ground - 1].walkway)) {
-                        continue;
+                };
+                // The plain ground most open sides of a cell show, if it fits all of them.
+                const auto surrounding = [&](size_t i) {
+                    std::array<std::pair<uint16_t, int>, 4> votes {};
+                    cardinal(i, [&](size_t j) {
+                        const auto ground = result.grounds[j];
+                        if (!ground || ground == soil || !baseLabel[ground] || sample.grounds[ground - 1].blocking
+                            || sample.grounds[ground - 1].walkway
+                            || (groundClass[ground] != GuideClass::Grass && groundClass[ground] != GuideClass::Shore)) {
+                            return;
+                        }
+                        const auto vote = std::ranges::find_if(votes, [&](const auto& v) { return !v.second || v.first == ground; });
+                        *vote = {ground, vote->second + 1};
+                    });
+                    std::ranges::stable_sort(votes, std::ranges::greater {}, [&](const auto& v) {
+                        return 2 * v.second + (v.first == canvas);
+                    });
+                    const auto fit = std::ranges::find_if(votes, [&](const auto& v) { return v.second && !conflicts(i, v.first); });
+                    return fit == votes.end() ? uint16_t {} : fit->first;
+                };
+                constexpr size_t stubLimit = 2;
+                const auto bare = [&](size_t i) {
+                    const auto label = result.labels[i];
+                    return i % width && i % width + 1 < width && i >= width && i + width < count && !result.atomic[i]
+                        && (!label || !sample.labels[label - 1].items.front());
+                };
+                for (uint32_t y = 1; y + 1 < height && !stop.stop_requested(); ++y) {
+                    for (uint32_t x = 1; x + 1 < width; ++x) {
+                        const auto tip = size_t(y) * width + x;
+                        if (result.grounds[tip] != soil) {
+                            continue;
+                        }
+                        bool nearObject = false;
+                        for (const auto row : {tip - width, tip, tip + width}) {
+                            nearObject |= decorated(row - 1) || decorated(row) || decorated(row + 1);
+                        }
+                        if (!nearObject) {
+                            continue;
+                        }
+                        std::array<size_t, stubLimit> stub {};
+                        size_t length = 0, previous = tip, cell = tip;
+                        bool rooted = false;
+                        while (!rooted && length < stubLimit && bare(cell) && writable(cell) && !inSquare(cell)) {
+                            size_t next = cell, onward = 0;
+                            cardinal(cell, [&](size_t j) {
+                                if (result.grounds[j] == soil && j != previous) {
+                                    next = j;
+                                    ++onward;
+                                }
+                            });
+                            if (onward != 1) {
+                                break;
+                            }
+                            stub[length++] = cell;
+                            previous = std::exchange(cell, next);
+                            onward = 0;
+                            cardinal(cell, [&](size_t j) { onward += result.grounds[j] == soil && j != previous; });
+                            // The bare half of a domino is a stub of the speck it leaves.
+                            rooted = onward > 1 || (!onward && length == 1) || result.atomic[cell] || inSquare(cell);
+                        }
+                        if (!rooted) {
+                            continue;
+                        }
+                        for (const auto j : std::span(stub).first(length)) {
+                            const auto ground = surrounding(j);
+                            if (!ground) {
+                                break;
+                            }
+                            result.grounds[j] = ground;
+                            resetStack(j);
+                            // Unbordered decor beside the stub keeps its stack. Other stacks follow the new
+                            // edge, even where a quilted copy matches an unusual sampled neighbourhood.
+                            for (const auto row : {j - width, j, j + width}) {
+                                for (const auto k : {row - 1, row, row + 1}) {
+                                    if (const auto kx = uint32_t(k % width), ky = uint32_t(k / width); kx && ky && kx + 1 < width
+                                        && ky + 1 < height && (k == j || manualBorder(result.labels[k]) || !decorated(k))) {
+                                        if (!result.atomic[k]) {
+                                            provenance[k] = 0;
+                                        }
+                                        matchStack(k, kx, ky);
+                                    }
+                                }
+                            }
+                        }
                     }
-                    const bool strandedEdge = enclosed && edgeOnly[label];
-                    const auto from = provenance[i] - 1;
-                    if (provenance[i]
-                        && ((!retainedBorder && enclosed && !strandedEdge)
-                            || (from % sw && from % sw + 1 < sw && from >= sw && from + sw < source.size()
-                                && neighbourhood(source, from, sw) == stencil))) {
-                        continue;
+                }
+
+                // Measure the shore before trimming it. Otherwise each removed tip can
+                // expose another and erode a broad beach all the way back to the sea.
+                if (!buildingCells.empty() && canvas && !sample.grounds[canvas - 1].blocking) {
+                    const auto shore = [&](size_t i) { return groundClass[result.grounds[i]] == GuideClass::Shore; };
+                    const auto broad = [&](size_t i) {
+                        for (const auto dy : {-1, 0, 1}) {
+                            for (const auto dx : {-1, 0, 1}) {
+                                const auto centre = neighbour(i, dx, dy, width, height);
+                                if (centre && *centre >= width && *centre + width < count && *centre % width && *centre % width + 1 < width
+                                    && std::ranges::all_of(
+                                        neighbourhood(result.grounds, *centre, width),
+                                        [&](auto g) { return groundClass[g] == GuideClass::Shore; }
+                                    )) {
+                                    return true;
+                                }
+                            }
+                        }
+                        return false;
+                    };
+                    // Include the end of a two-cell spur across a one-cell grass gap.
+                    constexpr int reach = 3;
+                    constexpr size_t pocketLimit = 512;
+                    std::vector<uint8_t> visited(count);
+                    std::vector<size_t> component;
+                    std::vector<std::pair<size_t, uint16_t>> fills;
+                    for (size_t start = 0; start < count && !stop.stop_requested(); ++start) {
+                        if (visited[start] || !shore(start)) {
+                            continue;
+                        }
+                        component.clear();
+                        component.push_back(start);
+                        visited[start] = 1;
+                        bool coastal = false;
+                        for (size_t n = 0; n < component.size(); ++n) {
+                            cardinal(component[n], [&](size_t j) {
+                                coastal |= water(result.grounds[j]);
+                                if (shore(j) && !visited[j]) {
+                                    visited[j] = 1;
+                                    component.push_back(j);
+                                }
+                            });
+                        }
+                        for (const auto i : component) {
+                            const auto& terrain = sample.grounds[result.grounds[i] - 1];
+                            if (!writable(i) || decorated(i) || (result.labels[i] && sample.labels[result.labels[i] - 1].blocking)
+                                || terrain.blocking || terrain.walkway || i < width || i + width >= count || !(i % width)
+                                || i % width + 1 == width || ((coastal || component.size() > pocketLimit) && broad(i))) {
+                                continue;
+                            }
+                            bool near = false, wet = false, rock = false;
+                            int grass = 0, dirt = 0;
+                            for (int dy = -reach; dy <= reach; ++dy) {
+                                for (int dx = -reach; dx <= reach; ++dx) {
+                                    if (const auto j = neighbour(i, dx, dy, width, height)) {
+                                        near |= buildingCells[*j] != 0;
+                                        const auto g = result.grounds[*j];
+                                        wet |= water(g);
+                                        rock |= groundClass[g] == GuideClass::Rock;
+                                        grass += g == canvas;
+                                        dirt += g == soil;
+                                    }
+                                }
+                            }
+                            if (!near || wet || (!grass && !dirt)) {
+                                continue;
+                            }
+                            if (dirt > grass && !rock && inSquare(i) && !conflicts(i, soil)) {
+                                fills.emplace_back(i, soil);
+                            } else if (grass && !conflicts(i, canvas)) {
+                                fills.emplace_back(i, canvas);
+                            }
+                        }
                     }
-                    if (pick(std::ranges::equal_range(stacks, stencil, {}, stencilOf), i, x, y)
-                        || std::ranges::find(stencil, 0) != stencil.end()) {
-                        continue;
-                    }
-                    if (!pickEdge(stencil, i, x, y) && (retainedBorder || strandedEdge)) {
+                    for (const auto& [i, ground] : fills) {
+                        result.grounds[i] = ground;
                         resetStack(i);
+                    }
+                    // Rematch only bare terrain. A matching stencil can contain a
+                    // decoration, which would add an object to a previously open path.
+                    for (const auto& fill : fills) {
+                        const auto i = fill.first;
+                        for (const auto row : {i - width, i, i + width}) {
+                            for (const auto j : {row - 1, row, row + 1}) {
+                                const auto x = uint32_t(j % width), y = uint32_t(j / width);
+                                const auto g = result.grounds[j];
+                                if (x && y && x + 1 < width && y + 1 < height && (g == canvas || g == soil || shore(j)) && writable(j)
+                                    && !decorated(j)) {
+                                    provenance[j] = 0;
+                                    matchStack(j, x, y);
+                                    if (decorated(j)) {
+                                        resetStack(j);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (result.plateauGrounds) {
+                const auto [mountain, summit] = *result.plateauGrounds;
+                constexpr std::array rimOffsets {std::pair {-1, -1}, std::pair {0, -1}, std::pair {1, -1}, std::pair {-1, 0},
+                                                 std::pair {1, 0},   std::pair {-1, 1}, std::pair {0, 1},  std::pair {1, 1}};
+                const auto besideSummit = [&](std::span<const uint16_t> grounds, size_t i, uint32_t w, uint32_t h) {
+                    return std::ranges::any_of(rimOffsets, [&](const auto& offset) {
+                        const auto next = neighbour(i, offset.first, offset.second, w, h);
+                        return next && grounds[*next] == summit;
+                    });
+                };
+                // A legacy profile can classify a cliff sprite as blocking decor. Stack repair can
+                // then leave its quilted copy on the massif's outer edge after the summit is moved.
+                constexpr uint8_t summitContact = 1, otherContext = 2;
+                std::vector<uint8_t> cliffContexts(sample.labels.size() + 1);
+                for (const auto i : occupied) {
+                    const auto label = sample.cells[i];
+                    const auto& stack = sample.labels[label - 1];
+                    if (source[i] == mountain && stack.blocking && !stack.manualBorder && stack.items.front()) {
+                        cliffContexts[label] |= besideSummit(source, i, sw, sh) ? summitContact : otherContext;
+                    }
+                }
+                for (size_t i = 0; i < result.labels.size(); ++i) {
+                    if (cliffContexts[result.labels[i]] == summitContact && !result.atomic[i]
+                        && !besideSummit(result.grounds, i, width, height)) {
+                        resetStack(i);
+                    }
+                }
+            }
+
+            // Exact stencil matches can copy those fragments back onto featureless
+            // sand. Drop only the soil trim when its ground is absent.
+            if (!strippedSoilBorder.empty()) {
+                for (size_t i = width; i + width < count; ++i) {
+                    const auto& [plain, trim] = strippedSoilBorder[result.labels[i]];
+                    if (plain && i % width && i % width + 1 < width && writable(i) && !result.atomic[i]
+                        && !std::ranges::contains(neighbourhood(result.grounds, i, width), soil)) {
+                        result.labels[i] = plain;
+                        if (trim.front()) {
+                            additions.emplace(uint32_t(i), trim);
+                        }
                     }
                 }
             }
@@ -4158,9 +4695,17 @@ namespace rme::procedural {
                         }
                         const auto& items = sample.labels[label - 1].items;
                         const auto itemsEnd = std::ranges::find(items, 0);
-                        if (std::ranges::none_of(items.begin(), itemsEnd, [&](auto id) {
-                                return (*borderShapes)[id] == ExemplarBorderShape::Item;
-                            })) {
+                        const bool decorated = std::ranges::any_of(items.begin(), itemsEnd, [&](auto id) {
+                            return (*borderShapes)[id] == ExemplarBorderShape::Item;
+                        });
+                        // A mountain border can occupy a junction's stack even when the dirt edge is bare.
+                        // Use the sand/dirt contact learned from two-ground stencils for that side too.
+                        const bool dirtJunction = !decorated && dryNatural(ground) && std::ranges::any_of(offsets, [&](const auto& offset) {
+                            const auto next = neighbour(i, offset.first, offset.second, width, height);
+                            return next && result.grounds[*next]
+                                && sample.grounds[result.grounds[*next] - 1].naturalClass == uint8_t(StyleKind::Rock);
+                        });
+                        if (!decorated && !dirtJunction) {
                             continue;
                         }
                         std::array<uint16_t, offsets.size()> neighbours {};
@@ -4173,6 +4718,12 @@ namespace rme::procedural {
                         for (size_t side = 0; side < offsets.size(); ++side) {
                             const auto other = neighbours[side];
                             if (!other || other == ground) {
+                                continue;
+                            }
+                            if (dirtJunction
+                                && (!dryNatural(other)
+                                    || (sample.grounds[ground - 1].naturalClass != uint8_t(StyleKind::Dirt)
+                                        && sample.grounds[other - 1].naturalClass != uint8_t(StyleKind::Dirt)))) {
                                 continue;
                             }
                             const auto found = contacts.find({ground, other});

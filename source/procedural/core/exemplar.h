@@ -85,6 +85,8 @@ namespace rme::procedural {
         std::vector<uint8_t> atomic;
         // Learned border pieces to add beneath the existing stack at a cell.
         std::vector<std::pair<uint32_t, ExemplarStack>> borderAdditions;
+        // One-based exemplar ground indices of the host and its generated summit.
+        std::optional<std::pair<uint16_t, uint16_t>> plateauGrounds;
         bool operator==(const ExampleGrid&) const = default;
     };
 

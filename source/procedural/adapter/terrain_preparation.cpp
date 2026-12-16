@@ -704,6 +704,7 @@ TerrainPreparationSteps runPreparation(
                 plan.exampleLabels = std::move(stage->grid.labels);
                 plan.exampleAtomic = std::move(stage->grid.atomic);
                 plan.exampleBorders = std::move(stage->grid.borderAdditions);
+                plan.examplePlateauGrounds = stage->grid.plateauGrounds;
                 preserved.contacts = preservedContacts(*snapshot, stage->surface.cells);
                 copyAssessment = std::move(stage->copy);
                 candidateMetrics = std::move(stage->metrics);

@@ -102,14 +102,15 @@ class I55Tests(unittest.TestCase):
         directory = self.root / 'matrix'
         directory.mkdir()
         index = self.root / 'synthetic.i53'
-        index.write_text('M06 source semantic keymap 100\nM19 source semantic keymap 100\n')
+        index.write_text('i53-index/2 g4-natural-v1 d4-canonical-v1\n10.98 otb dat\n'
+                         'M06 source semantic keymap 100\nM19 source semantic keymap 100\n')
         i55.write_json(directory / 'manifest.json', {'schema': 'g6-i55-inputs/1', 'policyCommit': i55.POLICY,
                        'inputs': {'index': {'path': str(index), 'sha256': i55.sha(index)}}})
         for style in i55.STYLES:
             bands = i55.g6.load_bands(i55.g6.BANDS_DIR / f'{style}.bands')
             lines = ['g6-candidate-report/1',
                      f'settings\tside=512\tcount=4\tpathLength={40 if style == "m06" else 80}\tbuildingDensity={30 if style == "m06" else 40}\trockBlocks={"false" if style == "m06" else "true"}\tg5=true\tmode=ranking',
-                     'similarity\ti53-index/1\tg4-natural-v1\twindow=16\tmodulo=4\tminpresent=50\tshared>=16\tcontainment>=100']
+                     'similarity\ti53-index/2\tg4-natural-v1\td4-canonical-v1\twindow=16\tmodulo=4\tminpresent=50\tshared>=16\tcontainment>=100']
             lines += [f'reference\t{alias}\tsource\tsemantic\tkeymap\t100\t90' for alias in ('M06', 'M19')]
             lines += [f'band\t{m}\t{r}\t{lo}\t{hi}' for m, (r, lo, hi) in bands.items()]
             lines += ['userSeed\tindex\tseed\tsurfaceFingerprint\thardFail\tinBand\tdistance\t' + '\t'.join(i55.g6.METRICS) +
@@ -131,7 +132,8 @@ class I55Tests(unittest.TestCase):
         p = directory / 'm06-run1.tsv'
         original = p.read_text()
         for bad in (original.replace('count=4', 'count=16'),
-                    original.replace('similarity\ti53-index/1', 'similarity\tnot-evaluated'),
+                    original.replace('similarity\ti53-index/2', 'similarity\tnot-evaluated'),
+                    original.replace('i53-index/2\tg4-natural-v1\td4-canonical-v1', 'i53-index/1\tg4-natural-v1'),
                     original.replace('\t90\t0\t0\t0\t0', '\t90\t20\t0\t0\t0'),
                     original.replace('winner\t3001\t0', 'winner\t3001\t1'),
                     original.replace(f'3001\t3\t{i55.candidate_seed(3001, 3)}', f'3001\t2\t{i55.candidate_seed(3001, 3)}')):

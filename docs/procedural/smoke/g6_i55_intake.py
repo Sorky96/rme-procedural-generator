@@ -303,7 +303,7 @@ def check_generator_inputs(frozen, profiles, index):
         if i55.sha(Path(profiles) / f'{style}.profile') != frozen['inputs'][str(Path(frozen['profiles']) / f'{style}.profile')]:
             raise ValueError('generator uses different profile')
     index = Path(index).read_text(encoding='utf-8').splitlines()
-    if index[:2] != ['i53-index/1 g4-natural-v1',
+    if index[:2] != [copy.INDEX_HEADER,
                      f"10.98 {frozen['assets']['otb']} {frozen['assets']['dat']}"]:
         raise ValueError('matrix copy index assets/projection differ from intake')
     for alias in ('M06', 'M19'):
