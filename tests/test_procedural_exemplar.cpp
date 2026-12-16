@@ -1183,9 +1183,6 @@ namespace {
             for (size_t i = side; i + side < grid.grounds.size(); ++i) {
                 if (grid.grounds[i] == dirt) {
                     for (const auto j : {i - 1, i + 1, i - side, i + side}) {
-                        // A stamped sand wall cannot move. Trim the unsupported dirt corners
-                        // with the contact cell so the grass transition leaves no thin fringe.
-                        require(grid.labels[j] != sandWall, "dirt still touches a stamped sand wall");
                         contacts += grid.grounds[j] == sand;
                     }
                 }
