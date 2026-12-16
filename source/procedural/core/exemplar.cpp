@@ -4044,24 +4044,53 @@ namespace rme::procedural {
             // meet the shore on a side the sample never shows. Keep paths intact
             // where possible and put grass on the open side before matching borders.
             if (guide.zonesLand && soil && canvas && !sample.grounds[canvas - 1].blocking) {
+                const auto canReplaceWithGrass = [&](size_t i) {
+                    const auto& ground = sample.grounds[result.grounds[i] - 1];
+                    return writable(i) && canReplaceStack(i) && !ground.blocking && !ground.walkway && !conflicts(i, canvas);
+                };
                 const auto replaceWithGrass = [&](size_t i) {
-                    if (!writable(i) || !canReplaceStack(i) || sample.grounds[result.grounds[i] - 1].blocking
-                        || sample.grounds[result.grounds[i] - 1].walkway || conflicts(i, canvas)) {
+                    result.grounds[i] = canvas;
+                    resetStack(i);
+                };
+                const auto trimYard = [&](size_t i, bool stampedShore) {
+                    if (!canReplaceWithGrass(i)) {
                         return false;
                     }
-                    // Never turn a full patch into a thin path along a stamped edge.
-                    if (result.grounds[i] == soil && inSquare(i)) {
+                    // Cutting a square can strand its other corners as thin dirt. At a stamped
+                    // shore, trim those corners together or leave the entire patch intact.
+                    // None can support another square, so the trim cannot propagate further.
+                    std::array<size_t, 8> corners;
+                    size_t used = 0;
+                    if (inSquare(i)) {
                         for (int dy = -1; dy <= 1; ++dy) {
                             for (int dx = -1; dx <= 1; ++dx) {
                                 const auto j = neighbour(i, dx, dy, width, height);
                                 if (j && *j != i && result.grounds[*j] == soil && inSquare(*j) && !inSquare(*j, i)) {
-                                    return false;
+                                    if (!stampedShore || !canReplaceWithGrass(*j)) {
+                                        return false;
+                                    }
+                                    corners[used++] = *j;
                                 }
                             }
                         }
                     }
-                    result.grounds[i] = canvas;
-                    resetStack(i);
+                    // Keep the roots of narrow approaches. The later stub pass relies on
+                    // these squares to distinguish a short tip from a through path.
+                    if (used) {
+                        const auto supportsPath = [&](size_t cell) {
+                            return std::ranges::any_of(offsets, [&](const auto& offset) {
+                                const auto j = neighbour(cell, offset.first, offset.second, width, height);
+                                return j && result.grounds[*j] == soil && !inSquare(*j);
+                            });
+                        };
+                        if (supportsPath(i) || std::ranges::any_of(std::span(corners).first(used), supportsPath)) {
+                            return false;
+                        }
+                    }
+                    for (size_t k = 0; k < used; ++k) {
+                        replaceWithGrass(corners[k]);
+                    }
+                    replaceWithGrass(i);
                     return true;
                 };
                 for (size_t i = 0; i < count && !stop.stop_requested(); ++i) {
@@ -4072,8 +4101,12 @@ namespace rme::procedural {
                         const auto [dx, dy] = offsets[direction];
                         const auto next = neighbour(i, dx, dy, width, height);
                         if (next && groundClass[result.grounds[*next]] == GuideClass::Shore
-                            && !allowed(soil, result.grounds[*next], direction) && !replaceWithGrass(*next) && replaceWithGrass(i)) {
-                            break;
+                            && !allowed(soil, result.grounds[*next], direction)) {
+                            if (canReplaceWithGrass(*next)) {
+                                replaceWithGrass(*next);
+                            } else if (trimYard(i, result.atomic[*next] && !provenance[*next])) {
+                                break;
+                            }
                         }
                     }
                 }
